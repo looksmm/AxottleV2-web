@@ -1,4 +1,5 @@
 'use client';
+import { NodeCountry } from '../workspace/node-country';
 import React, { useState } from 'react';
 import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
@@ -64,8 +65,8 @@ function Name(props) {
     <div className="space-y-3">
       {field(props, 'name', 'Название')}
       {field(props, 'description', 'Описание')}
-      <div className="grid gap-3 sm:grid-cols-3">
-        {field(props, 'country', 'Код страны')}
+      <NodeCountry value={props.form.country} onChange={(country) => props.setForm({ ...props.form, country })} />
+      <div className="grid gap-3 sm:grid-cols-2">
         {field(props, 'city', 'Город')}
         {field(props, 'provider', 'Хостер')}
       </div>
@@ -201,14 +202,15 @@ function Domain(props) {
 const Choice = ({ title, selected, hint, onSelect, disabled }) => (
   <Button
     type="button"
-    variant={selected ? 'primary' : 'outline'}
+    variant="outline"
+    aria-pressed={selected}
     disabled={disabled}
     onClick={onSelect}
-    className="!h-auto whitespace-normal !py-3"
+    className="flex w-full min-w-0 !h-auto !justify-start !whitespace-normal !py-3 text-left aria-pressed:!border-[var(--axo-accent)] aria-pressed:!bg-[var(--axo-accent-soft)] aria-pressed:!text-[var(--axo-accent)]"
   >
-    <span>
+    <span className="grid min-w-0 gap-1 break-words">
       {title}
-      <small className="block font-normal">{hint}</small>
+      <small className="block text-sm leading-5 font-normal text-[var(--axo-text-muted)]">{hint}</small>
     </span>
   </Button>
 );

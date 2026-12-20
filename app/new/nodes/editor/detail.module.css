@@ -368,7 +368,11 @@ button.event:hover {
   text-align: left;
   border-radius: var(--axo-radius-sm);
 }
-.option > svg:last-child {
+.option[aria-current="page"] {
+  color: var(--axo-accent);
+  background: var(--axo-accent-soft);
+}
+.option > svg:last-child:not(:first-child) {
   margin-left: auto;
   color: var(--axo-accent);
 }

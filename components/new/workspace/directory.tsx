@@ -1,5 +1,6 @@
 'use client';
 import * as React from 'react';
+import { NodeCountry } from './node-country';
 import { useState } from 'react';
 import { Select } from '../select';
 import { CloudDownload, Plus, Trash2 } from 'lucide-react';
@@ -288,15 +289,7 @@ function DirectoryPage({ kind, project, overview }: { kind: Kind; project: strin
                 <FormField label="Домен">
                   <Input name="domain" placeholder="node.example.com" />
                 </FormField>
-                <FormField label="Код страны">
-                  <Input
-                    name="country"
-                    aria-label="Код страны"
-                    maxLength={2}
-                    pattern="[a-zA-Z]{2}"
-                    placeholder="DE"
-                  />
-                </FormField>
+                <NodeCountry />
               </>
             )}
             {problem && <p role="alert">{problem}</p>}

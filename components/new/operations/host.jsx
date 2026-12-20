@@ -1,7 +1,8 @@
 'use client';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, Bell, KeyRound, Radio, Settings2, ShieldCheck } from 'lucide-react';
+import { Updates } from './updates';
+import { Activity, Download, Bell, KeyRound, Radio, Settings2, ShieldCheck } from 'lucide-react';
 import { SectionNav, StatusLabel } from '../section-nav';
 import { Button } from '../button';
 import { Card, CardHeader as Title } from '../card';
@@ -163,6 +164,7 @@ const definitions = {
 };
 const settingsIcons = {
   general: Settings2,
+  updates: Download,
   health: Activity,
   abuse: ShieldCheck,
   probes: Radio,
@@ -188,6 +190,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   if (section && !project) return <p>Выберите проект</p>;
   const allow = {
     general: !!general,
+    updates: !!general,
     auth: !!auth,
     security: can('nodes.view') && (can('security.view') || can('security.manage')),
     health: can('health.view') || can('settings.view') || can('health.manage'),
@@ -196,7 +199,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
     abuse: can('settings.view') || can('abuse.view') || can('abuse.manage'),
     telegram: can('settings.view') || can('settings.manage'),
   };
-  const labels = { general: t('Общие', 'General'), auth: t('Вход', 'Sign-in') };
+  const labels = { updates: t('Обновления', 'Updates'), general: t('Общие', 'General'), auth: t('Вход', 'Sign-in') };
   const items = Object.entries(settingsIcons)
     .filter(([k]) => allow[k])
     .map(([value, icon]) => ({ value, icon, label: labels[value] || definitions[value][0] }));
@@ -215,6 +218,8 @@ export function Operations({ section = '', id = '', title, general, auth }) {
         {!section && <Tabs items={items} label={title} value={v} onChange={navigate} />}
         {v === 'general' ? (
           general
+        ) : v === 'updates' ? (
+          <Updates />
         ) : v === 'auth' ? (
           auth
         ) : !project ? (

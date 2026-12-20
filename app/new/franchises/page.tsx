@@ -76,6 +76,7 @@ const tabs = [
   "История",
   "Оформление",
 ];
+const sectionKeys = ["overview", "plans", "merchants", "payouts", "domain", "telegram", "nodes", "history", "design"];
 const glyphs = [
   ChartColumn,
   TicketPercent,
@@ -204,6 +205,7 @@ function Workspace({ pid }: { pid: string }) {
     const data = await api<List>(pid, "");
     if (stamp !== epoch.current) return;
     setList(data);
+    if (!data.canBill) show((current) => [2, 3].includes(current) ? 0 : current);
     if (next) {
       const current = data.items.find((i) => i.ID === next);
       if (current) {
@@ -242,11 +244,27 @@ function Workspace({ pid }: { pid: string }) {
     }
   }
   useEffect(() => {
-    void refresh().catch((e) => fail(errMsg(e)));
+    const params = new URLSearchParams(location.search);
+    const saved = params.get("franchise") || "";
+    const key = sectionKeys.indexOf(params.get("section") || "");
+    show(Math.max(0, key));
+    void refresh(saved).catch((e) => fail(errMsg(e)));
     return () => {
       epoch.current++;
     };
   }, [pid]);
+  useEffect(() => {
+    if (!list) return;
+    const url = new URL(location.href);
+    if (id) {
+      url.searchParams.set("franchise", id);
+      url.searchParams.set("section", sectionKeys[tab]);
+    } else {
+      url.searchParams.delete("franchise");
+      url.searchParams.delete("section");
+    }
+    if (url.href !== location.href) history.replaceState(history.state, "", url);
+  }, [id, tab, list]);
   useEffect(() => {
     if (!id) return;
     const ctrl = new AbortController();
@@ -506,7 +524,7 @@ function Workspace({ pid }: { pid: string }) {
           </p>
         )}
         <Input
-          placeholder="Название, домен, бот или Telegram ID владельца"
+          placeholder="Поиск по франшизам"
           value={query}
           onChange={(e) => search(e.target.value)}
         />
@@ -531,23 +549,23 @@ function Workspace({ pid }: { pid: string }) {
                 const v = items[x.ID];
                 return (
                   <tr key={x.ID}>
-                    <td>
+                    <td data-label="Франшиза">
                       <button className={s.name} onClick={() => open(x)}>
                         {x.Draft.Name}
                       </button>
                       <small>{x.Draft.Domain || "Домен не задан"}</small>
                     </td>
-                    <td>
+                    <td data-label="Владелец">
                       {x.Draft.Business?.Partner || "Не задан"}
                       <small>
                         {(x.Draft.Business?.Rate || 0) / 100}% · черновик
                       </small>
                     </td>
-                    <td>
+                    <td data-label="Клиенты">
                       {v?.Clients ?? "—"}
                       {v && <small>+{v.NewClients} за месяц</small>}
                     </td>
-                    <td>
+                    <td data-label="К выплате">
                       {v
                         ? (v.Balances?.map((y) => (
                             <div
@@ -559,11 +577,14 @@ function Workspace({ pid }: { pid: string }) {
                           )) ?? "Нет начислений")
                         : "—"}
                     </td>
-                    <td>
+                    <td data-label="Бот">
                       <State item={x} />
                       <small>{x.Username && "@" + x.Username}</small>
                     </td>
-                    <td>
+                    <td data-label="Действия">
+                      {v?.Payouts?.some((p) => p.Contact && p.State === "reserved") && (
+                        <Button size="sm" onClick={() => open(x, 3)}>Заявки на вывод</Button>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"
@@ -1670,9 +1691,9 @@ function Workspace({ pid }: { pid: string }) {
                   )}
                 </div>
                 <p>
-                  Партнёр видит статистику и только свои суммы. Назначьте
-                  Telegram ID в тарифах. Цены, ключи и выплаты управляются из
-                  панели.
+                  Назначьте Telegram ID в тарифах и включите личный кабинет.
+                  После публикации партнёр сможет создавать промокоды в ваших
+                  пределах и запрашивать вывод. Только вы отмечаете перевод оплаченным.
                 </p>
               </div>
             </div>

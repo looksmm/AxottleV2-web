@@ -136,6 +136,7 @@ export type Summary = {
         Beneficiary: string;
         Currency: string;
         Reference: string;
+        Contact?: string;
         State: string;
         Amount: number;
         Created: string;

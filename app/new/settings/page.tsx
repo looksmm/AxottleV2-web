@@ -1,6 +1,7 @@
 "use client";
 import { productName } from "@/lib/brand";
-import { Operations } from "@/components/new/operations/host";
+import { Updates } from "@/components/new/operations/updates";
+import { Operations, Tabs } from "@/components/new/operations/host";
 import { SignInMethods } from "@/components/new/workspace/embedded";
 import { useEffect, useState } from "react";
 import { useAxoTheme } from "../theme";
@@ -183,13 +184,26 @@ export default function Settings() {
       </Card>
     </div>
   );
+  const [section, setSection] = useState("general");
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get("tab") === "updates") setSection("updates");
+  }, []);
   const title = text("Настройки", "Settings");
   return presentation.workspace_tools === "enabled" ? (
     <Operations title={title} general={general} auth={<SignInMethods />} />
   ) : (
     <>
       <PageHeader title={title} />
-      {general}
+      <Tabs label={title} value={section} items={[
+        { value: "general", label: text("Общие", "General") },
+        { value: "updates", label: text("Обновления", "Updates") },
+      ]} onChange={(key: string) => {
+        const url = new URL(location.href);
+        url.searchParams.set("tab", key);
+        history.replaceState(history.state, "", url);
+        setSection(key);
+      }} />
+      {section === "updates" ? <Updates /> : general}
     </>
   );
 }

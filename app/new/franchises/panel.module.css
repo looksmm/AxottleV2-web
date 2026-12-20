@@ -308,3 +308,65 @@
 .pack label {
   min-width: 0;
 }
+
+.table td:last-child button + button {
+  margin-inline-start: 8px;
+}
+@media (max-width: 760px) {
+  .table table,
+  .table tbody {
+    display: block;
+    white-space: normal;
+  }
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .table tr {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+  }
+  .table tr + tr {
+    border-top: 1px solid var(--axo-divider);
+  }
+  .table td {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .table td:not(:first-child):not(:last-child) {
+    display: grid;
+    grid-template-columns: minmax(88px, 33%) minmax(0, 1fr);
+    gap: 3px 8px;
+  }
+  .table td:not(:first-child):not(:last-child)::before {
+    content: attr(data-label);
+    grid-row: 1 / span 2;
+    color: var(--axo-text-muted);
+  }
+  .table td:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .table td:last-child button + button {
+    margin: 0;
+  }
+  .table td:last-child button {
+    flex: 1 1 auto;
+  }
+}
+.root label input[type="file"] {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  font-size: inherit;
+}
+.root label:has(input[type="file"]) {
+  grid-template-columns: minmax(0, 1fr);
+}

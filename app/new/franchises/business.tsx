@@ -343,10 +343,11 @@ export function Finance({
             <div key={p.ID} className={s.spread}>
               <div>
                 <b>
-                  № {p.Reference} · {money(p.Amount, p.Currency)}
+                  {p.Contact ? "Заявка партнёра" : "№ " + p.Reference} · {money(p.Amount, p.Currency)}
                 </b>
                 <p>
                   ID {p.Beneficiary} · {date(p.Created)}
+                  {p.Contact && <> · <a className={s.highlight} href={"https://t.me/" + p.Contact.slice(1)} target="_blank" rel="noreferrer">{p.Contact}</a></>}
                 </p>
               </div>
               {p.State === "reserved" ? (
@@ -374,11 +375,11 @@ export function Finance({
                         void run("settle", { Payment: p.ID });
                     }}
                   >
-                    Перевод выполнен
+                    Оплачено
                   </Button>
                 </div>
               ) : (
-                <span>{p.State === "paid" ? "Выплачено" : "Отменено"}</span>
+                <span>{p.State === "paid" ? "Оплачено" : "Отменено"}</span>
               )}
             </div>
           ))}
@@ -624,7 +625,7 @@ export function Rules({
   }
   const discount = b.Promo ? Math.floor((price * b.PromoPercent) / 100) : 0,
     net = price - discount,
-    share = Math.floor((net * (first?.PartnerRate ?? b.Rate)) / 10000);
+    share = b.Partner ? Math.floor((price * (first?.PartnerRate ?? b.Rate)) / 10000) - discount : 0;
   return (
     <div className={s.stack}>
       <div className={s.card}>
@@ -636,12 +637,15 @@ export function Rules({
           <Input
             value={b.Partner}
             inputMode="numeric"
-            onChange={(e) => set({ Partner: e.target.value.trim() })}
+            onChange={(e) => {
+              const Partner = e.target.value.trim();
+              set({ Partner, Rate: !Partner ? 0 : b.Partner ? b.Rate : 5000 });
+            }}
           />
         </label>
         <div className={s.grid}>
           <Field
-            label="Доля, %"
+            label="Доля партнёра, %"
             max={100}
             value={b.Rate}
             scale={100}
@@ -655,18 +659,20 @@ export function Rules({
           />
         </div>
         <p>
-          Кабинет партнёра доступен только для чтения. Доля действует для новых
-          заказов после публикации.
+          Новые условия действуют после публикации. Платформа сохраняет свою долю
+          от полной цены. Скидка вычитается из доли партнёра. Срок идёт с оплаты,
+          деньги доступны после выдачи подписки и окончания ожидания.
         </p>
       </div>
       <div className={s.card}>
         <h2>Скидки на сайте</h2>
         <p>
-          Бюджет общий для личных скидок и промокода. Лимит активаций относится
-          только к промокоду. Месяц начинается по Москве.
+          Чтобы партнёр мог добавлять коды, включите личный кабинет, задайте потолок,
+          число активаций и бюджет. Лимит активаций общий для всех кодов.
+          Личные скидки расходуют тот же бюджет. Месяц начинается по Москве.
         </p>
         <label>
-          Промокод · пусто для отключения
+          Промокод платформы · необязательно
           <Input
             value={b.Promo}
             maxLength={32}
@@ -759,7 +765,7 @@ export function Rules({
             {net < b.Floor ||
             b.PromoPercent > b.MaxDiscount ||
             discount > b.Budget ||
-            b.Rate > 10000 ? (
+            share < 0 || b.Rate > 10000 ? (
               <p className={s.warn}>Проверьте цену, лимиты и долю.</p>
             ) : (
               <>

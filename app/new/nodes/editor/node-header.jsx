@@ -335,9 +335,9 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
         <div className={s.modal}>
           {modal === 'more' &&
             items.map(([k, label, Icon]) => (
-              <button className={s.option} key={k} onClick={() => select(k)}>
+              <button className={s.option} aria-current={k === active ? "page" : undefined} key={k} onClick={() => select(k)}>
                 <Icon size={16} />
-                {label}
+                <span>{label}</span>
                 {k === active && <Check size={16} />}
               </button>
             ))}
