@@ -1,6 +1,7 @@
 'use client';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { PanelTraffic } from './traffic';
 import { Updates } from './updates';
 import { Activity, Download, Bell, KeyRound, Radio, Settings2, ShieldCheck } from 'lucide-react';
 import { SectionNav, StatusLabel } from '../section-nav';
@@ -240,6 +241,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
 }
 function Operation({ project, name, id, actions, canViewNodes }) {
   const api = useProjectAPI(project);
+  const { me } = useSession();
   const [initial, show] = useState(null),
     [error, fail] = useState(''),
     [version, retry] = useState(0);
@@ -273,6 +275,7 @@ function Operation({ project, name, id, actions, canViewNodes }) {
   return initial ? (
     <View
       {...ui}
+      Traffic={name === 'security' && me?.is_bootstrap_superuser ? PanelTraffic : undefined}
       api={api}
       initial={initial}
       id={id}
