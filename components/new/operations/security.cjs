@@ -10,293 +10,8 @@ function currentRuntime(policy, runtime) {
     : 'stale';
 }
 
-function Readiness({ React, api, project, manage, ui }) {
-  const { h, t, card, row, stack, note, btn, badge, time } = ui;
-  const [report, set] = React.useState(null),
-    [busy, lock] = React.useState(false),
-    [notice, notify] = React.useState(''),
-    [inspections, show] = React.useState({}),
-    [front, checked] = React.useState({});
-  const base = '/api/v1/security/readiness';
-  async function load() {
-    const data = await api.get(base);
-    if (!Array.isArray(data?.nodes)) throw Error(t('Нет отчёта. Обновите данные.', 'Could not load report.'));
-    if (data.project !== project) throw Error(t('Проект изменился', 'Project changed'));
-    set(data);
-  }
-  React.useEffect(() => {
-    load().catch(() => notify(t('Нет отчёта. Обновите данные.', 'Could not load report.')));
-  }, [project]);
-  async function act(n, action, options = {}) {
-    if (busy) return;
-    lock(true);
-    notify('');
-    try {
-      if (action === 'refresh') {
-        await load();
-        return;
-      }
-      const post = (op, fields = {}) => api.post(base, { project, node_id: n.id, action: op, ...fields });
-      const data = await post(action, options);
-      if (action === 'front' || action === 'ipv6') checked((old) => ({ ...old, [n.id + action]: data }));
-      else if (action === 'inspect') show((old) => ({ ...old, [n.id]: data }));
-      else if (action === 'region' || action === 'role') {
-        await load();
-        notify(
-          n.name +
-            ' · ' +
-            (action === 'region'
-              ? t('Проверка запущена. Обновите данные через минуту.', 'Check started. Refresh in a minute.')
-              : t('Роль сохранена', 'Role saved')),
-        );
-      } else {
-        show((old) => ({ ...old, [n.id]: null }));
-        notify(n.name + ' · ' + t('Правила проверены', 'Rules verified'));
-        const updated = await post('inspect');
-        show((old) => ({ ...old, [n.id]: updated }));
-      }
-    } catch (e) {
-      notify(
-        (n?.name || '') +
-          ' · ' +
-          (e?.response?.data?.error || e?.message || t('Не удалось выполнить операцию', 'Operation failed')),
-      );
-    } finally {
-      lock(false);
-    }
-  }
-  const roles = {
-    universal: t('Универсальная', 'Universal'),
-    entry: t('Вход', 'Entry'),
-    transit: t('Транзит', 'Relay'),
-    exit: t('Выход', 'Exit'),
-    standby: t('Резерв', 'Standby'),
-  };
-  const header = row(
-    btn(t('Обновить данные', 'Refresh'), () => act(null, 'refresh'), busy),
-    busy && note(t('Выполняется…', 'Working…')),
-    notice && h('span', { role: 'status' }, notice),
-  );
-  if (!report) return stack(header);
-  const names = Object.fromEntries(report.nodes.map(({ node: n }) => [n.id, n.name]));
-  function sample(name, r) {
-    if (!r || r.stale || r.total === 0)
-      return note(name + ' · ' + t('нет свежего замера', 'no recent measurement'));
-    return note(
-      [
-        name,
-        r.code || '',
-        r.total ? r.ok + '/' + r.total : '',
-        r.tcp_ms ? 'TCP ' + r.tcp_ms + ' ms' : '',
-        r.tls_ms ? 'TLS ' + r.tls_ms + ' ms' : '',
-        r.http ? 'HTTP ' + r.http : '',
-        r.at ? time(new Date(r.at * 1000).toISOString()) : '',
-      ]
-        .filter(Boolean)
-        .join(' · '),
-    );
-  }
-  function host({ node: n, settings: d, region: g, iw, bad, total }) {
-    const paths = n.state.sources || {},
-      live = (s) => s && !s.stale && s.total > 0;
-    const peers = Object.entries(paths).filter(([id]) => names[id]);
-    const recent = peers.filter(([, r]) => live(r));
-    const success = recent.filter(([, r]) => r.ok === r.total).length;
-    const info = inspections[n.id],
-      current = d.role,
-      canEdit = report.edit;
-    const labels = [n.ip, d.ipv6, n.host].filter(Boolean).join(' · ');
-    const flags = [];
-    if (current === 'standby') flags.push(roles.standby);
-    if (n.paused) flags.push(t('Наблюдение приостановлено', 'Paused'));
-    if (!n.live) flags.push(t('Агент недоступен', 'Agent offline'));
-    if (!live(paths.core)) flags.push(t('Ожидаем HTTPS', 'Awaiting HTTPS'));
-    else if (!paths.core.ok) flags.push(t('Сбой HTTPS', 'HTTPS failed'));
-    if (recent.length && success !== recent.length)
-      flags.push(t('Есть недоступные направления', 'Some paths unavailable'));
-    if (!recent.length && report.nodes.length > 1)
-      flags.push(t('Ожидаем проверки с нод', 'Waiting for peers'));
-    if (!d.used) flags.push(t('Нет активного Flow', 'No active Flow'));
-    if (d.used && (!live(paths.xray) || paths.xray.ok !== paths.xray.total))
-      flags.push(t('Туннель не подтверждён', 'Tunnel unverified'));
-    const check = (op, label, off = false) => manage && btn(label, () => act(n, op), busy || off);
-    function confirm(op, target, ips) {
-      const answer = window.prompt(
-        n.name +
-          ' · ' +
-          target +
-          '\n' +
-          t('Для подтверждения введите название ноды', 'Enter the node name to confirm'),
-      );
-      if (answer === n.name) act(n, op, { confirm: answer, sources: ips });
-    }
-    const peersAPI = (info?.api_peers || []).join(', ');
-    return h(
-      'section',
-      { key: n.id, className: 'sc-host' },
-      row(
-        h('strong', null, n.name),
-        badge(roles[current]),
-        badge(
-          flags.length ? t('Проверить', 'Review') : t('Проверки пройдены', 'Checks passed'),
-          flags.length ? 'warn' : 'ok',
-        ),
-        note(labels),
-      ),
-      flags.length > 0 && note(flags.join(' · ')),
-      h(
-        'div',
-        { className: 'sc-details' },
-        stack(
-          h('strong', null, 'HTTPS · 443'),
-          sample(t('Панель', 'Panel'), paths.core),
-          sample('Xray', paths.xray),
-          front[n.id + 'front'] && sample('IPv4', front[n.id + 'front']),
-          front[n.id + 'ipv6'] && sample('IPv6', front[n.id + 'ipv6']),
-        ),
-        stack(
-          h('strong', null, t('Доступ с нод', 'Peer paths') + ' · ' + success + '/' + recent.length),
-          note(
-            total
-              ? t('Неудачные HTTPS за 24 ч, до 400 замеров', 'Failed HTTPS in 24 h, up to 400 samples') +
-                  ' · ' +
-                  bad +
-                  '/' +
-                  total +
-                  ' (' +
-                  ((100 * bad) / total).toFixed(1) +
-                  '%)'
-              : t('Нет истории', 'No history'),
-          ),
-          note(
-            'IWTSY · ' +
-              (iw
-                ? iw.ok +
-                  '/' +
-                  iw.total +
-                  ' · ' +
-                  iw.status +
-                  ' · ' +
-                  time(new Date(iw.at * 1000).toISOString())
-                : t('нет проверки 443', 'no measurement on 443')),
-          ),
-        ),
-        stack(
-          h('strong', null, t('Регион выхода', 'Exit region') + ' · ' + (d.country || '—')),
-          note(
-            Object.entries(g.codes || {})
-              .map(([k, v]) => k + ' ' + (v || '—'))
-              .join(' · ') || g.state,
-          ),
-          g.at && note(time(g.at)),
-          g.mismatch && badge(t('Страны расходятся', 'Country mismatch'), 'warn'),
-        ),
-      ),
-      row(
-        check('front', 'HTTPS IPv4', n.paused),
-        d.ipv6 && check('ipv6', 'HTTPS IPv6', n.paused),
-        check('region', t('Проверить регион', 'Check region'), !n.live),
-        check('inspect', t('Проверить доступы', 'Inspect access'), !n.live),
-      ),
-      h(
-        'details',
-        null,
-        h('summary', null, t('Направления и роль в Flow', 'Paths and Flow role')),
-        stack(
-          ...peers.map(([id, r]) => h('div', { key: id }, sample(names[id], r))),
-          canEdit &&
-            row(
-              h(
-                'select',
-                {
-                  className: 'axo-input',
-                  'aria-label': n.name + ' · Flow',
-                  disabled: busy,
-                  value: current,
-                  onChange: (e) => act(n, 'role', { role: e.target.value, previous: current }),
-                },
-                Object.entries(roles).map(([k, v]) => h('option', { key: k, value: k }, v)),
-              ),
-              note(
-                t(
-                  'Роль предупреждает о несовместимом назначении при сборке. Действующие маршруты сохраняются.',
-                  'Roles warn during compilation. Live routes stay unchanged.',
-                ),
-              ),
-            ),
-        ),
-      ),
-      info &&
-        stack(
-          row(
-            badge(
-              info.active ? 'UFW · ON' : info.allowed_api?.length ? 'nftables · API' : 'UFW · OFF',
-              info.active || info.allowed_api?.length ? 'ok' : 'warn',
-            ),
-            note(
-              'Remnanode ' +
-                d.api_port +
-                ' · ' +
-                (peersAPI || t('нет подтверждённого источника', 'no verified source')),
-            ),
-            note(t('Открыты всем', 'Open to all') + ' · ' + ((info.open_rules || []).join(', ') || '—')),
-          ),
-          info.allowed_api?.length > 0 &&
-            note((info.active ? 'UFW' : 'nftables') + ' · API · ' + info.allowed_api.join(', ')),
-          info.active &&
-            canEdit &&
-            row(
-              peersAPI &&
-                info.open_rules?.includes(d.api_port + '/tcp') &&
-                btn(
-                  t('Ограничить API', 'Limit API'),
-                  () => confirm('api', 'API ' + d.api_port + ' → ' + peersAPI, info.api_peers),
-                  busy,
-                ),
-              info.open_rules?.includes(d.ssh_port + '/tcp') &&
-                btn(
-                  t('Ограничить SSH', 'Limit SSH'),
-                  () => {
-                    const ips = window.prompt(
-                      t(
-                        'IP через запятую. Включите все текущие SSH-подключения и IP Core.',
-                        'Comma-separated IPs. Include all connected SSH clients and Core.',
-                      ),
-                    );
-                    if (ips?.trim())
-                      confirm('ssh', 'SSH ' + d.ssh_port + ' → ' + ips, ips.trim().split(/[\s,]+/));
-                  },
-                  busy,
-                ),
-              d.used &&
-                info.free_1234 &&
-                info.open_rules?.some((s) => s.startsWith('1234/')) &&
-                btn(
-                  t('Убрать разрешения 1234', 'Remove public 1234 rules'),
-                  () =>
-                    confirm(
-                      'cleanup',
-                      t(
-                        'Снять общие разрешения TCP/UDP 1234, если они не нужны профилю',
-                        'Remove unneeded public TCP/UDP 1234 rules',
-                      ),
-                    ),
-                  busy,
-                ),
-            ),
-        ),
-    );
-  }
-  return card(
-    t('Готовность нод', 'Node readiness'),
-    t(
-      'HTTPS, туннели, регион и доступ к управлению. Для IWTSY используются только выбранные ранее цели.',
-      'HTTPS, tunnels, region and management access. IWTSY only uses previously selected targets.',
-    ),
-    header,
-    ...report.nodes.map(host),
-  );
-}
+const { ServiceRepair } = require('./repair.cjs');
+const { Readiness } = require('./readiness.cjs');
 
 // securityNode.issues contains codes only. Priority is for the operator's review.
 function securityFindings(t) {
@@ -428,13 +143,14 @@ function securityStates(t) {
   };
 }
 
-function nodeStatus({ nodes, hasInventory, schedule, canCheck, busy, checkAction, change }, ui) {
+function nodeStatus({ React, canAuthorize, save, nodes, hasInventory, schedule, canCheck, busy, checkAction, change }, ui) {
   const { h, t, note, time, Button, StatusLabel, Card, states } = ui;
   const label = (text, tone) => h(StatusLabel, { tone }, text);
   const unknown = states.unknown[0];
   // The agent checks the service and its command-line tool separately.
   // A missing executable in PATH is not proof that a package is absent.
-  const service = (active, present) => {
+  const service = (active, present, unit) => {
+    if (unit === 'unknown') return t('Состояние не подтверждено', 'Status unconfirmed');
     if (active === true) return t('Активна', 'Active');
     const status = active === false ? t('Неактивна', 'Inactive') : unknown;
     if (present === true) return status + t(' · утилита найдена', ' · tool detected');
@@ -464,8 +180,8 @@ function nodeStatus({ nodes, hasInventory, schedule, canCheck, busy, checkAction
       ),
       (code === 'ids_unknown' || code === 'ids_inactive') &&
         h('div', { className: 'sc-service-states' },
-          h('span', null, 'Fail2ban · ' + service(n.fail2ban, n.fail2ban_present)),
-          h('span', null, 'CrowdSec · ' + service(n.crowdsec, n.crowdsec_present)),
+          h('span', null, 'Fail2ban · ' + service(n.fail2ban, n.fail2ban_present, n.fail2ban_unit)),
+          h('span', null, 'CrowdSec · ' + service(n.crowdsec, n.crowdsec_present, n.crowdsec_unit)),
         ),
       note(item?.next || t(
         'Передайте код администратору. Для него нет описания в панели.',
@@ -480,8 +196,8 @@ function nodeStatus({ nodes, hasInventory, schedule, canCheck, busy, checkAction
       [t('Пароль SSH', 'SSH password'), password],
       ['PermitRootLogin', n.permit_root_login || unknown],
       ['UFW', n.ufw === 'active' ? t('Активен', 'Active') : n.ufw === 'inactive' ? t('Неактивен', 'Inactive') : unknown],
-      ['Fail2ban', service(n.fail2ban, n.fail2ban_present)],
-      ['CrowdSec', service(n.crowdsec, n.crowdsec_present)],
+      ['Fail2ban', service(n.fail2ban, n.fail2ban_present, n.fail2ban_unit)],
+      ['CrowdSec', service(n.crowdsec, n.crowdsec_present, n.crowdsec_unit)],
     ];
     return h(
       'details',
@@ -587,6 +303,9 @@ function nodeStatus({ nodes, hasInventory, schedule, canCheck, busy, checkAction
       ),
       n.check_status === 'review' && !issues.length &&
         note(t('В отчёте нет списка замечаний. Нужна повторная проверка.', 'Findings missing from the report. Run a new check.')),
+      n.recovery && h(ServiceRepair, {
+        key: n.node_id, React, n, schedule, canAuthorize, busy, save, t, Button,
+      }),
       ['ok', 'review'].includes(n.check_status) && details(n),
     );
   }
@@ -635,7 +354,9 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   const inFlight = React.useRef(null);
   const lastFull = React.useRef(null);
   const fullInterval = 30000;
-  const isPending = n => managedNode(n) && [n.check_status, n.egress].includes('pending');
+  const isPending = n => managedNode(n) && (
+    [n.check_status, n.egress].includes('pending') || ['queued', 'verifying'].includes(n.recovery?.state)
+  );
   const base = '/api/v1/security/',
     ab = '/api/v1/abuse/';
   async function load(quick = false) {
@@ -793,13 +514,20 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       ['ok', 'applied'].includes(v) ? 'ok' : ['drift', 'failed', 'invalid'].includes(v) ? 'crit' : 'warn',
     );
   async function write(type, args) {
-    if (busy) return;
+    if (busy || inFlight.current === 'write') return false;
     ++order.current;
     inFlight.current = 'write';
     lock(true);
     notify('');
     try {
       const request = { project, revision: schedule?.revision, ...args };
+      if (type === 'recovery') {
+        await api.patch(base + 'recovery', request);
+        notify(args.service
+          ? t('Восстановление разрешено', 'Recovery authorized')
+          : t('Разрешение отозвано', 'Permission revoked'));
+        return true;
+      }
       if (type === 'schedule') {
         await api.patch(base + 'schedule', request);
         choose(null);
@@ -822,6 +550,14 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       }
     } catch (e) {
       const changed = e.status === 409 || /409|changed/.test(e.message);
+      if (type === 'recovery') {
+        notify(changed
+          ? t('Состояние службы или разрешение изменилось. Проверьте свежий отчёт.',
+              'Service state or authorization changed. Check the latest report.')
+          : t('Не удалось изменить разрешение. Проверьте права владельца и связь.',
+              'Could not change authorization. Check owner access and connectivity.'));
+        return false;
+      }
       if (type === 'schedule' && changed) choose({ ...draft, conflict: true });
       else notify(
         changed
@@ -897,7 +633,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     title: t('Безопасность', 'Security'),
     art: icons[current], compact: true,
     description: menu.find((m) => m.value === current)?.label,
-    actions: !ownerTab && row(btn(t('Обновить', 'Refresh'), refreshed), can_check && checkAll()),
+    actions: !ownerTab && current !== 'readiness' && row(btn(t('Обновить', 'Refresh'), refreshed), can_check && ['nodes', 'egress'].includes(current) && checkAll()),
   });
   const showNodeMetrics = can_view && hasInventory;
   const metrics = (showNodeMetrics || abuse) && h(
@@ -1009,7 +745,11 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   function hosts() {
     if (current === 'nodes')
       return nodeStatus(
-        { nodes, hasInventory, schedule, canCheck: can_check, busy, checkAction, change },
+        {
+          React, nodes, hasInventory, schedule, canCheck: can_check, busy, checkAction, change,
+          canAuthorize: !!(can_check && data.can_authorize_recovery),
+          save: args => write('recovery', args),
+        },
         { h, t, note, time, Button, StatusLabel, Card, states },
       );
     return card(

@@ -438,7 +438,11 @@ test('read-only access and unavailable revisions hide schedule controls', () => 
     const view = screen([node('a')], { schedule: invalid }).root;
     assert.equal(byType(editor(view), 'button').length, 0);
     assert.match(text(editor(view)), /Не удалось получить расписание/);
-    assert.equal(button(actions(view), 'Проверить все').props.disabled, true);
+    assert.equal(button(actions(view), 'Проверить все'), undefined);
+    location.searchParams.set('tab', 'nodes');
+    const nodes = screen([node('a')], { schedule: invalid }).root;
+    assert.equal(button(actions(nodes), 'Проверить все').props.disabled, true);
+    location.searchParams.set('tab', 'policy');
   }
 });
 

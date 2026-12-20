@@ -1,0 +1,343 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Readiness } = require('../components/new/operations/readiness.cjs');
+const { Readiness: integrated } = require('../components/new/operations/security.cjs');
+
+const at = 1766160000;
+const reading = { code: 'ok', ok: 1, total: 1, at };
+const inspect = {
+  active: true, api_peers: ['192.0.2.1'], allowed_api: null, free_1234: true,
+  open_rules: ['22/tcp', '2222/tcp', '1234/udp'],
+};
+const item = (node = {}, settings = {}, fields = {}) => ({
+  front_available: true, ipv6_available: true,
+  node: { id: 'a', name: 'Edge', ip: '192.0.2.2', host: 'edge.example', live: true, paused: false,
+    state: { sources: { core: reading, xray: reading }, signal: { status: 'ok' } }, ...node },
+  settings: { role: 'entry', country: 'NL', api_port: 2222, ssh_port: 22, used: true, ipv6: '2001:db8::1', ...settings },
+  history: true, total: 40, bad: 4, region: { state: 'idle' }, ...fields,
+});
+const report = (...nodes) => ({ project: 'p', edit: true, nodes });
+const by = (root, match) => !root?.children ? [] :
+  [...(match(root) ? [root] : []), ...root.children.flatMap(n => by(n, match))];
+const text = root => root?.children ? root.children.map(text).filter(Boolean).join(' ')
+  : ['number', 'string'].includes(typeof root) ? String(root) : '';
+const elements = (root, type) => by(root, node => node.type === type);
+const area = (root, source) => by(root, n => n.props['data-source'] === source)[0];
+const button = (root, label) => elements(root, 'button').find(n => text(n) === label);
+const change = (node, value) => node.props.onChange({ target: { value } });
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function screen(initial = report(item()), { lang = 'ru', manage = true } = {}) {
+  const calls = [];
+  let input = { project: 'p', manage };
+  const handlers = { get: () => initial, post: () => inspect };
+  const api = Object.fromEntries(['get', 'post'].map(method => [method, async (path, data) => {
+    assert.equal(path, '/api/v1/security/readiness');
+    calls.push({ method, data });
+    return handlers[method](data);
+  }]));
+  const slots = [];
+  let i, previous, cleanup, root;
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat() });
+  const React = {
+    useState(initial) {
+      const index = i++;
+      if (!(index in slots)) slots[index] = initial;
+      return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
+    },
+    useRef(current) { return slots[i++] ??= { current }; },
+    useEffect(effect, deps) {
+      if (!previous || deps.some((v, j) => v !== previous[j])) {
+        cleanup?.();
+        previous = deps;
+        cleanup = effect();
+      }
+    },
+  };
+  const ui = {
+    h, t: (ru, en) => lang === 'ru' ? ru : en,
+    btn: (label, onClick, disabled, variant) => h('button', { onClick, disabled, variant }, label),
+    time: iso => iso,
+  };
+  function render(props = {}) {
+    i = 0;
+    input = { ...input, ...props };
+    root = Readiness({ React, api, ui, ...input });
+    return root;
+  }
+  async function settle(props) { await flush(); return render(props); }
+  async function click(label) {
+    const b = button(root, label);
+    assert.ok(b, label);
+    assert.ok(!b.props.disabled, label + ' disabled');
+    await b.props.onClick();
+    return settle();
+  }
+  render();
+  return { settle, render, click, handlers, calls, stop: () => cleanup?.() };
+}
+
+test('the tab uses the extracted component and only loads the selected project', async () => {
+  assert.strictEqual(Readiness, integrated);
+  const old = Promise.withResolvers();
+  const ui = screen(old.promise);
+  assert.match(text(ui.render()), /Обновить данные…/);
+  ui.handlers.get = () => ({ ...report(item({ name: 'New' })), project: 'q' });
+  assert.doesNotMatch(text(ui.render({ project: 'q' })), /Edge/);
+  await ui.settle();
+  old.resolve(report(item()));
+  const current = text(await ui.settle());
+  assert.match(current, /New/);
+  assert.doesNotMatch(current, /Edge/);
+  ui.handlers.get = () => report(item());
+  assert.match(text(await ui.click('Обновить данные')), /Отчёт недоступен/);
+  assert.equal(elements(ui.render(), 'article').length, 0);
+});
+
+for (const lang of ['ru', 'en']) {
+  const ru = lang === 'ru';
+  test(lang + ' · an empty inventory and an unavailable report are distinct', async () => {
+    const ui = screen(report(item({ management_mode: 'agentless' })), { lang });
+    const empty = await ui.settle();
+    assert.match(text(empty), ru ? /нет управляемых нод/ : /No managed nodes/);
+    assert.equal(elements(empty, 'article').length, 0);
+    assert.equal(elements(empty, 'button').length, 1);
+    ui.handlers.get = () => { throw Error('private-error'); };
+    const error = await ui.click(ru ? 'Обновить данные' : 'Refresh data');
+    assert.match(text(error), ru ? /Отчёт недоступен/ : /Report unavailable/);
+    assert.doesNotMatch(text(error), /private-error/);
+    ui.handlers.get = () => report(item());
+    assert.match(text(await ui.click(ru ? 'Обновить данные' : 'Refresh data')), /Edge/);
+  });
+
+  test(lang + ' · read-only, stale, partial, recovery, region mismatch, missing history and cached IWTSY', async () => {
+    const p = item({
+      state: { signal: { status: 'incident' }, sources: {
+        core: { ...reading, stale: true }, xray: { ...reading, ok: 1, total: 3, code: 'tunnel' },
+        b: { ...reading, alarm: true }, c: reading, foreign: reading,
+      } },
+    }, {}, {
+      history: false, iw: { status: 'cached', at, ok: 2, total: 8, alert: true },
+      region: { state: 'done', codes: { Google: 'DE' }, mismatch: true },
+    });
+    const ui = screen(report(p, item({ id: 'b', name: 'Peer' }),
+      item({ id: 'c', management_mode: 'agentless' })), { manage: false, lang });
+    const root = await ui.settle();
+    const card = elements(root, 'article')[0];
+    assert.match(text(root), ru ? /Только просмотр/ : /Read-only/);
+    assert.match(text(root), ru ? /Инциденты доступности 1/ : /Availability incidents 1/);
+    assert.equal(elements(card, 'button').length, 0);
+    assert.equal(elements(card, 'select').length, 0);
+    assert.match(text(area(card, 'core')), ru ? /устарел/ : /Stale/);
+    assert.match(text(area(card, 'xray')), ru ? /Сбой туннеля/ : /Tunnel failed/);
+    assert.match(text(area(card, 'peers')), /0\/1/);
+    assert.match(text(area(card, 'peers')), ru ? /Ошибка загрузки истории/ : /History unavailable/);
+    assert.match(text(area(card, 'region')), ru ? /Страны расходятся/ : /Country mismatch/);
+    assert.match(text(card), /Google DE/);
+    assert.match(text(card), ru ? /Восстановление/ : /Recovering/);
+    assert.match(text(card), ru ? /Из кеша/ : /Cached/);
+    assert.match(text(card), ru ? /Есть предупреждение/ : /Alert active/);
+    assert.equal(ui.calls.length, 1);
+  });
+}
+
+test('a relay exposes only its actual endpoint and no IPv6 or regular peer checks', async () => {
+  const ui = screen(report(item({ relay: { port: 4443, generation: 1, sni: 'site.example' }, host: '' })));
+  const live = await ui.settle();
+  assert.match(text(area(live, 'core')), /Relay · TCP\/4443/);
+  assert.match(text(area(live, 'peers')), /Нет опроса/);
+  assert.equal(button(live, 'HTTPS IPv6'), undefined);
+  assert.equal(button(live, 'HTTPS IPv4').props.disabled, false);
+  ui.handlers.get = () => report(item({ relay: {} }));
+  const invalid = await ui.click('Обновить данные');
+  assert.match(text(area(invalid, 'core')), /Мост не подтверждён/);
+  assert.equal(button(invalid, 'HTTPS IPv4').props.disabled, true);
+});
+
+test('Core selects eligible addresses, including a primary IPv6 and a second IPv6 check', async () => {
+  const ui = screen(report(
+    item({ ip: '10.0.0.20' }, {}, { front_available: false }),
+    item({ id: 'b', ip: '2606:4700:4700::1111' }, {}, { ipv6_available: false }),
+    item({ id: 'c', relay: { port: 22, generation: 1, sni: 'node.example' } }, {}, { front_available: false }),
+    item({ id: 'd' }, {}, { front_available: undefined, ipv6_available: undefined }),
+  ));
+  const [privateIP, ipv6, relay, legacy] = elements(await ui.settle(), 'article');
+  assert.equal(button(privateIP, 'HTTPS IPv4').props.disabled, true);
+  assert.equal(button(privateIP, 'HTTPS IPv6').props.disabled, false);
+  assert.equal(button(ipv6, 'HTTPS IPv4'), undefined);
+  assert.equal(button(ipv6, 'HTTPS IPv6').props.disabled, false);
+  assert.equal(button(ipv6, 'HTTPS IPv6 по адресу').props.disabled, true);
+  assert.equal(button(relay, 'HTTPS IPv4').props.disabled, true);
+  assert.equal(button(legacy, 'HTTPS IPv4').props.disabled, true);
+  assert.equal(button(legacy, 'HTTPS IPv6').props.disabled, true);
+  ui.handlers.post = () => { throw { status: 409 }; };
+  await button(ipv6, 'HTTPS IPv6').props.onClick();
+  assert.match(text(await ui.settle()), /Проверка HTTPS недоступна/);
+  assert.deepEqual(ui.calls.at(-1).data, { project: 'p', node_id: 'b', action: 'front' });
+});
+
+test('a remaining Xray incident stays attributable when the active Flow changes', async () => {
+  const root = await screen(report(item({ state: {
+    signal: { status: 'incident' },
+    sources: { core: reading, xray: { ...reading, code: 'tunnel', ok: 0, total: 2, alarm: true } },
+  } }, { used: false }))).settle();
+  assert.match(text(root), /Инциденты доступности 1/);
+  assert.match(text(elements(root, 'article')[0]), /Инцидент доступности/);
+  assert.match(text(area(root, 'xray')), /Нет активного Flow Последний замер Сбой туннеля/);
+  assert.equal(elements(area(root, 'xray'), 'time')[0].props.dateTime, new Date(at * 1000).toISOString());
+});
+
+test('paused, offline and incompatible ports disable only the relevant controls', async () => {
+  const ui = screen(report(item({ paused: true, live: false }, { used: false }), item({ id: 'b' }, { api_port: 22 })));
+  const [a, b] = elements(await ui.settle(), 'article');
+  for (const label of ['HTTPS IPv4', 'HTTPS IPv6', 'Проверить регион', 'Проверить доступы'])
+    assert.equal(button(a, label).props.disabled, true);
+  assert.match(text(area(a, 'xray')), /Нет активного Flow/);
+  assert.match(text(area(a, 'core')), /На паузе/);
+  assert.equal(button(b, 'Проверить доступы').props.disabled, true);
+  assert.equal(button(b, 'Проверить регион').props.disabled, false);
+  assert.match(text(b), /разные порты/);
+});
+
+test('a region timeout does not reuse an earlier completion date', async () => {
+  const ui = screen(report(item({}, {}, { region: { state: 'timeout', at: '2021-01-02T03:04:05Z' } })));
+  const view = await ui.settle();
+  assert.match(text(area(view, 'region')), /Нет ответа/);
+  assert.doesNotMatch(text(area(view, 'region')), /2021/);
+});
+
+test('a manual Sample has no total, and a pending region carries an older timestamp', async () => {
+  const ui = screen(report(item({ state: {} })));
+  await ui.settle();
+  ui.handlers.post = ({ action }) => ({
+    front: { code: 'dns_mismatch' }, ipv6: { code: 'ok', tcp_ms: 21, tls_ms: 77 },
+    region: { state: 'pending', at: '2021-01-02T03:04:05Z' },
+  })[action];
+  assert.match(text(await ui.click('HTTPS IPv4')), /Другой IP в DNS/);
+  assert.match(text(await ui.click('HTTPS IPv6')), /TLS 77 ms/);
+  const pending = await ui.click('Проверить регион');
+  assert.equal(button(pending, 'Проверить регион').props.disabled, true);
+  assert.match(text(area(pending, 'region')), /Идёт проверка/);
+  assert.doesNotMatch(text(area(pending, 'region')), /2021/);
+  assert.deepEqual(ui.calls.at(-1).data, { project: 'p', node_id: 'a', action: 'region' });
+});
+
+test('role is not posted until save, and sends previous role for optimistic concurrency', async () => {
+  const ui = screen();
+  change(elements(await ui.settle(), 'select')[0], 'transit');
+  assert.equal(ui.calls.length, 1);
+  ui.render();
+  ui.handlers.post = () => { throw { status: 409 }; };
+  assert.match(text(await ui.click('Сохранить роль')), /Роль изменилась/);
+  assert.deepEqual(ui.calls[1].data, { project: 'p', node_id: 'a', action: 'role', role: 'transit', previous: 'entry' });
+  ui.handlers.get = () => report(item({}, { role: 'exit' }));
+  const latest = await ui.click('Обновить данные');
+  assert.equal(elements(latest, 'select')[0].props.value, 'exit');
+  change(elements(latest, 'select')[0], 'standby');
+  ui.render();
+  ui.handlers.post = data => ({ role: data.role });
+  const saved = await ui.click('Сохранить роль');
+  assert.match(text(saved), /Роль сохранена/);
+  assert.equal(button(saved, 'Сохранить роль').props.disabled, true);
+  assert.equal(ui.calls.at(-1).data.previous, 'exit');
+});
+
+test('editing a role on another node does not discard the first unsaved role', async () => {
+  const ui = screen(report(item(), item({ id: 'b', name: 'West' })));
+  change(elements(await ui.settle(), 'select')[0], 'standby');
+  change(elements(ui.render(), 'select')[1], 'exit');
+  assert.deepEqual(elements(ui.render(), 'select').map(el => el.props.value), ['standby', 'exit']);
+  assert.equal(ui.calls.length, 1);
+});
+
+test('one in-flight inspection, and no edits or stale inspection on permission change', async () => {
+  const ui = screen({ ...report(item()), edit: false });
+  const slow = Promise.withResolvers();
+  ui.handlers.post = () => slow.promise;
+  const click = button(await ui.settle(), 'Проверить доступы').props.onClick;
+  const loading = click();
+  await click();
+  assert.equal(ui.calls.length, 2);
+  assert.equal(button(ui.render(), 'Обновить данные').props.disabled, true);
+  slow.resolve(inspect);
+  await loading;
+  const view = await ui.settle();
+  assert.match(text(view), /UFW активен/);
+  assert.equal(elements(view, 'select').length, 0);
+  assert.equal(button(view, 'Ограничить API'), undefined);
+  assert.doesNotMatch(text(ui.render({ manage: false })), /UFW активен/);
+  assert.equal(button(await ui.settle(), 'Проверить доступы'), undefined);
+});
+
+test('management changes require UFW, matching rules, confirmed API peers and unused starter port', async () => {
+  const ui = screen(report(item({}, { api_port: 1234 })));
+  await ui.settle();
+  ui.handlers.post = () => ({ ...inspect, api_peers: [], open_rules: ['1234/tcp'] });
+  const noPeers = await ui.click('Проверить доступы');
+  assert.equal(button(noPeers, 'Ограничить API'), undefined);
+  assert.equal(button(noPeers, 'Убрать разрешения 1234'), undefined);
+  ui.handlers.post = () => ({ ...inspect, active: false, allowed_api: ['192.0.2.1'] });
+  const inactive = await ui.click('Проверить доступы');
+  assert.match(text(inactive), /nftables/);
+  assert.equal(button(inactive, 'Ограничить SSH'), undefined);
+});
+
+test('cancel and mismatched confirmations never apply rules, API change triggers one verification', async () => {
+  const ui = screen();
+  await ui.settle();
+  await ui.click('Проверить доступы');
+  const dialog = await ui.click('Ограничить SSH');
+  const [ips] = elements(dialog, 'input');
+  change(ips, '192.0.2.15, 192.0.2.15');
+  change(elements(ui.render(), 'input')[1], 'Edge');
+  assert.equal(button(ui.render(), 'Подтвердить изменение').props.disabled, true);
+  for (const address of ['192.0.2.999', 'example.org', '2001::a::b', '192.0.2.15/24']) {
+    change(elements(ui.render(), 'input')[0], address);
+    assert.equal(button(ui.render(), 'Подтвердить изменение').props.disabled, true);
+    assert.match(text(ui.render()), /Проверьте адреса и повторы/);
+  }
+  change(elements(ui.render(), 'input')[0], '192.0.2.1, 2001:db8::1');
+  assert.equal(button(ui.render(), 'Подтвердить изменение').props.disabled, false);
+  await ui.click('Отмена');
+  assert.equal(ui.calls.length, 2);
+  const proposal = await ui.click('Ограничить API');
+  change(elements(proposal, 'input')[0], 'other');
+  assert.equal(button(ui.render(), 'Подтвердить изменение').props.disabled, true);
+  change(elements(ui.render(), 'input')[0], 'Edge');
+  ui.render();
+  ui.handlers.post = ({ action }) => {
+    if (action === 'inspect') throw Error('recheck failed');
+    return { ...inspect, removed: ['2222/tcp'] };
+  };
+  const result = await ui.click('Подтвердить изменение');
+  assert.deepEqual(ui.calls[2].data, { project: 'p', node_id: 'a', action: 'api', confirm: 'Edge', sources: inspect.api_peers });
+  assert.equal(ui.calls[3].data.action, 'inspect');
+  assert.match(text(result), /повторная проверка не удалась/);
+  assert.doesNotMatch(text(result), /Проверка после изменения завершена/);
+  assert.equal(button(result, 'Ограничить API'), undefined);
+});
+
+test('revocation removes displayed measurements and prevents the follow-up after unmount', async () => {
+  const ui = screen();
+  await ui.settle();
+  await ui.click('Проверить доступы');
+  ui.handlers.post = () => { throw { status: 403 }; };
+  const denied = await ui.click('Проверить регион');
+  assert.match(text(denied), /Недостаточно прав/);
+  assert.doesNotMatch(text(denied), /Edge|192\.0\.2/);
+  ui.handlers.post = () => inspect;
+  await ui.click('Обновить данные');
+  await ui.click('Проверить доступы');
+  const editing = await ui.click('Убрать разрешения 1234');
+  change(elements(editing, 'input')[0], 'Edge');
+  ui.render();
+  const slow = Promise.withResolvers();
+  ui.handlers.post = () => slow.promise;
+  const applied = ui.click('Подтвердить изменение');
+  ui.stop();
+  slow.resolve(inspect);
+  await applied;
+  assert.equal(ui.calls.at(-1).data.action, 'cleanup');
+  assert.equal('sources' in ui.calls.at(-1).data, false);
+});
