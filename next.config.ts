@@ -1,5 +1,7 @@
 import type { NextConfig } from "next";
 const config: NextConfig = {
+  // Keep unrelated route styles out of the same bundle.
+  experimental: { cssChunking: false },
   outputFileTracingRoot: process.cwd(),
   ...(process.env.NODE_ENV === "production"
     ? { output: "export" as const }

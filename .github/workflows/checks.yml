@@ -29,6 +29,12 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node check-references.cjs
       - run: npm test
-      - run: npm run build
+      - name: Check that repeat exports have identical stylesheets
+        run: |
+          npm run build
+          find out/_next/static/css -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/first.sha256"
+          npm run build
+          find out/_next/static/css -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/second.sha256"
+          diff -u "$RUNNER_TEMP/first.sha256" "$RUNNER_TEMP/second.sha256"
         env:
           NEXT_TELEMETRY_DISABLED: '1'
