@@ -1,0 +1,229 @@
+/* Settings → Telegram */
+.tg-form {
+  container: tg-form / inline-size;
+  min-width: 0;
+  color: var(--axo-text);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.tg-form :where(div, section, article, header, dl, dt, dd, span, h3, strong, button, p, a, input, label) {
+  min-width: 0;
+}
+.tg-form,
+.tg-card,
+.tg-stack,
+.tg-source,
+.tg-token,
+.tg-chat,
+.tg-attempt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--axo-space-4);
+}
+.tg-card {
+  container: tg-card / inline-size;
+  padding: var(--axo-section-gap);
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  box-shadow: var(--axo-shadow-sm);
+}
+.tg-layout,
+.tg-pair,
+.tg-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.tg-facts {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
+  font-variant-numeric: tabular-nums;
+}
+.tg-source,
+.tg-chat,
+.tg-attempt,
+.tg-token,
+.tg-pair,
+.tg-facts {
+  gap: 12px;
+}
+.tg-chat,
+.tg-facts > div {
+  padding: 14px;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+}
+.tg-facts > div {
+  display: grid;
+  gap: 6px;
+  align-content: space-between;
+}
+.tg-facts dd {
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 600;
+}
+.tg-facts time {
+  color: var(--axo-text);
+  font-size: 15px;
+}
+.tg-form h3 {
+  font-size: 18px;
+  font-weight: 620;
+  line-height: 1.3;
+}
+.tg-form strong {
+  font-weight: 570;
+}
+.tg-form .tg-note,
+.tg-form dt,
+.tg-attempt time {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.tg-line,
+.tg-tools,
+.tg-switch-row,
+.tg-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.tg-line,
+.tg-switch-row {
+  justify-content: space-between;
+}
+.tg-confirm {
+  min-width: 0;
+  max-width: 100%;
+  justify-content: flex-end;
+}
+.tg-form :is(button:not(.tg-switch), a),
+.tg-confirm button {
+  max-width: 100%;
+  min-height: 40px;
+  height: auto;
+  white-space: normal;
+  padding-block: 8px;
+}
+.tg-form :is(button, a, input):focus-visible,
+.tg-confirm button:focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+.tg-form a {
+  color: var(--axo-accent);
+  width: fit-content;
+  font-weight: 550;
+}
+.tg-form a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tg-form [data-tone] {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+}
+.tg-form input {
+  width: 100%;
+  min-height: 40px;
+}
+.tg-form .tg-switch-row {
+  flex-wrap: nowrap;
+  gap: 16px;
+}
+.tg-switch-row .tg-note {
+  margin-top: 4px;
+}
+.tg-switch {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  position: relative;
+  cursor: pointer;
+  border-radius: var(--axo-radius-xs);
+}
+.tg-switch:disabled {
+  opacity: .7;
+  cursor: not-allowed;
+}
+.tg-switch::before,
+.tg-switch::after {
+  content: '';
+  position: absolute;
+  border-radius: var(--axo-radius-pill);
+}
+.tg-switch::before {
+  inset: 9px 0;
+  background: var(--axo-text-muted);
+}
+.tg-switch::after {
+  inset: 12px auto auto 3px;
+  width: 16px;
+  height: 16px;
+  background: var(--axo-surface);
+}
+.tg-switch[aria-checked='true']::before {
+  background: var(--axo-accent);
+}
+.tg-switch[aria-checked='true']::after {
+  transform: translateX(18px);
+  background: var(--axo-accent-text);
+}
+.tg-source + .tg-source,
+.tg-attempt,
+.tg-token {
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 16px;
+}
+.tg-token .tg-note {
+  flex: 1 1 180px;
+}
+.tg-feedback,
+.tg-warning {
+  padding: 12px 14px;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+  border-inline-start: 3px solid var(--axo-accent);
+}
+.tg-feedback[role="alert"],
+.tg-warning {
+  background: var(--axo-status-warn-soft);
+  border-inline-start-color: var(--axo-status-warn);
+}
+@container tg-form (max-width: 900px) {
+  .tg-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container tg-card (max-width: 720px) {
+  .tg-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container tg-card (max-width: 410px) {
+  .tg-pair,
+  .tg-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tg-tools,
+  .tg-tools > button,
+  .tg-line > button {
+    width: 100%;
+  }
+  .tg-facts > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 10px 12px;
+  }
+}

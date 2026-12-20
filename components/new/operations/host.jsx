@@ -22,7 +22,8 @@ import { AbuseForm } from './abuse.cjs';
 import { TelegramForm } from './telegram.cjs';
 import { ProbeSettings } from './probes.cjs';
 import { SecurityCenter } from './security.cjs';
-import { Availability, canReadAvailability } from './availability.cjs';
+import { Availability } from './availability.cjs';
+import { operationsAccess, settingsTab } from './access.cjs';
 
 export function useProjectAPI(project) {
   const [life] = useState(() => ({}));
@@ -43,7 +44,7 @@ export function useProjectAPI(project) {
     };
     return {
       get: (p, options) => send(p, undefined, 'GET', options?.timeout),
-      post: (p, b) => send(p, b, 'POST'),
+      post: (p, b, options) => send(p, b, 'POST', options?.timeout),
       patch: (p, b, options) => send(p, b, 'PATCH', options?.timeout),
       put: (p, b) => send(p, b, 'PUT'),
       delete: (p, b) => send(p, b, 'DELETE'),
@@ -189,7 +190,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
     if (section) return;
     const read = () => {
       const key = new URLSearchParams(location.search).get('tab');
-      const alias = key === 'antiabuse' ? 'abuse' : key === 'accounts' ? 'auth' : key;
+      const alias = settingsTab(key);
       go(Object.hasOwn(settingsIcons, alias) ? alias : 'general');
     };
     read();
@@ -201,19 +202,19 @@ export function Operations({ section = '', id = '', title, general, auth }) {
     general: !!general,
     updates: !!general,
     auth: !!auth,
-    security: can('nodes.view') && (can('security.view') || can('security.manage')),
-    health: can('health.view') || can('settings.view') || can('health.manage') || can('settings.manage'),
-    monitoring: canReadAvailability(can),
-    probes: canReadAvailability(can),
-    abuse: can('settings.view') || can('abuse.view') || can('abuse.manage'),
-    telegram: can('settings.view') || can('settings.manage'),
+    ...operationsAccess(can),
   };
-  const labels = { updates: t('Обновления', 'Updates'), general: t('Общие', 'General'), auth: t('Вход', 'Sign-in') };
+  const labels = {
+    updates: t('Обновления', 'Updates'),
+    general: t('Общие', 'General'),
+    auth: t('Вход', 'Sign-in'),
+    probes: t('Probe-провайдеры', 'Probe providers'),
+  };
   const descriptions = {
     health: ['pulse', t('Расписание проверок, сроки хранения истории и уведомления о сбоях.', 'Check schedules, history retention and incident notifications.')],
     probes: ['globe', t('Внешние проверки соединения из разных точек сети.', 'Check connectivity from external locations.')],
     telegram: ['mail', t('Выберите получателей и события, о которых сообщит бот.', 'Choose recipients and the events the bot will report.')],
-    abuse: ['shield', t('Порог срабатывания правил и действия при подозрительной активности.', 'Set rule thresholds and actions for suspicious activity.')],
+    abuse: ['shield', t('Пороги скорости и соединений. Решение по инциденту принимает оператор.', 'Rate and connection thresholds. Operators review incidents.')],
   };
   const items = Object.entries(settingsIcons)
     .filter(([k]) => allow[k])
@@ -223,6 +224,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   const navigate = (key) => {
     const url = new URL(location.href);
     url.searchParams.set('tab', key);
+    if (key !== 'probes') url.searchParams.delete('provider');
     history.replaceState(history.state, '', url);
     go(key);
   };
@@ -232,8 +234,8 @@ export function Operations({ section = '', id = '', title, general, auth }) {
       <section className="min-w-0 space-y-5">
         {!section && <Tabs items={items} label={title} value={v} onChange={navigate} />}
         {descriptions[v] && <SectionIntro compact nested art={descriptions[v][0]}
-          title={definitions[v][0]} description={descriptions[v][1]}
-          actions={v === 'health' ? <div ref={setActions} /> : null} />}
+          title={labels[v] || definitions[v][0]} description={descriptions[v][1]}
+          actions={v === 'health' || v === 'abuse' ? <div ref={setActions} /> : null} />}
         {v === 'general' ? (
           general
         ) : v === 'updates' ? (
@@ -251,13 +253,14 @@ export function Operations({ section = '', id = '', title, general, auth }) {
             actions={actions}
             canViewNodes={can('nodes.view')}
             canViewTelegram={allow.telegram}
+            canViewAbuse={allow.abuse}
           />
         )}
       </section>
     </>
   );
 }
-function Operation({ project, name, id, actions, canViewNodes, canViewTelegram }) {
+function Operation({ project, name, id, actions, canViewNodes, canViewTelegram, canViewAbuse }) {
   const api = useProjectAPI(project);
   const { me } = useSession();
   const { lang } = useI18n();
@@ -305,6 +308,7 @@ function Operation({ project, name, id, actions, canViewNodes, canViewTelegram }
       api={api}
       project={project}
       canViewTelegram={canViewTelegram}
+      canViewAbuse={canViewAbuse}
       initial={initial}
       id={id}
       canViewNodes={canViewNodes}

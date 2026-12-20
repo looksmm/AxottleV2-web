@@ -1,0 +1,191 @@
+/* Settings → Anti Abuse. Actions can be portalled to the page header. */
+.aa-form,
+.aa-actions {
+  max-width: 100%;
+  min-width: 0;
+  color: var(--axo-text);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.aa-form,
+.aa-form :where(section, div, article, label, dl, dt, dd, p, a, h3, h4, strong, span, input, button),
+.aa-actions button {
+  min-width: 0;
+}
+.aa-form, .aa-card, .aa-panel, .aa-column, .aa-node, .aa-changes, .aa-changes dl,
+.aa-setting, .aa-setting label, .aa-layout, .aa-fields, .aa-nodes, .aa-totals, .aa-readings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+}
+.aa-card {
+  container: aa-card / inline-size;
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  padding: var(--axo-section-gap);
+  box-shadow: var(--axo-shadow-sm);
+}
+.aa-form h3,
+.aa-form h4 {
+  font-size: 18px;
+  font-weight: 620;
+  line-height: 1.3;
+}
+.aa-form h4 {
+  font-size: 16px;
+}
+.aa-form strong {
+  font-weight: 570;
+}
+.aa-line, .aa-actions, .aa-changes dl > div, .aa-changes dd, .aa-readings > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.aa-actions {
+  justify-content: flex-start;
+}
+.aa-form :is(button:not(.hp-switch), a),
+.aa-actions button {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 40px;
+  padding-block: 8px;
+}
+.aa-form :is(button, a):focus-visible,
+.aa-actions button:focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+.aa-form a {
+  color: var(--axo-accent);
+  font-weight: 550;
+}
+.aa-form a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.aa-line > [data-tone] {
+  white-space: normal;
+  height: auto;
+  max-width: 100%;
+}
+.aa-note, .aa-form dt, .aa-form time {
+  font-size: 13px;
+  color: var(--axo-text-muted);
+  line-height: 1.55;
+}
+.aa-review p,
+.aa-feedback p {
+  flex: 1 1 320px;
+}
+.aa-node, .aa-panel, .aa-totals > div {
+  background: var(--axo-surface-2);
+  padding: 16px;
+  border-radius: var(--axo-radius-sm);
+}
+.aa-panel {
+  container: aa-panel / inline-size;
+}
+.aa-totals {
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 12px;
+}
+.aa-totals > div {
+  display: grid;
+  align-content: space-between;
+  gap: 4px;
+}
+.aa-totals dd {
+  font-size: 21px;
+  font-weight: 600;
+}
+.aa-form dd, .aa-form time {
+  font-variant-numeric: tabular-nums;
+}
+.aa-nodes {
+  grid-template-columns: repeat(auto-fit, minmax(min(315px, 100%), 1fr));
+}
+.aa-node, .aa-changes, .aa-changes dl, .aa-readings {
+  gap: 12px;
+}
+.aa-readings > div {
+  gap: 4px 12px;
+}
+.aa-readings [data-hit] :is(dd, dt) {
+  color: var(--axo-status-warn);
+  font-weight: 600;
+}
+.aa-node[data-state='hit'],
+.aa-node[data-state='offline'] {
+  border-inline-start: 3px solid var(--axo-status-warn);
+}
+.aa-readings, .aa-panel > .aa-setting + .aa-setting, .aa-channel,
+.aa-changes dl > div + div, .aa-review {
+  padding-top: 12px;
+  border-top: 1px solid var(--axo-border);
+}
+.aa-setting, .aa-setting label {
+  gap: 8px;
+}
+.aa-fields, .aa-layout {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.aa-fields {
+  align-items: stretch;
+}
+.aa-fields .aa-setting {
+  align-content: stretch;
+}
+.aa-fields label {
+  align-content: space-between;
+}
+.aa-setting input {
+  width: 100%;
+  background: var(--axo-surface);
+}
+.aa-changes, .aa-feedback, .aa-alert {
+  padding: 12px 14px;
+  border-inline-start: 3px solid var(--axo-accent);
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+}
+.aa-alert, .aa-feedback[role='alert'] {
+  border-inline-start-color: var(--axo-status-warn);
+  background: var(--axo-status-warn-soft);
+}
+@container aa-card (max-width: 850px) {
+  .aa-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container aa-panel (max-width: 380px) {
+  .aa-fields,
+  .aa-setting .hp-setting:has(.hp-interval) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .aa-setting .hp-interval {
+    width: 100%;
+  }
+}
+@media (max-width: 639px) {
+  .aa-actions {
+    width: 100%;
+  }
+  .aa-actions > button {
+    flex: 1 1 120px;
+    padding-inline: 8px;
+  }
+  .aa-node, .aa-panel {
+    padding: 12px;
+  }
+}

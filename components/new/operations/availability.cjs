@@ -2,10 +2,7 @@
 
 const { pollVisible } = require('./poll.cjs');
 
-function canReadAvailability(can) {
-  return can('nodes.view') &&
-    ['health.view', 'health.manage', 'settings.view', 'settings.manage'].some(p => can(p));
-}
+const { canReadAvailability } = require('./access.cjs');
 
 const independent = n => n.management_mode === 'agentless';
 const count = n => Number.isSafeInteger(n) && n >= 0;

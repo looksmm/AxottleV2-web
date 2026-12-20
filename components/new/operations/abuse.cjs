@@ -1,407 +1,397 @@
 'use strict';
 const { pollVisible } = require('./poll.cjs');
-function AbuseForm({ initial, React, api, Card, Title, Button, Toggle, Interval, Input, Field }) {
-  const h = React.createElement,
-    ru = (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ru'),
-    t = (r, e) => (ru ? r : e);
-  const endpoint = '/api/v1/abuse/policy';
-  const [base, setBase] = React.useState(initial),
-    [draft, setDraft] = React.useState(initial.monitor),
-    [runtime, setRuntime] = React.useState(null),
-    [busy, setBusy] = React.useState(false),
-    [feedback, setFeedback] = React.useState(''),
-    [tick, refresh] = React.useReducer((x) => x + 1, 0);
-  const edited = React.useRef(false);
-  const load = (p) => {
-    setBase(p);
-    setDraft(p.monitor);
-    edited.current = false;
-    setFeedback('');
-  };
-  React.useEffect(() => {
-    let live = true;
-    api
-      .get(endpoint)
-      .then((p) => {
-        if (live && !edited.current) load(p);
-      })
-      .catch(() => {
-        if (live && !edited.current) setFeedback('failed');
-      });
-    return () => {
-      live = false;
-    };
-  }, []);
-  React.useEffect(() => {
-    let seq = 0;
-    async function check() {
-      const id = ++seq;
-      try {
-        const info = await api.get('/api/v1/abuse/runtime');
-        if (id === seq) setRuntime(info);
-      } catch {
-        if (id === seq) setRuntime(false);
-      }
-    }
-    const stop = pollVisible(check, 30000);
-    return () => {
-      ++seq;
-      stop();
-    };
-  }, [tick]);
-  const readonly = !base.can_manage,
-    locked = busy || readonly,
-    stale = ['conflict', 'failed'].includes(feedback);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(base.monitor);
-  const change = (v) => {
-    if (!locked && !stale) {
-      edited.current = true;
-      setDraft(v);
-      setFeedback('');
-    }
-  };
-  async function save() {
-    if (locked || !dirty || stale) return;
-    setBusy(true);
-    setFeedback('');
-    try {
-      const p = await api.patch(endpoint, { revision: base.revision, monitor: draft });
-      load(p);
-      setFeedback('saved');
-      refresh();
-    } catch (e) {
-      setFeedback(
-        e.status === 409 || e.statusCode === 409 || /policy changed|409/.test(String(e.message))
-          ? 'conflict'
-          : 'error',
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function reload() {
-    setBusy(true);
-    try {
-      load(await api.get(endpoint));
-      refresh();
-    } catch {
-      setFeedback('failed');
-    } finally {
-      setBusy(false);
-    }
-  }
-  const note = (...children) => h('div', { className: 'aa-note' }, ...children);
-  const card = (title, description, ...content) =>
-    h(
-      Card,
-      { padding: 'md' },
-      h(Title, { title, description }),
-      h('div', { className: 'aa-stack' }, ...content),
-    );
-  const toggle = (key, label, hint) =>
-    h(Toggle, {
-      label,
-      hint,
-      checked: draft[key],
-      disabled: locked || stale,
-      onChange: (v) => change({ ...draft, [key]: v }),
-    });
-  const choice = (key, label, hint, options, unit) =>
-    h(Interval, {
-      label,
-      hint,
-      value: draft[key],
-      onChange: (v) => change({ ...draft, [key]: Number(v) }),
-      options: options.map((value) => ({ value, label: value + unit })),
-    });
-  const field = (key, label, min, max) =>
-    h(
-      Field,
-      { label },
-      h(Input, {
-        type: 'number',
-        'aria-label': label,
-        min,
-        max,
-        required: true,
-        step: 1,
-        value: draft[key],
-        onChange: (e) => change({ ...draft, [key]: e.target.value === '' ? '' : Number(e.target.value) }),
-      }),
-    );
-  const nodes = runtime?.nodes || [],
-    ready = runtime && runtime.revision === base.revision;
-  const fresh =
-    ready &&
-    Date.parse(runtime.now) - Date.parse(runtime.at) < (base.monitor.detector_interval_sec + 60) * 1000;
-  const time = ready ? new Date(runtime.at).toLocaleTimeString(ru ? 'ru-RU' : 'en-GB') : '';
-  const summary = !base.monitor.enabled
-    ? t('На паузе', 'Paused')
-    : runtime === false
-      ? t('Ошибка чтения отчёта', 'Could not read report')
-      : !ready
-        ? t('Ожидаем первую проверку', 'Waiting for first check')
-        : !fresh
-          ? t('Отчёт устарел', 'Report is stale') + ' · ' + time
-          : t('Проверено в ', 'Checked at ') + time;
-  const detail = (n) => {
-    const c = n.counts,
-      ns = {
-        off: t('Отключено', 'Off'),
-        unsupported: t('Нет доступа к conntrack', 'Conntrack unavailable'),
-        failed: t('Ошибка агента', 'Agent error'),
-        incomplete: t('Неполный ответ', 'Incomplete result'),
-        waiting: t('Ожидаем замер', 'Pending'),
-        offline: t('Нет связи', 'Offline'),
-        paused: t('На паузе', 'Paused'),
-      };
-    if (n.paused) return ns.paused;
-    if (!n.online) return ns.offline;
-    if (!c) return ns[n.snapshot] || '—';
-    if (n.snapshot === 'udp_only') return t('Только UDP', 'UDP only') + ' · ' + c.udp_dest_fanout;
-    return (
-      t('Соединений ', 'Connections ') +
-      c.tcp_udp_count +
-      ' · UDP ' +
-      c.udp_dest_fanout +
-      ' · SMTP ' +
-      c.smtp_count +
-      t(' · портов ', ' · ports ') +
-      c.unique_ports
-    );
-  };
-  const invalid = draft.peak_mbps <= draft.sustained_mbps;
-  const message = {
-    conflict: t(
-      'Другой оператор изменил политику. Загрузите новую версию.',
-      'Settings changed. Reload the policy.',
-    ),
-    failed: t('Не удалось загрузить политику.', 'Could not load policy.'),
-    error: t(
-      'Не удалось сохранить. Проверьте значения и повторите.',
-      'Save failed. Check the values and retry.',
-    ),
-    saved: t('Настройки сохранены', 'Settings saved'),
-  }[feedback];
-  return h(
-    'form',
-    {
-      className: 'aa-form',
-      onSubmit: (e) => {
-        e.preventDefault();
-        if (!invalid) save();
-      },
-    },
 
-    card(
-      t('Наблюдение за нодами', 'Node monitoring'),
-      t(
-        'Пороги общие для панели. Отчёт показывает управляемые ноды текущего проекта.',
-        'Thresholds apply globally. This report covers managed nodes in this project.',
-      ),
-      h(
-        'div',
-        { className: 'aa-line', role: 'status' },
-        h('strong', null, summary),
-        fresh &&
-          base.monitor.enabled &&
-          note(
-            t('Скорость ', 'Rates ') +
-              nodes.filter((n) => n.rates).length +
-              '/' +
-              nodes.length +
-              (base.monitor.connections_enabled
-                ? t(' · соединения ', ' · connections ') +
-                  nodes.filter((n) => n.snapshot === 'ok').length +
-                  '/' +
-                  nodes.length +
-                  t(' · только UDP ', ' · UDP only ') +
-                  nodes.filter((n) => n.snapshot === 'udp_only').length
-                : ''),
-          ),
-      ),
-      fresh &&
-        base.monitor.enabled &&
-        (nodes.length
-          ? h(
-              'div',
-              { className: 'aa-nodes' },
-              ...nodes.map((n) =>
-                h(
-                  'div',
-                  { key: n.id, className: 'aa-line' },
-                  h('strong', null, n.name),
-                  note(
-                    n.window
-                      ? n.mean_mbps.toFixed(1) + t(' Мбит/с за 5 мин', ' Mbps over 5 min')
-                      : n.rates
-                        ? t('Собираем замеры', 'Sampling')
-                        : t('Нет свежих метрик', 'No fresh metrics'),
-                  ),
-                  note(detail(n)),
-                ),
-              ),
-            )
-          : note(t('Нет управляемых нод', 'No managed nodes'))),
-      h(
-        'div',
-        { className: 'aa-line' },
-        note(
-          t(
-            'Инциденты разбирает оператор. Скорость и доступ клиентов не меняются.',
-            'Operator review only. Client access and rates are unchanged.',
-          ),
-        ),
-        base.can_review &&
-          h(
-            Button,
-            { type: 'button', variant: 'outline', onClick: () => location.assign('/new/abuse') },
-            t('Открыть инциденты', 'Open incidents'),
-          ),
-      ),
-    ),
-    h(
-      'fieldset',
-      { disabled: locked || stale },
-      card(
-        t('Проверки и оповещения', 'Checks and alerts'),
-        t(
-          'Core проверяет нагрузку. Watch отправляет одно сообщение при открытии инцидента.',
-          'Core evaluates traffic. Watch notifies you once for each new case.',
-        ),
-        toggle(
-          'enabled',
-          t('Включить Anti-abuse', 'Enable Anti-abuse'),
-          t(
-            'Одна карточка на ноду и причину. После закрытия повтор возможен через час.',
-            'One open case per node and reason. One hour cooldown after closing.',
-          ),
-        ),
-        choice(
-          'detector_interval_sec',
-          t('Интервал проверки', 'Check interval'),
-          t(
-            'Для соединений используется последний полный снимок агента.',
-            'Uses the most recent complete snapshot from the agent.',
-          ),
-          [60, 120, 300],
-          t(' сек.', ' sec'),
-        ),
-        h(
-          'a',
-          {
-            href: '/new/settings?tab=telegram',
-            style: { color: 'var(--axo-accent)', textDecoration: 'underline' },
-          },
-          t('Настроить уведомления в Telegram ↗', 'Telegram settings ↗'),
-        ),
-        choice(
-          'evidence_retention_days',
-          t('Хранить данные инцидента', 'Case evidence'),
-          t(
-            'После закрытия отсчёт идёт до удаления показаний. Журнал и решение сохраняются.',
-            'Measurements expire after closing. Decisions and audit history are kept.',
-          ),
-          [7, 14, 30, 60, 90],
-          t(' дн.', ' days'),
-        ),
-      ),
-      card(
-        t('Скорость ноды', 'Node throughput'),
-        t(
-          'Берём большее из двух направлений. Для пика нужны два замера подряд.',
-          'The higher of RX and TX is used. A peak needs two consecutive samples.',
-        ),
-        h(
-          'div',
-          { className: 'aa-fields' },
-          field('peak_mbps', t('Пик, Мбит/с', 'Peak, Mbps'), 2, 100000),
-          field('sustained_mbps', t('Средняя за 5 минут, Мбит/с', '5-minute average, Mbps'), 1, 99999),
-        ),
-        invalid &&
-          h(
-            'span',
-            { role: 'alert' },
-            t('Пик должен быть выше средней скорости.', 'Peak must exceed the sustained rate.'),
-          ),
-      ),
-      card(
-        t('Сетевые соединения', 'Connections'),
-        t(
-          'Агент передаёт только счётчики conntrack. IP-адреса, сайты и имена клиентов в отчёт не попадают.',
-          'Only aggregate conntrack counters. No IPs, websites or user names.',
-        ),
-        toggle(
-          'connections_enabled',
-          t('Проверять соединения', 'Check connections'),
-          t(
-            'Старые агенты могут вернуть только UDP. На нодах без conntrack остаётся проверка скорости.',
-            'Older agents may only report UDP. Without conntrack only rates are monitored.',
-          ),
-        ),
-        draft.connections_enabled &&
-          h(
-            'div',
-            { className: 'aa-fields' },
-            field('connection_count', t('Соединения TCP и UDP', 'TCP and UDP connections'), 100, 10000000),
-            field('unique_ports', t('Разные порты назначения', 'Distinct destination ports'), 10, 65535),
-            field('udp_dest_fanout', t('Пары адреса и порта UDP', 'UDP destination pairs'), 10, 1000000),
-            field('smtp_count', t('Соединения SMTP', 'SMTP connections'), 1, 100000),
-          ),
-        draft.connections_enabled &&
-          note(
-            t(
-              'SMTP учитывает TCP-порты 25, 465, 587 и 2525. Превышение порога требует проверки и само по себе не доказывает нарушение.',
-              'SMTP counts TCP ports 25, 465, 587 and 2525. A threshold crossing alone does not establish abuse.',
-            ),
-          ),
-      ),
-    ),
-    h(
-      'div',
-      { className: 'aa-line' },
-      h(
-        'div',
-        { role: feedback && feedback !== 'saved' ? 'alert' : 'status', className: 'aa-note' },
-        message ||
-          (readonly
-            ? t('Только просмотр', 'Read only')
-            : dirty
-              ? t('Есть несохранённые изменения', 'Unsaved changes')
-              : ''),
-      ),
-      !readonly &&
-        h(
-          'div',
-          { className: 'aa-actions' },
-          h(
-            Button,
-            {
-              type: 'button',
-              variant: 'outline',
-              disabled: locked || stale,
-              onClick: () =>
-                change({ ...base.recommended, telegram_alerts_enabled: draft.telegram_alerts_enabled }),
-            },
-            t('Рекомендуемые', 'Recommended'),
-          ),
-          h(
-            Button,
-            {
-              type: 'button',
-              variant: 'outline',
-              disabled: locked || (!stale && !dirty),
-              onClick: stale ? reload : () => load(base),
-            },
-            stale ? t('Загрузить заново', 'Reload') : t('Отменить', 'Discard'),
-          ),
-          h(
-            Button,
-            { type: 'submit', loading: busy, disabled: locked || stale || !dirty || invalid },
-            t('Сохранить', 'Save'),
-          ),
-        ),
-    ),
-  );
+const endpoint = '/api/v1/abuse/';
+const options = { timeout: 15000 };
+const intervals = { detector_interval_sec: [60, 120, 300], evidence_retention_days: [7, 14, 30, 60, 90] };
+const limits = {
+  peak_mbps: [2, 100000], sustained_mbps: [1, 99999],
+  connection_count: [100, 10000000], unique_ports: [10, 65535],
+  udp_dest_fanout: [10, 1000000], smtp_count: [1, 100000],
+};
+// Telegram subscriptions are managed on a separate page. Never patch the
+// Telegram flag here, including when applying defaults or rebasing edits.
+const editable = ['enabled', 'connections_enabled', ...Object.keys(intervals), ...Object.keys(limits)];
+const connections = ['connection_count', 'unique_ports', 'udp_dest_fanout', 'smtp_count'];
+const changed = (a, b) => a && b ? editable.filter(key => a[key] !== b[key]) : [];
+const values = (obj, keys) => Object.fromEntries(keys.map(key => [key, obj[key]]));
+const valid = (key, v) => intervals[key] ? intervals[key].includes(v)
+  : limits[key] ? Number.isSafeInteger(v) && v >= limits[key][0] && v <= limits[key][1] : typeof v === 'boolean';
+const monitor = m => m && editable.every(k => valid(k, m[k])) && typeof m.telegram_alerts_enabled === 'boolean' &&
+  m.peak_mbps > m.sustained_mbps;
+const policy = p => typeof p?.revision === 'string' && p.revision.length > 0 && p.mode === 'report_only' &&
+  typeof p.can_manage === 'boolean' && typeof p.can_review === 'boolean' && monitor(p.monitor);
+const clean = (base, message = '') => ({ base, draft: base?.monitor, message });
+function receive(form, fresh) {
+  if (!policy(fresh)) return { ...form, stale: true };
+  if (!fresh.can_manage || !form.base) return clean(fresh);
+  const uncertain = form.message === 'unconfirmed';
+  if (fresh.revision !== form.base.revision || form.conflict) {
+    const edits = changed(form.base.monitor, form.draft);
+    if (!edits.length) return clean(fresh);
+    if (uncertain && edits.every(k => fresh.monitor[k] === form.draft[k])) return clean(fresh, 'verified');
+    return { ...form, latest: fresh, conflict: true, stale: false, message: '' };
+  }
+  return { ...form, base: fresh, stale: false, message: uncertain ? 'notApplied' : form.message };
+}
+
+const stamp = value => typeof value === 'string' && Date.parse(value) > 0 ? Date.parse(value) : 0;
+const elapsed = () => performance.now();
+function readReport(data, project, anchor, start) {
+  const now = stamp(data?.now);
+  const ids = new Set();
+  if (!now || typeof data.revision !== 'string' || !Array.isArray(data.nodes)) return null;
+  for (const n of data.nodes) {
+    // Core creates a waiting placeholder with an empty project before a
+    // newly enrolled node first participates in collection.
+    if (!n?.id || ids.has(n.id) || typeof n.name !== 'string' ||
+      (project && n.project !== project && !(n.project === '' && n.snapshot === 'waiting'))) return null;
+    ids.add(n.id);
+  }
+  if (!anchor.current || now > anchor.current.now) anchor.current = { now, start };
+  const at = stamp(data.at);
+  if (at > now + 60000 || (data.revision && !at)) return null;
+  return { data, at, origin: anchor.current.start - (anchor.current.now - at) };
+}
+
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const rate = n => Number.isFinite(n) && n >= 0;
+const snapshots = ['ok', 'udp_only', 'waiting', 'unsupported', 'failed', 'incomplete', 'off'];
+function nodeResult(n, m) {
+  const waiting = n.project === '' && n.snapshot === 'waiting';
+  const online = n.online === true && !n.paused && !waiting;
+  const rates = online && n.rates && rate(n.peak_mbps);
+  const window = rates && n.window && rate(n.mean_mbps);
+  let snapshot = !m.connections_enabled ? 'off' : snapshots.includes(n.snapshot) ? n.snapshot : 'incomplete';
+  const c = n.counts;
+  const complete = snapshot === 'ok' && [c?.tcp_udp_count, c?.unique_ports, c?.smtp_count].every(count);
+  const udp = snapshot === 'udp_only';
+  if ((snapshot === 'ok' || udp) && (!count(c?.udp_dest_fanout) || c?.partial || (!complete && !udp)))
+    snapshot = 'incomplete';
+  const signals = [];
+  if (rates) signals.push(['peak_mbps', n.peak_mbps]);
+  if (window) signals.push(['sustained_mbps', n.mean_mbps]);
+  // Core marks a snapshot udp_only if *any* of the other counts is absent,
+  // but still evaluates each counter that is actually present.
+  if (online && ['ok', 'udp_only'].includes(snapshot)) {
+    const extra = [['connection_count', c.tcp_udp_count], ['unique_ports', c.unique_ports],
+      ['smtp_count', c.smtp_count]].filter(([, value]) => count(value));
+    if (udp && extra.length) snapshot = 'partial_counts';
+    signals.push(...extra, ['udp_dest_fanout', c.udp_dest_fanout]);
+  }
+  const hit = signals.some(([k, v]) => v >= m[k]);
+  const state = n.paused ? 'paused' : waiting ? 'waiting' : !online ? 'offline' : hit ? 'hit'
+    : !window || (m.connections_enabled && snapshot !== 'ok') ? 'partial' : 'ok';
+  return { n, state, rates, window, online, snapshot, signals };
+}
+
+function reportCard({ h, t, ru, StatusLabel, server, report, state, refresh, names, stale }) {
+  const m = server.monitor;
+  const summaries = {
+    paused: ['idle', t('На паузе', 'Paused')],
+    loading: ['muted', t('Загрузка…', 'Loading…')],
+    waiting: ['muted', t('Ожидаем первую проверку', 'Waiting for first check')],
+    stale: ['warn', t('Отчёт устарел', 'Stale report')],
+    error: ['warn', t('Отчёт недоступен', 'Report unavailable')],
+    unknown: ['warn', t('Настройки не подтверждены', 'Settings unavailable')],
+    fresh: ['ok', t('Отчёт получен', 'Report received')],
+  };
+  const statuses = {
+    ok: ['ok', t('Показатели в пределах порогов', 'Below thresholds')],
+    hit: ['warn', t('Достигнут порог', 'Threshold reached')],
+    partial: ['muted', t('Часть данных', 'Partial data')],
+    waiting: summaries.waiting, paused: summaries.paused,
+    offline: ['warn', t('Нет связи', 'Offline')],
+  };
+  const snapshotLabels = {
+    off: t('Проверка соединений отключена', 'Connection checks off'),
+    unsupported: t('Нет доступа к conntrack', 'Conntrack unavailable'),
+    failed: t('Ошибка агента', 'Agent error'),
+    incomplete: t('Неполный ответ', 'Incomplete result'),
+    waiting: t('Ожидаем снимок соединений', 'Waiting for connection snapshot'),
+    udp_only: t('Только UDP', 'UDP only'),
+    partial_counts: t('Доступна часть счётчиков', 'Some counters available'),
+  };
+  const tag = ([tone, label]) => h(StatusLabel, { tone }, label);
+  const fact = (key, label, value, hit) => h('div', { key, 'data-hit': hit || undefined },
+    h('dt', null, label), h('dd', null, value));
+  const checked = state === 'fresh';
+  const rows = checked ? report.data.nodes.map(n => nodeResult(n, m)) : [];
+  const total = rows.length;
+  const ratio = test => rows.filter(test).length + ' / ' + total;
+  const metric = new Intl.NumberFormat(ru ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 2 });
+  const note = value => h('p', { className: 'aa-note' }, value);
+  const row = ({ n, state, online, rates, window, snapshot, signals }) =>
+    h('article', { key: n.id, className: 'aa-node', 'data-node-id': n.id, 'data-state': state },
+      h('div', { className: 'aa-line' }, h('h4', null, n.name), tag(statuses[state])),
+      online && !window && note(rates ? t('Собираем замеры за 5 минут', 'Collecting 5-minute samples')
+        : t('Нет свежих данных о скорости', 'No recent rate measurements')),
+      online && snapshot !== 'ok' && note(snapshotLabels[snapshot]),
+      signals.length > 0 && h('dl', { className: 'aa-readings' }, ...signals.map(([k, v]) =>
+        fact(k, names[k], metric.format(v), v >= m[k]))));
+  return h('section', { className: 'aa-card aa-report', 'data-state': state },
+    h('div', { className: 'aa-line' }, h('h3', null, t('Ноды проекта', 'Project nodes')), refresh),
+    h('div', { className: 'aa-line', role: 'status' }, tag(summaries[state]),
+      (checked || state === 'stale') && h('time', { dateTime: report.data.at },
+        new Date(report.at).toLocaleString(ru ? 'ru-RU' : 'en-GB', { dateStyle: 'short', timeStyle: 'medium' }))),
+    checked && !total && note(t('В проекте нет активных управляемых нод.', 'No active managed nodes in this project.')),
+    checked && total > 0 && h('dl', { className: 'aa-totals' },
+      fact('rates', t('Замеры скорости', 'Rate samples'), ratio(r => r.rates)),
+      m.connections_enabled && fact('full', t('Полный снимок', 'Full snapshot'), ratio(r => r.online && r.snapshot === 'ok')),
+      m.connections_enabled && fact('udp', t('Только UDP', 'UDP only'), rows.filter(r => r.online && r.snapshot === 'udp_only').length),
+      fact('hits', t('Достигнут порог', 'At threshold'), rows.filter(r => r.state === 'hit').length)),
+    checked && total > 0 && h('div', { className: 'aa-nodes' }, ...rows.map(row)),
+    h('div', { className: 'aa-line aa-review' },
+      note(t('Инциденты разбирает оператор. Доступ и скорость клиентов сохраняются.',
+        'An operator reviews incidents. Client access and speeds stay unchanged.')),
+      !stale && server.can_review && h('a', { href: '/new/security?tab=cases' }, t('Открыть инциденты', 'Open incidents'))));
+}
+
+function AbuseForm({ initial, React, api, Button, Toggle, Interval, Input, StatusLabel, lang, project, canViewTelegram,
+  renderActions = children => children }) {
+  const h = React.createElement;
+  const ru = (lang || document.documentElement.lang || navigator.language).toLowerCase().startsWith('ru');
+  const t = (r, e) => ru ? r : e;
+  const [form, set] = React.useState(() => clean(policy(initial) ? initial : null));
+  const [report, show] = React.useState();
+  const [clock, time] = React.useState(elapsed);
+  const [busy, saving] = React.useState(false);
+  const [reading, loading] = React.useState(false);
+  const [cycle, refresh] = React.useState(() => ({ policy: !policy(initial) }));
+  const seq = React.useRef(0);
+  const writing = React.useRef(false);
+  const anchor = React.useRef(null);
+  const { base, latest, draft, conflict, stale, message } = form;
+  const denied = message === 'denied';
+  const server = latest || base;
+  const current = server?.monitor;
+  const edits = changed(base?.monitor, draft);
+  const dirty = edits.length > 0;
+  const locked = !server?.can_manage || busy || !!conflict || !!stale;
+  const invalid = !monitor(draft);
+
+  function deny() {
+    seq.current++;
+    anchor.current = null;
+    set(clean(null, 'denied'));
+    show(undefined);
+    loading(false);
+  }
+  function reload() {
+    if (busy || reading) return;
+    if (denied) set(clean(null));
+    refresh({ policy: true });
+  }
+  // The host keys this form by project and provides the initial policy. Read
+  // permissions independently of runtime so a slow node report cannot delay revocation.
+  React.useEffect(() => {
+    if (denied) return;
+    const visible = !document.hidden;
+    const stop = pollVisible(async first => {
+      if (writing.current) return;
+      const id = ++seq.current;
+      const start = elapsed();
+      loading(true);
+      async function read(key) {
+        try {
+          const data = await api.get(endpoint + key, options);
+          if (id !== seq.current) return;
+          if (key === 'policy') set(old => receive(old, data));
+          else {
+            show(readReport(data, project, anchor, start));
+            time(elapsed());
+          }
+        } catch (e) {
+          if (id !== seq.current) return;
+          if ([401, 403].includes(e?.status ?? e?.statusCode)) deny();
+          else if (key === 'policy') set(old => ({ ...old, stale: true }));
+          else show(null);
+        }
+      }
+      await Promise.all([read('runtime'), (!first || !visible || cycle.policy) && read('policy')]);
+      if (id === seq.current) loading(false);
+    }, 30000);
+    return () => { seq.current++; stop(); };
+  }, [api, project, cycle, denied]);
+
+  // A repeated HTTP response, slow save or hidden tab cannot extend a measurement.
+  const expiry = report && current ? report.origin + (current.detector_interval_sec + 60) * 1000 : 0;
+  React.useEffect(() => {
+    if (!expiry || expiry <= clock) return;
+    const tick = () => time(elapsed());
+    const timer = setTimeout(tick, Math.max(1, expiry - elapsed()));
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [clock, expiry]);
+
+  function edit(patch) {
+    if (locked || writing.current) return;
+    set(old => !old.base?.can_manage || old.stale || old.conflict ? old
+      : { ...old, draft: { ...old.draft, ...patch }, message: '' });
+  }
+  function rebase() {
+    if (!latest || stale || busy || !latest.can_manage) return;
+    set({ ...clean(latest), draft: { ...latest.monitor, ...values(draft, edits) } });
+  }
+  async function save() {
+    if (locked || writing.current || !dirty || invalid) return;
+    const id = ++seq.current;
+    writing.current = true;
+    saving(true);
+    loading(false);
+    set(old => ({ ...old, message: '' }));
+    try {
+      const result = await api.patch(endpoint + 'policy', { revision: base.revision, monitor: values(draft, edits) }, options);
+      if (id !== seq.current) return;
+      if (policy(result) && !result.can_manage) set(clean(result));
+      else if (!policy(result) || result.revision === base.revision || changed(result.monitor, draft).length ||
+          result.monitor.telegram_alerts_enabled !== base.monitor.telegram_alerts_enabled) {
+        set(old => ({ ...old, stale: true, message: 'unconfirmed' }));
+      } else {
+        set(clean(result, 'saved'));
+        refresh({ policy: false });
+      }
+    } catch (e) {
+      if (id !== seq.current) return;
+      const status = e?.status ?? e?.statusCode;
+      if ([401, 403].includes(status)) deny();
+      else if (status === 409 || e?.message === 'policy changed') {
+        set(old => ({ ...old, conflict: true }));
+        refresh({ policy: true });
+      } else if (!status || [408, 502, 504].includes(status) || e.code === 'api.invalid_response') {
+        set(old => ({ ...old, stale: true, message: 'unconfirmed' }));
+      } else set(old => ({ ...old, message: 'error' }));
+    } finally {
+      writing.current = false;
+      saving(false);
+    }
+  }
+
+  const btn = (label, action, disabled = false, primary = false) => h(Button, {
+    type: 'button', variant: primary ? 'primary' : 'outline', disabled, onClick: action, loading: primary && busy,
+  }, label);
+  const retry = () => btn(t('Повторить', 'Retry'), reload, busy || reading);
+  if (!base) return h('div', { className: 'aa-form', 'data-abuse': denied ? 'denied' : stale ? 'stale' : 'loading' },
+    h('div', { className: 'aa-card aa-line', role: denied || stale ? 'alert' : 'status' },
+      h('p', null, denied ? t('Нет доступа к Anti Abuse в этом проекте.', 'No access to Anti Abuse in this project.')
+        : stale ? t('Не удалось получить настройки.', 'Could not load settings.') : t('Загрузка…', 'Loading…')),
+      (denied || stale) && retry()));
+
+  const state = stale || (conflict && !latest) ? 'unknown' : !current.enabled ? 'paused'
+    : report === undefined ? 'loading' : !report ? 'error'
+    : report.data.revision !== server.revision ? 'waiting' : clock >= expiry ? 'stale' : 'fresh';
+  const status = busy ? 'saving' : stale ? 'stale' : conflict ? 'conflict' : !server.can_manage ? 'readonly'
+    : dirty ? 'draft' : 'ready';
+  const names = {
+    enabled: t('Включить Anti Abuse', 'Enable Anti Abuse'),
+    detector_interval_sec: t('Интервал проверки', 'Check interval'),
+    evidence_retention_days: t('Хранить данные инцидента', 'Keep incident evidence'),
+    connections_enabled: t('Проверять соединения', 'Check connections'),
+    peak_mbps: t('Пик, Мбит/с', 'Peak, Mbps'),
+    sustained_mbps: t('Средняя за 5 минут, Мбит/с', '5-minute average, Mbps'),
+    connection_count: t('Соединения TCP и UDP', 'TCP and UDP connections'),
+    unique_ports: t('Разные порты назначения', 'Distinct destination ports'),
+    udp_dest_fanout: t('Пары адреса и порта UDP', 'UDP destination pairs'),
+    smtp_count: t('Соединения SMTP', 'SMTP connections'),
+  };
+  const display = (key, v) => {
+    if (v === '') return '—';
+    if (typeof v === 'boolean') return v ? t('Вкл.', 'On') : t('Выкл.', 'Off');
+    if (key === 'detector_interval_sec') return v + t(' сек.', ' sec');
+    if (key === 'evidence_retention_days') return v + t(' дн.', ' days');
+    return String(v);
+  };
+  const note = value => h('p', { className: 'aa-note' }, value);
+  const alert = value => h('p', { className: 'aa-alert', role: 'alert' }, value);
+  const control = (key, child, warning) => h('div', { className: 'aa-setting', key, 'data-field': key }, child, warning);
+  const toggle = (key, hint) => control(key, h(Toggle, { inline: true, label: names[key], hint, checked: draft[key],
+    disabled: locked, onChange: v => { if (typeof v === 'boolean') edit({ [key]: v }); } }));
+  const choice = (key, hint) => control(key, h(Interval, { inline: true, label: names[key], hint, value: draft[key],
+    options: intervals[key].map(value => ({ value, label: display(key, value) })), disabled: locked,
+    onChange: v => { if (valid(key, Number(v))) edit({ [key]: Number(v) }); } }));
+  const field = key => {
+    const [min, max] = limits[key];
+    const error = !valid(key, draft[key]);
+    return control(key, h('label', null, h('strong', null, names[key]), h(Input, {
+      type: 'number', 'aria-label': names[key], min, max, step: 1, required: true, disabled: locked,
+      invalid: error, value: draft[key], onChange: e => {
+        const value = e.target.value;
+        edit({ [key]: value === '' || !Number.isFinite(Number(value)) ? '' : Number(value) });
+      },
+    })), error && alert(t('Введите целое число от ', 'Enter a whole number from ') + min + t(' до ', ' to ') + max));
+  };
+  const changes = dirty && h('section', { className: 'aa-changes' },
+    h('h4', null, t('Несохранённые изменения', 'Unsaved changes')),
+    h('dl', null, ...edits.map(k => h('div', { key: k },
+      h('dt', null, names[k]),
+      h('dd', null, h('span', null, stale || (conflict && !latest) ? t('Было', 'Previous') : t('Действует', 'Current'),
+        ' · ', display(k, current[k])),
+      h('strong', null, t('Черновик', 'Draft'), ' · ', display(k, draft[k])))))),
+    draft.evidence_retention_days < current.evidence_retention_days &&
+      alert(t('После сохранения старые показания закрытых инцидентов могут быть удалены.',
+        'Saving may permanently delete older measurements for closed incidents.')));
+  const messages = {
+    error: t('Не удалось сохранить. Проверьте значения и повторите.', 'Save failed. Check the values and retry.'),
+    saved: t('Настройки сохранены', 'Settings saved'),
+    verified: t('Изменения подтверждены при обновлении.', 'Changes verified on refresh.'),
+    notApplied: t('Изменения не подтверждены. Проверьте черновик.', 'Changes unconfirmed. Review the draft.'),
+    unconfirmed: t('Результат сохранения неизвестен. Обновите настройки.', 'Save result unknown. Refresh settings.'),
+  };
+  const feedback = stale && message !== 'unconfirmed' ? t('Не удалось обновить настройки.', 'Could not refresh settings.')
+    : conflict ? t('Настройки изменились. Сравните значения перед сохранением.',
+      'Settings changed. Compare values before saving.') : messages[message];
+  const actions = server.can_manage && renderActions(h('div', { className: 'aa-actions' },
+    btn(t('Рекомендуемые', 'Recommended'), () => edit(values(server.recommended, editable)),
+      locked || !monitor(server.recommended)),
+    btn(t('Отменить', 'Discard'), () => set(clean(server)), busy || !!stale || !dirty || (!!conflict && !latest)),
+    btn(t('Сохранить', 'Save'), save, locked || !dirty || invalid, true)));
+  const telegram = !current.telegram_alerts_enabled ? t('Выключены', 'Off')
+    : state !== 'fresh' || typeof report.data.telegram_ready !== 'boolean' ? t('Нет свежих данных', 'No recent data')
+    : report.data.telegram_ready ? t('Канал готов', 'Channel ready') : t('Канал не готов', 'Channel unavailable');
+  return h('form', { className: 'aa-form', 'data-abuse': status,
+    onSubmit: e => { e.preventDefault(); save(); } },
+    actions,
+    reportCard({ h, t, ru, StatusLabel, server, report, state, names, stale,
+      refresh: btn(t('Обновить', 'Refresh'), reload, reading || busy) }),
+    h('section', { className: 'aa-card aa-policy' },
+      h('div', { className: 'aa-line' }, h('h3', null, t('Настройки всех проектов', 'Settings for all projects')),
+        h(StatusLabel, { tone: dirty ? 'warn' : 'idle' }, !server.can_manage ? t('Только просмотр', 'Read only')
+          : dirty ? t('Черновик', 'Draft') : t('Действующие настройки', 'Current settings'))),
+      feedback && h('div', { className: 'aa-line aa-feedback',
+        role: ['saved', 'verified'].includes(message) && !stale ? 'status' : 'alert' },
+        h('p', null, feedback), stale && retry(),
+        !stale && latest && btn(t('Применить к новой версии', 'Apply to latest version'), rebase, busy)),
+      changes,
+      h('div', { className: 'aa-layout' },
+        h('div', { className: 'aa-column' },
+          h('section', { className: 'aa-panel' },
+            h('h4', null, t('Проверки и оповещения', 'Checks and alerts')),
+            toggle('enabled', t('Один инцидент на ноду и причину. После закрытия повтор возможен через час.',
+              'One case per node and cause. A new case can open an hour after closure.')),
+            choice('detector_interval_sec', t('Core сверяет показатели с порогами.', 'Core compares measurements with the thresholds.')),
+            choice('evidence_retention_days', t('Срок отсчитывается после закрытия. Решение и журнал сохраняются.',
+              'Counted from closure. Decisions and the audit log are retained.')),
+            h('div', { className: 'aa-line aa-channel' }, h('strong', null, 'Telegram · ', telegram),
+              canViewTelegram && !stale && h('a', { href: '/new/settings?tab=telegram' }, t('Настроить уведомления', 'Notification settings'))))),
+        h('div', { className: 'aa-column' },
+          h('section', { className: 'aa-panel' },
+            h('h4', null, t('Скорость ноды', 'Node throughput')),
+            note(t('Учитывается большее из двух направлений. Для пика нужны два замера подряд.',
+              'The higher of RX and TX is used. A peak needs two consecutive samples.')),
+            h('div', { className: 'aa-fields' }, field('peak_mbps'), field('sustained_mbps')),
+            valid('peak_mbps', draft.peak_mbps) && valid('sustained_mbps', draft.sustained_mbps) &&
+              draft.peak_mbps <= draft.sustained_mbps &&
+              alert(t('Пик должен быть выше средней скорости.', 'Peak must exceed the sustained rate.'))),
+          h('section', { className: 'aa-panel' },
+            h('h4', null, t('Сетевые соединения', 'Network connections')),
+            toggle('connections_enabled', t('Агент передаёт счётчики conntrack без адресов и имён клиентов. Старые агенты могут передавать только UDP.',
+              'Agents send conntrack counts without addresses or client names. Older agents may only report UDP.')),
+            (draft.connections_enabled || connections.some(k => edits.includes(k))) && h('div', { className: 'aa-fields' },
+              ...connections.map(field)),
+            draft.connections_enabled && note(t('SMTP учитывает TCP-порты 25, 465, 587 и 2525. Достижение порога требует проверки.',
+              'SMTP counts TCP ports 25, 465, 587 and 2525. Review each threshold crossing.')))))));
 }
 module.exports = { AbuseForm };

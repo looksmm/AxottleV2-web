@@ -1,4 +1,5 @@
 "use client";
+import { operationsAccess } from "./new/operations/access.cjs";
 import { productName } from "@/lib/brand";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -108,6 +109,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", close);
   }, []);
   const presentation = usePresentation();
+  const operations = operationsAccess(session.can);
   const groups = [
     {
       label: text("Проект", "Project"),
@@ -216,8 +218,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     {
       label: text("Управление", "Administration"),
       links: [
-        ...(presentation.workspace_tools === "enabled" &&
-        (session.can("health.view") || session.can("health.manage"))
+        ...(presentation.workspace_tools === "enabled" && operations.monitoring
           ? [
               {
                 href: "/new/health",
@@ -226,9 +227,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               },
             ]
           : []),
-        ...(presentation.workspace_tools === "enabled" &&
-        session.can("nodes.view") &&
-        (session.can("security.view") || session.can("security.manage"))
+        ...(presentation.workspace_tools === "enabled" && operations.security
           ? [
               {
                 href: "/new/security",
@@ -237,10 +236,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
               },
             ]
           : []),
-        ...(session.can("settings.view")
+        ...(session.can("settings.view") ||
+        (presentation.workspace_tools === "enabled" && (operations.health || operations.abuse))
           ? [
               {
-                href: "/new/settings",
+                href: session.can("settings.view") ? "/new/settings"
+                  : operations.health ? "/new/settings?tab=health" : "/new/settings?tab=abuse",
                 label: text("Настройки", "Settings"),
                 icon: Settings2,
               },
@@ -259,7 +260,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     },
   ];
   const selected = (href: string) =>
-    href === path ||
+    href.split("?", 1)[0] === path ||
     (href === "/new/nodes" &&
       /^\/new\/(nodes|agent-updates)(\/|$)/.test(path)) ||
     (href === "/new/connection-units" &&

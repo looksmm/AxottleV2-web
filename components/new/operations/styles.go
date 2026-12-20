@@ -21,4 +21,13 @@ var availability []byte
 //go:embed health.css
 var health []byte
 
-var Forms = bytes.Join([][]byte{forms, events, guard, availability, health}, []byte("\n"))
+//go:embed abuse.css
+var abuse []byte
+
+//go:embed probes.css
+var probes []byte
+
+//go:embed telegram.css
+var telegram []byte
+
+var Forms = bytes.Join([][]byte{forms, events, guard, availability, health, abuse, probes, telegram}, []byte("\n"))
