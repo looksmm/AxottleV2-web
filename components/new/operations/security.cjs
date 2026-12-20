@@ -297,7 +297,7 @@ function Readiness({ React, api, project, manage, ui }) {
   );
 }
 
-function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, Traffic }) {
+function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, Traffic, Defense }) {
   const h = React.createElement,
     ru = document.documentElement.lang.toLowerCase().startsWith('ru'),
     t = (r, e) => (ru ? r : e);
@@ -384,9 +384,9 @@ function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, 
     select(null);
     reason('');
   };
-  const traffic = !!Traffic && tab === 'traffic';
-  if (!data && traffic && failed)
-    return stack(h(Traffic), btn(t('К нодам', 'Back to nodes'), () => change('nodes')));
+  const ownerTab = tab === 'server' ? Defense : tab === 'traffic' ? Traffic : undefined;
+  if (!data && ownerTab && failed)
+    return stack(h(ownerTab), btn(t('К нодам', 'Back to nodes'), () => change('nodes')));
   if (!data)
     return card(
       t('Безопасность', 'Security'),
@@ -485,6 +485,7 @@ function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, 
   const add = (value, label, count) =>
     menu.push({ value, label, badge: count ? badge(count, 'warn') : undefined });
   if (can_view) add('nodes', t('Ноды', 'Nodes'));
+  if (Defense) add('server', t('Сервер и SSH', 'Server and SSH'));
   if (Traffic) add('traffic', t('Трафик панели', 'Panel traffic'));
   if (can_view) {
     add('readiness', t('Готовность', 'Readiness'));
@@ -516,9 +517,9 @@ function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, 
   const head = h(Header, {
     title: t('Безопасность', 'Security'),
     description: Traffic
-      ? t('Трафик панели, проверки агентов и события Anti-abuse', 'Panel traffic, agent checks and Anti-abuse activity')
+      ? t('Защита сервера, трафик панели и проверки агентов', 'Server protection, panel traffic and agent checks')
       : t('Проверки агентов и события Anti-abuse', 'Agent checks and Anti-abuse activity'),
-    actions: !traffic && row(btn(t('Обновить', 'Refresh'), refreshed), can_check && checkAll()),
+    actions: !ownerTab && row(btn(t('Обновить', 'Refresh'), refreshed), can_check && checkAll()),
   });
   const metrics = h(
     Card,
@@ -931,14 +932,14 @@ function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, 
     { className: 'max-w-[1400px] mx-auto lg:px-6 lg:py-6 sc-stack' },
 
     head,
-    !traffic && metrics,
+    !ownerTab && metrics,
     h(
       'div',
       { style: { maxWidth: '100%', overflowX: 'auto' } },
       h(Tabs, { items: menu, value: current, onChange: change }),
     ),
     message && h('div', { role: 'status' }, message),
-    current === 'traffic' && Traffic ? h(Traffic) : current === 'readiness'
+    current === 'server' && Defense ? h(Defense) : current === 'traffic' && Traffic ? h(Traffic) : current === 'readiness'
       ? h(Readiness, {
           key: project,
           React,

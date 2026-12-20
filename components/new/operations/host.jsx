@@ -1,6 +1,7 @@
 'use client';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Defense } from './defense';
 import { PanelTraffic } from './traffic';
 import { Updates } from './updates';
 import { Activity, Download, Bell, KeyRound, Radio, Settings2, ShieldCheck } from 'lucide-react';
@@ -275,6 +276,7 @@ function Operation({ project, name, id, actions, canViewNodes }) {
   return initial ? (
     <View
       {...ui}
+      Defense={name === 'security' && me?.is_bootstrap_superuser ? Defense : undefined}
       Traffic={name === 'security' && me?.is_bootstrap_superuser ? PanelTraffic : undefined}
       api={api}
       initial={initial}

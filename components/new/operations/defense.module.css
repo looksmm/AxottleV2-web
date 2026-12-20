@@ -1,0 +1,206 @@
+.root {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.root h2 {
+  font-size: 20px;
+  font-weight: 650;
+}
+.root h3,
+.root summary {
+  font-size: 16px;
+  font-weight: 620;
+}
+.root summary {
+  cursor: pointer;
+}
+.root p,
+.root small {
+  font-size: 13px;
+  color: var(--axo-text-muted);
+  line-height: 1.55;
+}
+.root h3,
+.line,
+.controls,
+.event,
+.services,
+.warn,
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.line,
+.event {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.line > button,
+.warn svg {
+  flex: none;
+}
+.line > div:first-child {
+  min-width: 0;
+}
+.controls,
+.services {
+  flex-wrap: wrap;
+}
+.controls {
+  gap: 6px;
+}
+.services {
+  gap: 6px 22px;
+  margin-top: 16px;
+  margin-bottom: 4px;
+  font-weight: 520;
+}
+.warn,
+.root p.warn {
+  border: 1px solid var(--axo-status-warn);
+  border-radius: var(--axo-radius-md);
+  padding: 12px 14px;
+  align-items: flex-start;
+  color: var(--axo-text);
+  background: var(--axo-surface-2);
+}
+.warn svg,
+.hot {
+  color: var(--axo-status-warn);
+}
+.warn,
+.dim {
+  margin-top: 14px;
+}
+.stats,
+.meters,
+.fields {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 16px 0;
+}
+.stats strong {
+  font-size: clamp(18px, 3cqw, 26px);
+  font-weight: 620;
+}
+.meters,
+.fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.meter {
+  height: 6px;
+  border-radius: 4px;
+  background: var(--axo-border);
+  overflow: hidden;
+  margin-top: 8px;
+}
+.meter div {
+  height: 100%;
+  background: var(--axo-status-ok);
+}
+.meter [data-hot='true'] {
+  background: var(--axo-status-warn);
+}
+.event {
+  border-top: 1px solid var(--axo-divider);
+  padding: 12px 0;
+  align-items: start;
+}
+.event b,
+.meters b {
+  font-weight: 560;
+}
+.root h3 + .event {
+  margin-top: 12px;
+}
+.fields label {
+  display: grid;
+  gap: 5px;
+  align-content: end;
+}
+.root fieldset {
+  min-width: 0;
+  margin-top: 18px;
+}
+.root form .controls {
+  margin-top: 18px;
+}
+.check {
+  margin: 10px 0;
+  cursor: pointer;
+}
+@container (max-width:730px) {
+  .fields,
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .root > .line > div {
+    flex: 1;
+  }
+}
+@container (max-width:520px) {
+  .fields,
+  .meters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .event > div:last-child {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .controls > button {
+    padding-inline: 9px;
+  }
+  .stats p {
+    font-size: 12px;
+  }
+  .services {
+    font-size: 13px;
+  }
+}
+
+.trend {
+  margin-bottom: 20px;
+}
+.chart {
+  display: flex;
+  align-items: stretch;
+  gap: clamp(2px, 0.55cqw, 7px);
+  height: 98px;
+  border-bottom: 1px solid var(--axo-border);
+  margin-bottom: 8px;
+  background: repeating-linear-gradient(
+    to top,
+    transparent 0,
+    transparent calc(33% - 1px),
+    var(--axo-divider) calc(33% - 1px),
+    var(--axo-divider) 33%
+  );
+}
+.chart button {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  min-width: 0;
+  cursor: pointer;
+}
+.chart button[aria-pressed='true'] {
+  background: var(--axo-surface-2);
+}
+.chart button span {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: var(--axo-text-muted);
+}
+.chart button[aria-pressed='true'] span {
+  background: var(--axo-accent);
+}
