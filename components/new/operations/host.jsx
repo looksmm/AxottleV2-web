@@ -44,7 +44,7 @@ export function useProjectAPI(project) {
     return {
       get: (p, options) => send(p, undefined, 'GET', options?.timeout),
       post: (p, b) => send(p, b, 'POST'),
-      patch: (p, b) => send(p, b, 'PATCH'),
+      patch: (p, b, options) => send(p, b, 'PATCH', options?.timeout),
       put: (p, b) => send(p, b, 'PUT'),
       delete: (p, b) => send(p, b, 'DELETE'),
     };
@@ -202,7 +202,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
     updates: !!general,
     auth: !!auth,
     security: can('nodes.view') && (can('security.view') || can('security.manage')),
-    health: can('health.view') || can('settings.view') || can('health.manage'),
+    health: can('health.view') || can('settings.view') || can('health.manage') || can('settings.manage'),
     monitoring: canReadAvailability(can),
     probes: canReadAvailability(can),
     abuse: can('settings.view') || can('abuse.view') || can('abuse.manage'),
@@ -210,7 +210,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   };
   const labels = { updates: t('Обновления', 'Updates'), general: t('Общие', 'General'), auth: t('Вход', 'Sign-in') };
   const descriptions = {
-    health: ['pulse', t('Периодичность проверок, таймауты и условия оповещения о сбоях.', 'Set check intervals, timeouts and incident alerts.')],
+    health: ['pulse', t('Расписание проверок, сроки хранения истории и уведомления о сбоях.', 'Check schedules, history retention and incident notifications.')],
     probes: ['globe', t('Внешние проверки соединения из разных точек сети.', 'Check connectivity from external locations.')],
     telegram: ['mail', t('Выберите получателей и события, о которых сообщит бот.', 'Choose recipients and the events the bot will report.')],
     abuse: ['shield', t('Порог срабатывания правил и действия при подозрительной активности.', 'Set rule thresholds and actions for suspicious activity.')],
@@ -250,16 +250,18 @@ export function Operations({ section = '', id = '', title, general, auth }) {
             id={id}
             actions={actions}
             canViewNodes={can('nodes.view')}
+            canViewTelegram={allow.telegram}
           />
         )}
       </section>
     </>
   );
 }
-function Operation({ project, name, id, actions, canViewNodes }) {
+function Operation({ project, name, id, actions, canViewNodes, canViewTelegram }) {
   const api = useProjectAPI(project);
   const { me } = useSession();
   const { lang } = useI18n();
+  const t = useText();
   const [initial, show] = useState(null),
     [error, fail] = useState(''),
     [version, retry] = useState(0);
@@ -269,12 +271,12 @@ function Operation({ project, name, id, actions, canViewNodes }) {
     fail('');
     if (endpoint)
       api
-        .get(endpoint)
+        .get(endpoint, { timeout: 15000 })
         .then((d) => {
-          if (alive) show(d);
+          if (alive) show(d ?? {});
         })
         .catch((e) => {
-          if (alive) fail(e.message);
+          if (alive) fail([401, 403].includes(e?.status) ? 'denied' : 'load');
         });
     else show({});
     return () => {
@@ -284,9 +286,13 @@ function Operation({ project, name, id, actions, canViewNodes }) {
   if (error)
     return (
       <Card>
-        <p role="alert">{error}</p>
+        <p role="alert">
+          {error === 'denied'
+            ? t('Нет доступа к настройкам.', 'You do not have access to these settings.')
+            : t('Не удалось загрузить настройки.', 'Could not load settings.')}
+        </p>
         <Button variant="outline" onClick={() => retry((n) => n + 1)}>
-          Повторить
+          {t('Повторить', 'Retry')}
         </Button>
       </Card>
     );
@@ -297,12 +303,14 @@ function Operation({ project, name, id, actions, canViewNodes }) {
       Defense={name === 'security' && me?.is_bootstrap_superuser ? Defense : undefined}
       Traffic={name === 'security' && me?.is_bootstrap_superuser ? PanelTraffic : undefined}
       api={api}
+      project={project}
+      canViewTelegram={canViewTelegram}
       initial={initial}
       id={id}
       canViewNodes={canViewNodes}
       renderActions={(children) => (actions ? createPortal(children, actions) : children)}
     />
   ) : (
-    <p>Загружаем…</p>
+    <p role="status">{t('Загружаем…', 'Loading…')}</p>
   );
 }

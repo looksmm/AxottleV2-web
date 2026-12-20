@@ -71,11 +71,11 @@ test('overview reads the install journal before registration and skips explicit 
 
 test('agentless detail skips agent-only tabs but keeps domain checks, routes and task history', () => {
   const node = { management_mode: 'agentless' };
-  for (const key of ['agent', 'services', 'metrics', 'relay', 'warp', 'monitoring']) {
+  for (const key of ['agent', 'services', 'metrics', 'relay', 'warp']) {
     assert.equal(supportsTab(node, key), false);
     assert.equal(supportsTab({ management_mode: 'axottle_managed', agent_status: 'offline' }, key), true);
   }
-  for (const key of ['overview', 'network', 'domains', 'events', 'tasks', 'site'])
+  for (const key of ['overview', 'network', 'domains', 'events', 'tasks', 'site', 'monitoring'])
     assert.equal(supportsTab(node, key), true);
   const reasons = ['agent_missing', 'agent_offline', 'cdn_agent_required', 'dns_mismatch', 'ssl_expired']
     .map((code) => ({ code }));
@@ -218,4 +218,48 @@ test('site install polls slow down, missing or old timestamps explain the delay'
   assert.equal(siteDelay(site, start + 720000), 30000);
   assert.match(siteWait(site, start + 721000), /задерживается.*12 мин 1 с/);
   assert.match(siteWait({}, start), /Нет времени/);
+});
+
+test('the monitoring tab follows the managed inventory exclusion for bot runners only', () => {
+  const bot = { node_type: 'bot_runner', management_mode: 'axottle_managed', status: 'active' };
+  assert.equal(supportsTab(bot, 'monitoring'), false);
+  assert.equal(supportsTab(bot, 'overview'), true);
+  assert.equal(supportsTab({ ...bot, management_mode: 'agentless' }, 'monitoring'), true);
+  assert.equal(supportsTab({ ...bot, node_type: 'relay' }, 'monitoring'), true);
+});
+
+test('independent source confirmation is reflected in the node diagnosis and links to history', () => {
+  const n = nodeRow({
+    id: 'relay', node_type: 'relay', management_mode: 'agentless', agent_status: 'offline', directory: { as_of },
+  });
+  const xray = { at: ts, ok: 0, total: 1, code: 'tunnel', failed: 1 };
+  const entry = {
+    id: n.id, management_mode: 'agentless', signal: { status: 'pending' }, incident_sources: [], sources: { xray },
+  };
+  const health = { now: as_of, scheduler: true, https: true, nodes: [entry] };
+  const rows = () => checkRows(n, health, ago(5));
+  const result = () => diagnosis(n, rows());
+  assert.equal(rows()[0].tone, 'warn');
+  assert.equal(rows()[0].age, 0);
+  assert.equal(rows()[0].tab, 'monitoring');
+  assert.equal(result().title, 'Сбой не подтверждён');
+  assert.equal(result().tab, 'monitoring');
+  Object.assign(xray, { failed: 3, alarm: true });
+  entry.signal.status = 'incident';
+  entry.incident_sources = ['xray'];
+  assert.equal(result().tone, 'bad');
+  assert.equal(result().tab, 'monitoring');
+  Object.assign(xray, { ok: 1, code: 'ok', failed: 0, passed: 1 });
+  assert.equal(rows()[0].label, 'Восстановление');
+  assert.equal(result().tone, 'warn');
+  assert.equal(result().title, 'Восстановление не подтверждено');
+  assert.equal(result().tab, 'monitoring');
+  xray.stale = true;
+  assert.equal(rows()[0].tone, 'muted');
+  assert.equal(result().tab, 'monitoring');
+  Object.assign(xray, { stale: false, alarm: false, passed: 3 });
+  entry.signal.status = 'ok';
+  entry.incident_sources = [];
+  assert.equal(rows()[0].tone, 'good');
+  assert.equal(result().title, 'Без агента');
 });

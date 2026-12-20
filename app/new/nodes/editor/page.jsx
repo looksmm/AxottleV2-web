@@ -239,10 +239,10 @@ function NodePage({ project, id, can }) {
         )}
         {data &&
           active === 'monitoring' &&
-          (node.status === 'active' && node.management_mode === 'axottle_managed' ? (
+          (node.status === 'active' && canReadAvailability(can) ? (
             <Operations section="monitoring" id={id} />
           ) : (
-            <Card>Проверки доступны для активных управляемых нод.</Card>
+            <Card>Историю проверок можно посмотреть для активных нод.</Card>
           ))}
         {data &&
           active === 'relay' &&

@@ -1,0 +1,396 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Availability, canReadAvailability, agentHint } = require('../components/new/operations/availability.cjs');
+
+const at = 1766160000;
+const now = new Date(at * 1000).toISOString();
+const day = Math.floor(at / 86400);
+const sample = { at, total: 1, ok: 1, code: 'ok', http: 403, server_hello: true, sent: 182, read: 755 };
+const alarm = { at, total: 3, ok: 2, code: 'tunnel', alarm: true, flows: 1 };
+const incident = { status: 'incident', since: at - 90, title: 'Проверка', percent: 67 };
+const node = (fields = {}) => ({
+  id: 'a', name: 'Edge', host: 'edge.example', management_mode: 'axottle_managed',
+  has_agent: true, live: true, capable: true, supported: true, relay: null, updated_at: now,
+  paused: false, stale: false, signal: { status: 'ok' }, incident_sources: [], ...fields,
+});
+const report = (...nodes) => ({
+  project: 'p', scheduler: true, peers: true, pair: true, https: true, confirm: 3, recover: 3,
+  names: { a: 'Edge', b: 'Peer', c: 'Inactive' }, days: 7, nodes, now,
+});
+const detail = (fields = {}) => report(node({
+  ip: '192.0.2.6', sources: { core: sample, xray: alarm }, peer_ids: ['b'],
+  history: [{ ...sample, source: 'core' }, { ...alarm, source: 'xray' }],
+  daily: [{ source: 'core', day, ok: 1, total: 2 }], signal: incident, incident_sources: ['xray'], ...fields,
+}));
+const by = (n, check) => !n?.children ? [] : [...(check(n) ? [n] : []), ...n.children.flatMap(c => by(c, check))];
+const text = n => n?.children ? n.children.map(text).filter(Boolean).join(' ').replace(/\s+/g,' ')
+  : ['number', 'string'].includes(typeof n) ? String(n) : '';
+const elements = (n, type) => by(n, e => e.type === type);
+const area = (n, name) => by(n, e => e.props.className?.split(' ').includes('av-' + name));
+const source = (n, key) => area(n, 'source').find(e => e.props['data-source'] === key);
+const state = n => n.props['data-state'];
+const button = (n, label) => elements(n, 'button').find(b => text(b) === label);
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function screen(t, initial, options = {}) {
+  const timers = new Map(), calls = [], slots = [];
+  global.document = new EventTarget();
+  t.mock.method(global, 'setTimeout', (fn, delay) => { timers.set(fn, delay); return fn; });
+  t.mock.method(global, 'clearTimeout', fn => timers.delete(fn));
+  const loader = { get: () => initial };
+  const api = { async get(path, settings) {
+    calls.push(path);
+    assert.ok(settings.timeout > 0);
+    return loader.get();
+  } };
+  let index, previous, stop, tree;
+  let input = { project: 'p', lang: 'ru', ...options };
+  const React = {
+    createElement(type, props, ...children) {
+      if (type === 'SectionIntro') children = [props.title, props.context, props.description, props.actions];
+      return { type, props: props || {}, children: children.flat() };
+    },
+    useState(initial) {
+      const i = index++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }];
+    },
+    useRef(current) { return slots[index++] ??= { current }; },
+    useEffect(effect, deps) {
+      if (!previous || deps.some((v, j) => v !== previous[j])) {
+        stop?.();
+        previous = deps;
+        stop = effect();
+      }
+    },
+  };
+  t.after(() => { stop(); delete global.document; });
+  function render(props = {}) {
+    index = 0;
+    input = { ...input, ...props };
+    tree = Availability({ React, api, SectionIntro: 'SectionIntro', Button: 'button', ...input });
+    return tree;
+  }
+  async function settle() { await flush(); return render(); }
+  async function click(label) {
+    const b = button(tree, label);
+    assert.ok(b, label);
+    assert.ok(!b.props.disabled);
+    await b.props.onClick();
+    return settle();
+  }
+  async function tick() {
+    assert.deepEqual([...timers.values()], [30000]);
+    const [fn] = timers.keys();
+    timers.delete(fn);
+    await fn();
+    return settle();
+  }
+  function hide(hidden) {
+    document.hidden = hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  render();
+  return { render, settle, click, tick, hide, calls, timers, loader, stop: () => stop() };
+}
+
+test('availability matches Core permissions and distinguishes agentless from absent, offline and obsolete agents', () => {
+  const allowed = (...permissions) => canReadAvailability(p => permissions.includes(p));
+  assert.equal(allowed('nodes.view'), false);
+  for (const permission of ['health.view', 'health.manage', 'settings.view', 'settings.manage']) {
+    assert.equal(allowed(permission), false);
+    assert.equal(allowed(permission, 'nodes.view'), true);
+  }
+  const hint = n => agentHint(n, r => r);
+  assert.equal(hint({ has_agent: false, management_mode: 'agentless' }), 'Без агента');
+  assert.equal(hint({ has_agent: false }), 'Агент отсутствует');
+  assert.equal(hint({ has_agent: true, live: false }), 'Нет связи');
+  assert.equal(hint({ live: true, capable: false }), 'Обновите агент');
+  assert.equal(hint({ live: true, capable: true, supported: false }), 'Нужны домен и публичный IP');
+  assert.equal(hint(node()), 'edge.example');
+});
+
+for (const lang of ['ru', 'en']) {
+  const ru = lang === 'ru';
+  test(lang + ' · managed overview, pending, stale, pause, independent exclusions and matching links', async t => {
+    const names = 'long.edge.'.repeat(45);
+    const ui = screen(t, report(
+      node(), node({ id: 'n+2', name: names, signal: incident, incident_sources: ['xray', 'b'] }),
+      node({ id: 'late', stale: true, signal: incident }), node({ id: 'paused', paused: true, signal: incident }),
+      node({ id: 'retry', signal: { status: 'pending' } }), node({ id: 'empty', signal: { status: 'unknown' } }),
+      node({ id: 'agentless', name: 'Ignored', management_mode: 'agentless', signal: incident })), { lang });
+    const root = await ui.settle();
+    assert.deepEqual(ui.calls, ['/api/v1/health/availability']);
+    assert.deepEqual(area(root, 'node').map(state), ['ok', 'incident', 'stale', 'paused', 'pending', 'unknown']);
+    assert.doesNotMatch(text(root), /Ignored|Проверка/);
+    const card = area(root, 'node')[1];
+    assert.match(text(card), /Xray · Peer/);
+    assert.ok(text(card).includes(names));
+    assert.equal(elements(card, 'a')[0].props.href, '/new/nodes/n%2B2?tab=monitoring');
+    const stats = elements(area(root, 'stats')[0], 'button');
+    assert.deepEqual(stats.map(b => Number(text(elements(b, 'strong')[0]))), [1, 1, 1, 2, 1]);
+    stats[3].props.onClick();
+    assert.deepEqual(area(ui.render(), 'node').map(state), ['stale', 'unknown']);
+    elements(ui.render(), 'input')[0].props.onChange({ target: { value: 'absent' } });
+    assert.match(text(ui.render()), ru ? /Нет совпадений/ : /No matches/);
+    assert.equal(area(await ui.click(ru ? 'Сбросить' : 'Clear'), 'node').length, 6);
+    ui.loader.get = () => ({ ...report(node({ signal: incident })), scheduler: false });
+    assert.equal(state(area(await ui.tick(), 'node')[0]), 'paused');
+    ui.loader.get = () => report();
+    assert.match(text(await ui.tick()), ru ? /нет активных управляемых нод/ : /No active managed/);
+  });
+
+  test(lang + ' · real evidence, HTTP 403, separate failures and recovery counts, no fictitious peer results', async t => {
+    const ui = screen(t, detail({ sources: { core: sample, xray: alarm,
+      b: { ...sample, code: 'tls_timeout', failed: 2, ok: 0 } } }), { id: 'a', lang });
+    const root = await ui.settle();
+    assert.deepEqual(ui.calls, ['/api/v1/health/availability?node_id=a']);
+    assert.equal(state(source(root, 'core')), 'ok');
+    assert.match(text(source(root, 'core')), /HTTP 403.*182 B.*755 B.*ServerHello/);
+    assert.equal(state(source(root, 'xray')), 'incident');
+    assert.match(text(source(root, 'xray')), /2 \/ 3.*Flow.*1/);
+    assert.equal(state(source(root, 'b')), 'pending');
+    assert.match(text(source(root, 'b')), /TLS.*2 \/ 3/);
+    assert.equal(source(root, 'c'), undefined);
+    ui.loader.get = () => detail({ sources: {
+      core: { ...sample, ok: 0, code: 'tls', evidence: 'zero', alarm: true },
+      xray: { ...alarm, code: 'ok', ok: 3, passed: 1 },
+    } });
+    const changed = await ui.tick();
+    assert.equal(state(source(changed, 'b')), 'missing');
+    assert.equal(state(source(changed, 'xray')), 'recovering');
+    assert.match(text(source(changed, 'xray')), /1 \/ 3/);
+    assert.match(text(source(changed, 'core')), ru ? /0 входящих байт/ : /zero incoming bytes/);
+  });
+
+  test(lang + ' · intentionally agentless history, no agent guidance, only fresh independent alarms', async t => {
+    const fields = { management_mode: 'agentless', has_agent: false, live: false, capable: false,
+      signal: incident, incident_sources: ['b'], sources: { b: alarm, xray: { ...alarm, stale: true } },
+      history: [{ ...alarm, source: 'b' }, { ...alarm, source: 'xray' }],
+      daily: [{ source: 'peers', day, total: 1, ok: 0 }, { source: 'xray', day, total: 2, ok: 1 }] };
+    const ui = screen(t, detail(fields), { id: 'a', lang });
+    const root = await ui.settle();
+    assert.equal(state(area(root, 'target')[0]), 'agentless');
+    assert.equal(area(root, 'peers').length, 0);
+    assert.equal(state(source(root, 'xray')), 'stale');
+    assert.deepEqual(area(root, 'chart').map(e => e.props['data-source']), ['xray']);
+    assert.match(text(root), ru ? /Без агента/ : /Agentless/);
+    assert.doesNotMatch(text(root), /Peer|Обновите агент|Нет связи|Агент отсутствует|Update agent|Offline|No agent/);
+    ui.loader.get = () => detail({ ...fields, incident_sources: ['xray'], sources: { xray: alarm } });
+    const active = await ui.tick();
+    assert.equal(state(area(active, 'target')[0]), 'incident');
+    assert.equal(state(source(active, 'xray')), 'incident');
+    assert.equal(source(active, 'b'), undefined);
+  });
+}
+
+test('unknown, missing, disabled and stale readings never inherit a former alarm', async t => {
+  const ui = screen(t, detail({ sources: { core: { at, code: 'unknown', ok: 0, total: 0, alarm: true },
+    xray: { ...alarm, at: at + 61 } }, signal: { status: 'unknown' } }), { id: 'a' });
+  const root = await ui.settle();
+  assert.equal(state(source(root, 'core')), 'unknown');
+  assert.equal(state(source(root, 'xray')), 'stale');
+  assert.equal(state(source(root, 'b')), 'missing');
+  ui.loader.get = () => ({ ...detail(), https: false, peers: false });
+  const off = await ui.tick();
+  assert.equal(state(source(off, 'core')), 'off');
+  assert.equal(state(source(off, 'b')), 'off');
+  ui.loader.get = () => detail({ paused: true });
+  const paused = await ui.tick();
+  assert.equal(state(area(paused, 'target')[0]), 'paused');
+  assert.equal(state(source(paused, 'xray')), 'paused');
+});
+
+test('daily chart includes UTC gaps, uses sample totals, excludes invalid and out-of-period readings', async t => {
+  const ui = screen(t, detail({ daily: [
+    { day: day - 7, source: 'core', ok: 0, total: 5 }, { day: day - 2, source: 'core', ok: 1, total: 2 },
+    { day: day - 1, source: 'core', ok: 5, total: 2 }, { day, source: 'core', ok: 1, total: 1 },
+    { day, source: 'xray', ok: 0, total: 0 },
+  ] }), { id: 'a' });
+  const root = await ui.settle();
+  const [chart] = area(root, 'chart');
+  assert.equal(area(root, 'chart').length, 1);
+  assert.match(text(chart), /66,7%.*2 \/ 3/);
+  assert.equal(elements(chart, 'li').length, 7);
+  assert.equal(elements(chart, 'li').filter(li => text(li).includes('Нет замера')).length, 5);
+  assert.equal(elements(area(root, 'recent')[0], 'li').length, 2);
+});
+
+test('relay provider export includes only the 50 newest valid Core samples, and the bound port', async t => {
+  const entries = Array.from({ length: 55 }, (_, i) => ({ ...sample, at: at - i, source: 'core',
+    client: 'row-' + i, revision: 'relay:23' }));
+  const ui = screen(t, detail({ relay: { port: 4443 }, history: [
+    { source: 'core', at: -1 }, { ...alarm, source: 'b', client: 'private' }, ...entries,
+  ] }), { id: 'a' });
+  const root = await ui.settle();
+  assert.match(text(root), /TCP\/4443/);
+  assert.equal(area(root, 'peers').length, 0);
+  let link, blob;
+  document.createElement = () => ({ click() { link = this; } });
+  t.mock.method(URL, 'createObjectURL', file => { blob = file; return 'blob:example'; });
+  await ui.click('Отчёт для хостера');
+  assert.equal(link.download, 'HTTPS-edge.example.txt');
+  const body = await blob.text();
+  assert.equal(body.split('\n').length, 53);
+  assert.match(body, /TCP\/4443.*\n.*\n.*row-0/);
+  assert.doesNotMatch(body, /row-50|private|TCP\/443\b|NaN|Invalid Date/);
+  ui.loader.get = () => detail({ relay: {}, supported: false, history: [], sources: {}, daily: [] });
+  const unverified = await ui.click('Обновить');
+  assert.match(text(unverified), /Мост не подтверждён/);
+  assert.equal(button(unverified, 'Отчёт для хостера'), undefined);
+});
+
+test('polling preserves filters through visibility and transport error, merges simultaneous refreshes and stops cleanly', async t => {
+  const ui = screen(t, report(node(), node({ id: 'b', name: 'Search', signal: incident })));
+  const list = await ui.settle();
+  const search = elements(list, 'input')[0];
+  search.props.onChange({ target: { value: 'SeaRCH' } });
+  elements(area(list, 'stats')[0], 'button')[1].props.onClick();
+  assert.equal(area(ui.render(), 'node').length, 1);
+  ui.hide(true);
+  assert.equal(ui.timers.size, 0);
+  const op = Promise.withResolvers();
+  ui.loader.get = () => op.promise;
+  ui.hide(false);
+  assert.equal(ui.calls.length, 2);
+  const refresh = button(ui.render(), 'Обновить');
+  assert.equal(refresh.props.disabled, true);
+  const manual = refresh.props.onClick();
+  ui.hide(true);
+  ui.hide(false);
+  assert.equal(ui.calls.length, 2);
+  op.resolve(report(node({ id: 'b', name: 'Search refresh', signal: incident })));
+  await manual;
+  assert.match(text(await ui.settle()), /Search refresh/);
+  ui.loader.get = () => { throw Object.assign(Error('internal'), { status: 503 }); };
+  const error = await ui.tick();
+  assert.equal(area(error, 'error').length, 1);
+  assert.doesNotMatch(text(error), /internal|Search refresh/);
+  ui.loader.get = () => report(node({ name: 'Search next', signal: incident }), node({ id: 'other', name: 'Search' }));
+  const again = await ui.click('Повторить');
+  assert.equal(elements(again, 'input')[0].props.value, 'SeaRCH');
+  assert.equal(area(again, 'node').length, 1);
+  assert.equal(elements(area(again, 'stats')[0], 'button')[1].props['aria-pressed'], true);
+  ui.stop();
+  assert.equal(ui.timers.size, 0);
+  ui.hide(false);
+  assert.equal(ui.calls.length, 4);
+});
+
+test('project switch ignores a late success, malformed, missing and forbidden reports hide node data', async t => {
+  const op = Promise.withResolvers();
+  const ui = screen(t, op.promise, { id: 'a', lang: 'en' });
+  assert.match(text(ui.render()), /Loading results/);
+  ui.loader.get = () => ({ ...detail({ id: 'b+2', name: 'New node' }), project: 'q' });
+  ui.render({ id: 'b+2', project: 'q' });
+  assert.match(text(await ui.settle()), /New node/);
+  op.resolve(detail({ name: 'Old node' }));
+  assert.doesNotMatch(text(await ui.settle()), /Old node/);
+  assert.deepEqual(ui.calls, ['/api/v1/health/availability?node_id=a', '/api/v1/health/availability?node_id=b%2B2']);
+  for (const data of [detail({ id: 'b+2' }), { ...detail(), project: 'q' }, null, { project: 'q', nodes: [] }]) {
+    ui.loader.get = () => data;
+    assert.match(text(await ui.tick()), /does not match/);
+  }
+  for (const status of [403, 401, 404]) {
+    ui.loader.get = () => { throw { status }; };
+    const error = await ui.tick();
+    assert.match(text(error), status === 404 ? /unavailable in this project/ : /Permission/);
+    assert.equal(area(error, 'history').length, 0);
+    assert.equal(button(error, 'Provider report'), undefined);
+  }
+});
+
+test('a late poll after unmount does not schedule another request', async t => {
+  const op = Promise.withResolvers();
+  const ui = screen(t, op.promise);
+  ui.stop();
+  op.resolve(report(node()));
+  await flush();
+  assert.equal(ui.timers.size, 0);
+  ui.hide(false);
+  assert.equal(ui.calls.length, 1);
+});
+
+test('independent measurements distinguish pending and recovering from a confirmed incident', async t => {
+  const partial = { management_mode: 'agentless', signal: { status: 'pending' }, incident_sources: [],
+    sources: { xray: { ...alarm, alarm: false, failed: 1 } } };
+  const ui = screen(t, detail(partial), { id: 'a' });
+  assert.equal(state(source(await ui.settle(), 'xray')), 'pending');
+  ui.loader.get = () => detail({ ...partial, signal: incident, incident_sources: ['xray'],
+    sources: { xray: { ...alarm, code: 'ok', passed: 1, ok: 3 } } });
+  const result = await ui.tick();
+  assert.equal(state(source(result, 'xray')), 'recovering');
+  assert.equal(state(area(result, 'target')[0]), 'recovering');
+  assert.match(text(result), /Подтверждения восстановления · 1 \/ 3/);
+});
+
+test('after a long hidden interval, a repeated report cannot renew freshness or clear filters', async t => {
+  let clock = Date.parse(now);
+  t.mock.method(Date, 'now', () => clock);
+  const ui = screen(t, report(node()));
+  const root = await ui.settle();
+  elements(root, 'input')[0].props.onChange({ target: { value: 'EdGe' } });
+  ui.hide(true);
+  clock += 3600000;
+  const slow = Promise.withResolvers();
+  ui.loader.get = () => slow.promise;
+  ui.hide(false);
+  assert.equal(state(area(ui.render(), 'node')[0]), 'stale');
+  slow.resolve(report(node()));
+  assert.equal(state(area(await ui.settle(), 'node')[0]), 'stale');
+  ui.loader.get = () => ({ ...report(node({ updated_at: new Date(clock).toISOString() })), now: new Date(clock).toISOString() });
+  const current = await ui.tick();
+  assert.equal(state(area(current, 'node')[0]), 'ok');
+  assert.equal(elements(current, 'input')[0].props.value, 'EdGe');
+});
+
+test('a replay cannot renew a near-expired row even if the device clock moves backwards', async t => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(Date, 'now', () => Date.parse(now) - elapsed);
+  const old = node({ updated_at: new Date(Date.parse(now) - 170000).toISOString() });
+  const ui = screen(t, report(old, node({ id: 'b' })));
+  await ui.settle();
+  elapsed += 15000;
+  assert.deepEqual(area(await ui.tick(), 'node').map(state), ['stale', 'ok']);
+  ui.loader.get = () => ({ ...report(node()), now: new Date(Date.parse(now) - 600000).toISOString() });
+  assert.equal(state(area(await ui.tick(), 'node')[0]), 'stale');
+});
+
+test('returning while the previous detail request is still in flight expires old alarms without a second request', async t => {
+  let clock = Date.parse(now);
+  t.mock.method(Date, 'now', () => clock);
+  const ui = screen(t, detail(), { id: 'a' });
+  const old = await ui.settle();
+  const slow = Promise.withResolvers();
+  ui.loader.get = () => slow.promise;
+  const pending = button(old, 'Обновить').props.onClick();
+  ui.hide(true);
+  clock += 3600000;
+  ui.hide(false);
+  const waiting = ui.render();
+  assert.equal(state(area(waiting, 'target')[0]), 'stale');
+  assert.equal(state(source(waiting, 'core')), 'stale');
+  assert.equal(state(source(waiting, 'xray')), 'stale');
+  assert.equal(ui.calls.length, 2);
+  slow.resolve(detail());
+  await pending;
+  assert.equal(state(source(await ui.settle(), 'core')), 'stale');
+});
+
+for (const lang of ['ru', 'en']) {
+  test(lang + ' · distinguish a reachable protected page from a server error', async t => {
+    const ui = screen(t, detail({ sources: { core: sample } }), { id: 'a', lang });
+    const forbidden = source(await ui.settle(), 'core');
+    assert.match(text(forbidden), lang === 'ru' ? /Есть ответ.*HTTP 403/ : /Response received.*HTTP 403/);
+    assert.doesNotMatch(text(forbidden), /Успешно|Passed/);
+    ui.loader.get = () => detail({ signal: incident, incident_sources: ['core'],
+      sources: { core: { ...sample, code: 'http', http: 503, ok: 0, alarm: true } } });
+    const failed = source(await ui.tick(), 'core');
+    assert.equal(state(failed), 'incident');
+    assert.match(text(failed), lang === 'ru' ? /Ошибка сервера.*HTTP 503/ : /Server error.*HTTP 503/);
+    assert.doesNotMatch(text(failed), /Есть ответ|Response received/);
+  });
+}

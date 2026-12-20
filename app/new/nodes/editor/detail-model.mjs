@@ -1,3 +1,5 @@
+import { availabilityReadingState } from '../../../../components/new/operations/availability.cjs';
+
 export const channels = [
   {
     id: 'network',
@@ -19,11 +21,12 @@ export function tabName(search) {
   return key === 'availability' ? 'monitoring' : key || 'overview';
 }
 
-// Availability monitoring is scoped to managed nodes. Domain checks and
-// the history of tasks and events remain available after a mode change.
+// Independent availability results and history survive a change to agentless.
 export function supportsTab(node, key) {
+  if (key === 'monitoring' && node?.management_mode === 'axottle_managed' && node.node_type === 'bot_runner')
+    return false;
   return node?.management_mode !== 'agentless' ||
-    !['agent', 'metrics', 'services', 'warp', 'relay', 'monitoring'].includes(key);
+    !['agent', 'metrics', 'services', 'warp', 'relay'].includes(key);
 }
 
 export function showInstallStatus(node, active) {
@@ -107,35 +110,34 @@ export function checkRows(n, health, asOf) {
     // Tunnel probes are attributed to the actual ingress. A standby or
     // relay may have no Xray sample of its own.
     if (key === 'xray' && !r && (n.standby || n.isRelay || n.routed === false)) continue;
-    const age = r?.at ? Math.floor(Date.parse(asOf) / 1000 - r.at) : null;
+    const age = r?.at ? Math.floor(Date.parse(health.now || asOf) / 1000 - r.at) : null;
     const off = health.scheduler === false || v?.paused || (key === 'core' && health.https === false);
     const unsupported = key === 'core' && v?.supported === false && !r;
     const stale = v?.stale || r?.stale || !Number.isFinite(age) || age < -60;
-    const valid = !off && !stale && r?.total > 0 && r.ok >= 0 && r.ok <= r.total;
-    const success = valid && r.ok === r.total && r.code === 'ok';
-    const value = valid
-      ? key === 'xray'
-        ? r.ok + ' из ' + r.total
-        : success
-          ? 'Доступен'
-          : 'Сбой HTTPS'
-      : off
-        ? 'Отключено'
-        : unsupported
-          ? 'Нет цели HTTPS'
-          : r?.total
-            ? 'Устарело'
-            : 'Нет замера';
+    // Older reports did not expose per-source incident confirmation.
+    const state = Array.isArray(v?.incident_sources) ? availabilityReadingState(v, key, health) : null;
+    const valid = !off && !stale && (state ? ['ok', 'incident', 'pending', 'recovering'].includes(state)
+      : r?.total > 0 && r.ok >= 0 && r.ok <= r.total);
+    const progress = valid && (state === 'pending' || state === 'recovering');
+    const success = valid && (state ? state === 'ok' : r.ok === r.total && r.code === 'ok');
+    let value;
+    if (off) value = 'Отключено';
+    else if (unsupported) value = 'Нет цели HTTPS';
+    else if (!valid) value = r?.total && stale ? 'Устарело' : 'Нет замера';
+    else if (progress) value = state === 'recovering' ? 'Восстановление' : 'Перепроверка';
+    else if (key === 'xray') value = r.ok + ' из ' + r.total;
+    else value = success ? 'Доступен' : 'Сбой HTTPS';
     add(
       name,
       {
         label: value,
-        tone: !valid ? 'muted' : success ? 'good' : 'bad',
+        tone: !valid ? 'muted' : progress ? 'warn' : success ? 'good' : 'bad',
+        progress: progress ? state : null,
         source: key,
         incomplete: !off && !valid,
       },
       !Number.isFinite(age) || age < -60 ? null : Math.max(age, 0),
-      n.agentless ? null : 'monitoring',
+      'monitoring',
     );
   }
   return rows;
@@ -178,13 +180,23 @@ export function diagnosis(n, rows) {
   }
   if (n.metrics.some((m) => m.tone) && ['bad', 'warn'].includes(issue.tone))
     return { tone: issue.tone, title: issue.label, body: issue.reason, tab: 'metrics' };
+  const pending = rows.filter(r => r.progress);
+  if (pending.length) {
+    const recovering = pending.some(r => r.progress === 'recovering');
+    return {
+      tone: 'warn',
+      title: recovering ? 'Восстановление не подтверждено' : 'Сбой не подтверждён',
+      body: pending.map(r => r.name + ' · ' + r.label.toLowerCase()).join('. '),
+      tab: 'monitoring',
+    };
+  }
   const incomplete = rows.filter((r) => r.incomplete);
   if (incomplete.length && (issue.tone === 'good' || issue.tone === 'idle'))
     return {
       tone: 'muted',
       title: 'Проверки неполны',
       body: incomplete.map((r) => r.name + ' · ' + r.label.toLowerCase()).join('. '),
-      tab: n.agentless ? null : 'monitoring',
+      tab: 'monitoring',
     };
   if (n.agentless && !n.notices.length)
     return {

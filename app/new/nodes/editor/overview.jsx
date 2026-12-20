@@ -15,7 +15,7 @@ import { ResourceMeter } from '@/components/new/workspace/node-visuals';
 import { ago, percent } from '@/components/new/workspace/node-model.mjs';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { Routes } from './node-header';
-import { checkRows, diagnosis, eventTarget, number, timeline, timeLabel } from './detail-model.mjs';
+import { checkRows, diagnosis, eventTarget, number, supportsTab, timeline, timeLabel } from './detail-model.mjs';
 import { Traffic } from './traffic';
 import s from './detail.module.css';
 
@@ -226,7 +226,8 @@ export function Overview({ api, row, node: n, active, go, canView, readAvailabil
   );
   const journal = useReport(api, base + '/events?limit=100', refresh);
   const canHealth =
-    readAvailability && row.status === 'active' && (row.management_mode === 'axottle_managed' || n.agentless);
+    readAvailability && row.status === 'active' && supportsTab(row, 'monitoring') &&
+    (row.management_mode === 'axottle_managed' || n.agentless);
   const health = useReport(
     api,
     canHealth ? '/health/availability?node_id=' + encodeURIComponent(n.id) : '',
