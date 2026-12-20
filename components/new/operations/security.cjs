@@ -334,8 +334,8 @@ function securityFindings(t) {
     ids_inactive: {
       title: t('Fail2ban и CrowdSec неактивны', 'Fail2ban and CrowdSec are inactive'),
       next: t(
-        'Уточните у администратора, какую службу должна использовать эта нода.',
-        'Ask the administrator which service this node should use.',
+        'Проверьте выбранную службу и её правило SSH. Панель не запускает службы блокировки без решения владельца.',
+        'Check the selected service and its SSH rule. Starting a blocking service requires the owner’s decision.',
       ),
     },
     ids_unknown: {
@@ -376,10 +376,32 @@ function securityFindings(t) {
   };
 }
 
-function canRunCheck(n) {
-  if (!n.node_id || !n.online || [n.check_status, n.egress].includes('pending')) return false;
+const intervals = [0, 15, 30, 60, 180, 360];
+const previousStates = ['pending', 'failed', 'timeout', 'invalid', 'stale', 'offline'];
+const managedNode = (n) => n.management_mode == null || n.management_mode === 'axottle_managed';
+const hasSchedule = (schedule) => !!schedule?.revision && intervals.includes(schedule.minutes);
+const intervalLabel = (minutes, t) => minutes === 0 ? t('Вручную', 'Manual')
+  : intervals.includes(minutes) ? t('Каждые ', 'Every ') + minutes + t(' мин', ' min') : t('Нет данных', 'No data');
+const readOnlyChecks = (t) => t(
+  'Только просмотр. Для запуска и настройки нужны права управления безопасностью и операций с нодами.',
+  'Read only. Running and scheduling checks requires security management and node operations permissions.',
+);
+const noSchedule = (t) => t('Не удалось получить расписание. Обновите данные.', 'Schedule unavailable. Refresh the data.');
+const emptyNodes = (hasInventory, t) => hasInventory
+  ? t('В проекте нет активных управляемых нод.', 'No active managed nodes in this project.')
+  : t('Список нод недоступен. Обновите данные.', 'Node list unavailable. Refresh the data.');
+
+function checkBlock(n, t) {
+  if (!n.node_id) return t('Нет идентификатора ноды.', 'Node ID unavailable.');
+  if (n.online == null) return t('Связь с агентом не подтверждена.', 'Agent connectivity is unknown.');
+  if (!n.online) return t('Дождитесь подключения агента.', 'Wait for the agent to reconnect.');
+  if (n.check_status === 'pending' || (previousStates.includes(n.check_status) && n.retry_status === 'queued'))
+    return t('Дождитесь результата проверки ноды.', 'Wait for the node check to finish.');
+  if (n.egress === 'pending') return t('Дождитесь сверки Egress Guard.', 'Wait for Egress Guard to finish.');
   // An agent without security.check can still check outbound rules.
-  return n.check_status !== 'unsupported' || !['unsupported', 'no_reference'].includes(n.egress);
+  if ((!n.check_status || n.check_status === 'unsupported') &&
+      (!n.egress || ['unsupported', 'no_reference'].includes(n.egress)))
+    return t('Нет доступных проверок для этого агента.', 'No checks are available for this agent.');
 }
 
 function securityStates(t) {
@@ -401,17 +423,29 @@ function securityStates(t) {
     failed: [t('Ошибка проверки', 'Check failed'), 'crit'],
     timeout: [t('Время ожидания истекло', 'Timed out'), 'warn',
       t('Агент не ответил за 5 минут.', 'The agent did not respond within 5 minutes.')],
-    unknown: [t('Нет данных', 'No data'), 'idle'],
+    unknown: [t('Нет данных', 'No data'), 'idle',
+      t('Статус проверки неизвестен. Обновите данные.', 'Check status unavailable. Refresh the data.')],
   };
 }
 
-function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
+function nodeStatus({ nodes, hasInventory, schedule, canCheck, busy, checkAction, change }, ui) {
   const { h, t, note, time, Button, StatusLabel, Card, states } = ui;
   const label = (text, tone) => h(StatusLabel, { tone }, text);
   const unknown = states.unknown[0];
-  const service = (active) =>
-    active === true ? t('Активна', 'Active') : active === false ? t('Неактивна', 'Inactive') : unknown;
+  // The agent checks the service and its command-line tool separately.
+  // A missing executable in PATH is not proof that a package is absent.
+  const service = (active, present) => {
+    if (active === true) return t('Активна', 'Active');
+    const status = active === false ? t('Неактивна', 'Inactive') : unknown;
+    if (present === true) return status + t(' · утилита найдена', ' · tool detected');
+    if (present === false) return status + t(' · утилита не найдена', ' · tool not found');
+    return status;
+  };
   const findings = securityFindings(t);
+  const titleOf = (code) => Object.hasOwn(findings, code)
+    ? findings[code].title : t('Неизвестное замечание', 'Unknown finding') + ' · ' + code;
+  const issueCodes = (list) => Array.isArray(list)
+    ? [...new Set(list.filter((code) => typeof code === 'string' && code.trim()))] : [];
   function finding(n, code) {
     const item = Object.hasOwn(findings, code) ? findings[code] : null;
     const priority = !item
@@ -425,11 +459,14 @@ function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
       h(
         'div',
         { className: 'sc-finding-top' },
-        h('strong', null, item?.title || t('Неизвестное замечание', 'Unknown finding') + ' · ' + code),
+        h('strong', null, titleOf(code)),
         priority,
       ),
-      code === 'ids_unknown' &&
-        h('p', null, 'Fail2ban · ' + service(n.fail2ban) + ' / CrowdSec · ' + service(n.crowdsec)),
+      (code === 'ids_unknown' || code === 'ids_inactive') &&
+        h('div', { className: 'sc-service-states' },
+          h('span', null, 'Fail2ban · ' + service(n.fail2ban, n.fail2ban_present)),
+          h('span', null, 'CrowdSec · ' + service(n.crowdsec, n.crowdsec_present)),
+        ),
       note(item?.next || t(
         'Передайте код администратору. Для него нет описания в панели.',
         'Ask the administrator to review this code. The panel has no description for it.',
@@ -443,8 +480,8 @@ function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
       [t('Пароль SSH', 'SSH password'), password],
       ['PermitRootLogin', n.permit_root_login || unknown],
       ['UFW', n.ufw === 'active' ? t('Активен', 'Active') : n.ufw === 'inactive' ? t('Неактивен', 'Inactive') : unknown],
-      ['Fail2ban', service(n.fail2ban)],
-      ['CrowdSec', service(n.crowdsec)],
+      ['Fail2ban', service(n.fail2ban, n.fail2ban_present)],
+      ['CrowdSec', service(n.crowdsec, n.crowdsec_present)],
     ];
     return h(
       'details',
@@ -456,20 +493,53 @@ function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
     );
   }
 
-  function result(title, state, at, count) {
+  function previousReport(report) {
+    const codes = issueCodes(report?.issues);
+    if (!codes.length) return null;
+    const at = report.checked_at;
+    return h(
+      'div',
+      { className: 'sc-last-report' },
+      h('div', { className: 'sc-between' },
+        h('strong', null, t('Предыдущие замечания', 'Previous findings')),
+        note(Date.parse(at) > 0
+          ? h('time', { dateTime: at }, time(at))
+          : t('Время отчёта неизвестно', 'Report time unavailable')),
+      ),
+      note(t('Актуальность замечаний не подтверждена.', 'These findings have not been verified again.')),
+      h('ul', null, codes.map((code) => h('li', { key: code }, titleOf(code)))),
+    );
+  }
+
+  function retryStatus(value) {
+    if (value !== 'queued' && value !== 'exhausted') return null;
+    return h('div', { className: 'sc-retry', 'data-retry-status': value },
+      value === 'queued'
+        ? label(t('Автоматический повтор в очереди', 'Automatic retry queued'), 'muted')
+        : label(t('Автоматический повтор не удался', 'Automatic retry failed'), 'warn'),
+      value === 'exhausted' && note(t(
+        'Панель не будет повторять проверку до следующего планового запуска.',
+        'No more retries until the next scheduled check.',
+      )),
+    );
+  }
+
+  function result(title, state, at, { count, retry, previous } = {}) {
     const [text, tone, explanation] = Object.hasOwn(states, state) ? states[state] : states.unknown;
     const historical = ['offline', 'unsupported', 'no_reference'].includes(state);
-    const stamp = at && Date.parse(at) > 0;
+    const stamp = Date.parse(at);
+    const sameReport = previous && stamp === Date.parse(previous.checked_at);
     return h(
       'div',
       { className: 'sc-result', 'data-state': state },
       h('dt', null, title),
       h('dd', null,
         label(state === 'review' && count ? text + ' · ' + count : text, tone),
-        explanation && note(explanation),
-        stamp
-          ? note(historical && t('Последнее задание · ', 'Last task · '), h('time', { dateTime: at }, time(at)))
-          : !explanation && note(historical
+        retry,
+        explanation && !(retry && state === 'pending') && note(explanation),
+        stamp > 0
+          ? !sameReport && note(historical && t('Последнее задание · ', 'Last task · '), h('time', { dateTime: at }, time(at)))
+          : !explanation && !(historical && previous) && note(historical
             ? t('Нет данных о прошлой проверке', 'No previous check data')
             : t('Время проверки неизвестно', 'Check time unavailable')),
         state === 'drift' && h(Button, {
@@ -479,14 +549,14 @@ function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
     );
   }
 
-  function node(n) {
-    const name = n.node_name || n.node_id;
-    const issues = n.check_status === 'review' && Array.isArray(n.issues) ? n.issues : [];
-    const resultsId = 'sc-results-' + n.node_id;
-    const available = !!schedule?.revision && canRunCheck(n);
+  function node(n, index) {
+    const { name, button, reason } = checkAction(n, index);
+    const issues = n.check_status === 'review' ? issueCodes(n.issues) : [];
+    const showPrevious = previousStates.includes(n.check_status);
+    const history = showPrevious && previousReport(n.last_report);
     return h(
       'article',
-      { className: 'sc-node', key: n.node_id, 'data-node-id': n.node_id, 'aria-label': name },
+      { className: 'sc-node', key: n.node_id || index, 'data-node-id': n.node_id, 'aria-label': name },
       h(
         'header',
         null,
@@ -496,21 +566,20 @@ function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
             : n.online ? label(t('Агент на связи', 'Agent online'), 'ok')
               : label(t('Нет связи с агентом', 'Agent offline'), 'warn'),
         ),
-        canCheck && h(Button, {
-          type: 'button',
-          variant: 'outline',
-          disabled: busy || !available,
-          'aria-label': t('Проверить ноду ', 'Check node ') + name,
-          'aria-describedby': available ? undefined : resultsId,
-          onClick: () => check(n.node_id),
-        }, t('Проверить', 'Check')),
+        button,
       ),
+      reason,
       h(
         'dl',
-        { className: 'sc-results', id: resultsId },
-        result(t('Проверка ноды', 'Node check'), n.check_status, n.checked_at, issues.length),
+        { className: 'sc-results', id: 'sc-results-' + (n.node_id || index) },
+        result(t('Проверка ноды', 'Node check'), n.check_status, n.checked_at, {
+          count: issues.length,
+          retry: showPrevious && retryStatus(n.retry_status),
+          previous: history && n.last_report,
+        }),
         result('Egress Guard', n.egress, n.egress_at),
       ),
+      history,
       issues.length > 0 && h(
         'ul',
         { className: 'sc-findings', role: 'list', 'aria-label': t('Замечания', 'Findings') },
@@ -521,9 +590,6 @@ function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
       ['ok', 'review'].includes(n.check_status) && details(n),
     );
   }
-  const minutes = schedule?.minutes;
-  const interval = minutes === 0 ? t('Вручную', 'Manual')
-    : minutes > 0 ? t('Каждые ', 'Every ') + minutes + t(' мин', ' min') : unknown;
   return h(
     'section',
     { className: 'sc-nodes', 'aria-labelledby': 'sc-nodes-title' },
@@ -536,25 +602,19 @@ function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
           'Агент проверяет SSH, службы и локальные сокеты. Egress Guard сверяет исходящие правила. Проверки не меняют настройки и не оценивают доступ из интернета.',
           'The agent checks SSH, services and local sockets. Egress Guard compares outbound rules. Checks do not change settings or test internet reachability.',
         )),
-        !canCheck && note(t(
-          'Только просмотр. Для запуска и настройки нужны права управления безопасностью и операций с нодами.',
-          'Read only. Running and scheduling checks requires security management and node operations permissions.',
-        )),
-        !schedule?.revision && note(t(
-          'Не удалось получить расписание. Обновите данные.',
-          'Schedule unavailable. Refresh the data.',
-        )),
+        !canCheck && note(readOnlyChecks(t)),
+        !hasSchedule(schedule) && note(noSchedule(t)),
       ),
       h('div', { className: 'sc-schedule' },
-        h('div', null, note(t('Расписание проверок', 'Check schedule')), h('strong', null, interval)),
+        h('div', null, note(t('Расписание проверок', 'Check schedule')), h('strong', null, intervalLabel(schedule?.minutes, t))),
         h(Button, {
-          type: 'button', variant: 'outline', disabled: busy || !schedule?.revision, onClick: () => change('policy'),
+          type: 'button', variant: 'outline', disabled: busy || !hasSchedule(schedule), onClick: () => change('policy'),
         }, canCheck ? t('Настроить', 'Configure') : t('О расписании', 'View schedule')),
       ),
     ),
     nodes.length
       ? h('div', { className: 'sc-node-grid' }, nodes.map(node))
-      : note(t('В проекте нет активных управляемых нод.', 'No active managed nodes in this project.')),
+      : note(emptyNodes(hasInventory, t)),
   );
 }
 
@@ -572,16 +632,33 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     [action, select] = React.useState(null),
     [why, reason] = React.useState('');
   const order = React.useRef(0);
+  const inFlight = React.useRef(null);
+  const lastFull = React.useRef(null);
+  const fullInterval = 30000;
+  const isPending = n => managedNode(n) && [n.check_status, n.egress].includes('pending');
   const base = '/api/v1/security/',
     ab = '/api/v1/abuse/';
   async function load(quick = false) {
+    if (inFlight.current) {
+      // A manual refresh can reuse the pending overview and still reload Anti-abuse.
+      if (inFlight.current === 'quick' && quick !== true) inFlight.current = 'full';
+      return;
+    }
+    inFlight.current = quick === true ? 'quick' : 'full';
     const seq = ++order.current;
     try {
-      const view = await api.get(base + 'overview');
+      const view = { ...await api.get(base + 'overview') };
+      if (seq !== order.current) return;
       if (!view?.project) throw Error();
-      if (quick && view.abuse && data?.abuse && view.project === data.project) {
-        if (seq === order.current) set((previous) => ({ ...previous, ...view }));
-        return;
+      if (!view.can_view) {
+        delete view.nodes;
+        delete view.schedule;
+        view.can_check = false;
+      }
+      if (!view.can_check || (data && view.project !== data.project)) choose(null);
+      if (!view.abuse || (data && view.project !== data.project)) {
+        select(null);
+        reason('');
       }
       if (view.abuse) {
         const names = [
@@ -593,17 +670,32 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
           'service-identities',
           'qos-overrides',
         ];
+        const sameProject = data?.abuse && view.project === data.project;
+        if (data) {
+          // Apply the permission boundary before waiting for optional tabs.
+          // Never copy node details or a schedule from the previous overview.
+          set((previous) => ({
+            ...Object.fromEntries(names.map((key) => [key, sameProject ? previous?.[key] : null])),
+            ...view,
+          }));
+        }
+        // Refresh incidents on the final fast poll before the timer slows down.
+        if (inFlight.current === 'quick' && sameProject &&
+            Array.isArray(view.nodes) && view.nodes.some(isPending)) return;
+        const sections = {};
         await Promise.all(
           names.map(async (name) => {
             try {
-              view[name] = await api.get(ab + name);
+              sections[name] = await api.get(ab + name);
             } catch {
-              view[name] = null;
+              sections[name] = null;
             }
           }),
         );
+        Object.assign(view, sections);
       }
       if (seq === order.current) {
+        lastFull.current = Date.now();
         set(view);
         fail(false);
       }
@@ -612,16 +704,27 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         fail(true);
         set(null);
       }
+    } finally {
+      if (seq === order.current) inFlight.current = null;
     }
   }
-  const pending = !!data?.nodes?.some((n) => [n.check_status, n.egress].includes('pending'));
+  const hasInventory = Array.isArray(data?.nodes);
+  const nodes = hasInventory ? data.nodes.filter(managedNode) : [];
+  const pending = nodes.some(isPending);
   React.useEffect(() => {
-    const stop = pollVisible((first) => load(!first && pending), pending ? 3500 : 30000);
-    return () => {
-      ++order.current;
-      stop();
-    };
-  }, [pending]);
+    const hiddenAtStart = document.hidden;
+    const stop = pollVisible((first) => {
+      // Suppress a duplicate immediate read only when already visible.
+      if (first && !hiddenAtStart && (data || failed)) return;
+      // Pending checks speed up the overview only. Keep incidents and
+      // signals current even if some node stays pending indefinitely.
+      const age = Date.now() - lastFull.current;
+      return load(pending && lastFull.current != null && age >= 0 && age < fullInterval);
+    }, pending ? 3500 : fullInterval);
+    // The overview can change cadence while its incident requests are
+    // still pending. Keep this read alive until completion or a write.
+    return stop;
+  }, [pending, data?.project, data?.abuse]);
   const row = (...children) => h('div', { className: 'sc-row' }, ...children);
   const stack = (...children) => h('div', { className: 'sc-stack' }, ...children);
   const note = (...children) => h('div', { className: 'sc-note' }, ...children);
@@ -645,9 +748,15 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     select(null);
     reason('');
   };
-  const ownerTab = tab === 'server' ? Defense : tab === 'traffic' ? Traffic : undefined;
-  if (!data && ownerTab && failed)
-    return stack(h(ownerTab), btn(t('К нодам', 'Back to nodes'), () => change('nodes')));
+  // The owner view moves between sibling positions when the project overview fails.
+  const ownerView = (key) => {
+    const View = key === 'server' ? Defense : key === 'traffic' ? Traffic : undefined;
+    return View && h(View, { key });
+  };
+  if (!data && failed) {
+    const owner = ownerView(tab);
+    if (owner) return stack(owner, btn(t('К нодам', 'Back to nodes'), () => change('nodes')));
+  }
   if (!data)
     return card(
       t('Безопасность', 'Security'),
@@ -660,11 +769,9 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       failed && btn(t('Повторить', 'Retry'), load),
     );
   const { schedule, summary, policy, runtime, can_view, can_check, abuse, project } = data;
-  // The overview already limits its inventory to managed nodes and may omit the mode.
-  const nodes = (data.nodes ?? []).filter((n) => n.management_mode == null || n.management_mode === 'axottle_managed');
   const runtimeState = policy ? currentRuntime(policy, runtime) : 'stale';
-  const draft = edit?.project === project ? edit : null;
-  const conflict = draft && draft.revision !== schedule?.revision;
+  const draft = can_check && edit?.project === project ? edit : null;
+  const conflict = !!draft && (draft.conflict || draft.revision !== schedule?.revision);
   const labels = {
     ok: t('Без замечаний', 'No findings'),
     applied: t('Совпадает', 'Matches'),
@@ -688,6 +795,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   async function write(type, args) {
     if (busy) return;
     ++order.current;
+    inFlight.current = 'write';
     lock(true);
     notify('');
     try {
@@ -713,8 +821,10 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         );
       }
     } catch (e) {
-      notify(
-        e.status === 409 || /409|changed/.test(e.message)
+      const changed = e.status === 409 || /409|changed/.test(e.message);
+      if (type === 'schedule' && changed) choose({ ...draft, conflict: true });
+      else notify(
+        changed
           ? t('Расписание изменилось. Обновите выбор.', 'The schedule changed. Reload your selection.')
           : t(
               'Действие не выполнено. Проверьте права и повторите.',
@@ -722,6 +832,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
             ),
       );
     } finally {
+      inFlight.current = null;
       await load();
       lock(false);
     }
@@ -761,6 +872,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   }
   add('policy', t('Настройки', 'Settings'));
   const current = menu.some((m) => m.value === tab) ? tab : menu[0].value;
+  const ownerTab = ownerView(current);
   const mins = (v) => (v ? v + t(' мин', ' min') : t('Вручную', 'Manual'));
   const stat = (label, value, ...descriptions) =>
     h(
@@ -774,9 +886,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     btn(
       t('Проверить все', 'Check all'),
       () => write('check', {}),
-      current === 'nodes'
-        ? !schedule?.revision || !nodes.some(canRunCheck)
-        : !nodes.some((n) => n.online && n.check_status !== 'pending' && n.egress !== 'pending'),
+      !hasSchedule(schedule) || !nodes.some((n) => !checkBlock(n, t)),
       'primary',
     );
   const icons = {
@@ -789,19 +899,20 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     description: menu.find((m) => m.value === current)?.label,
     actions: !ownerTab && row(btn(t('Обновить', 'Refresh'), refreshed), can_check && checkAll()),
   });
-  const metrics = h(
+  const showNodeMetrics = can_view && hasInventory;
+  const metrics = (showNodeMetrics || abuse) && h(
     Card,
     { padding: 'md' },
     h(
       'div',
       { className: 'sc-stats' },
-      can_view &&
+      showNodeMetrics &&
         stat(
           t('Агенты на связи', 'Online agents'),
           nodes.filter((n) => n.online).length + ' / ' + nodes.length,
           t('Активные управляемые ноды', 'Active managed nodes'),
         ),
-      can_view &&
+      showNodeMetrics &&
         stat(
           states.ok[0],
           checks.ok + ' / ' + nodes.length,
@@ -809,7 +920,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
           t('Без отчёта · ', 'No report · ') + checks.missing,
           ...otherStates(checks, ['ok', 'review', 'missing']),
         ),
-      can_view &&
+      showNodeMetrics &&
         stat(
           'Egress Guard',
           guard.applied + ' / ' + nodes.length,
@@ -833,24 +944,42 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         badge(r.action),
       ),
     );
-  const host = (n) =>
-    h(
+  function checkAction(n, index) {
+    const name = n.node_name || n.node_id || t('Нода без имени', 'Unnamed node');
+    if (!can_check) return { name };
+    const reasonId = 'sc-check-reason-' + (n.node_id || index);
+    const blocked = busy ? t('Дождитесь завершения операции.', 'Wait for the current operation to finish.')
+      : !hasSchedule(schedule) ? t('Для запуска нужно загрузить расписание.', 'Load the schedule before running checks.')
+        : checkBlock(n, t);
+    return {
+      name,
+      button: h(Button, {
+        type: 'button', variant: 'outline', disabled: !!blocked,
+        'aria-label': t('Проверить ноду ', 'Check node ') + name,
+        'aria-describedby': blocked ? reasonId : undefined,
+        onClick: blocked ? undefined : () => write('check', { node_id: n.node_id }),
+      }, t('Проверить', 'Check')),
+      reason: blocked && h('div', { className: 'sc-check-reason', id: reasonId },
+        t('Проверить сейчас нельзя. ', 'Check unavailable. ') + blocked,
+      ),
+    };
+  }
+  function host(n, index) {
+    const { name, button, reason } = checkAction(n, index);
+    return h(
       'div',
-      { className: 'sc-host', key: n.node_id },
+      { className: 'sc-host', key: n.node_id || index },
       h(
         'div',
         { className: 'sc-between' },
         row(
-          h('strong', null, n.node_name),
-          badge(n.online ? t('На связи', 'Online') : t('Нет связи', 'Offline'), n.online ? 'ok' : 'warn'),
+          h('strong', null, name),
+          n.online == null ? badge(t('Нет данных о связи', 'Agent status unknown'))
+            : badge(n.online ? t('На связи', 'Online') : t('Нет связи', 'Offline'), n.online ? 'ok' : 'warn'),
         ),
-        can_check &&
-          btn(
-            t('Проверить', 'Check'),
-            () => write('check', { node_id: n.node_id }),
-            !n.online || [n.check_status, n.egress].includes('pending'),
-          ),
+        button,
       ),
+      reason,
       stack(
         row(status(n.egress), note(time(n.egress_at))),
         n.rules?.length > 0 && note(t('Ожидаемые правила', 'Expected rules')),
@@ -876,10 +1005,11 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
           ),
       ),
     );
+  }
   function hosts() {
     if (current === 'nodes')
       return nodeStatus(
-        { nodes, schedule, canCheck: can_check, busy, check: (node_id) => write('check', { node_id }), change },
+        { nodes, hasInventory, schedule, canCheck: can_check, busy, checkAction, change },
         { h, t, note, time, Button, StatusLabel, Card, states },
       );
     return card(
@@ -889,66 +1019,79 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         'The agent reads the nftables OUTPUT chain. Core compares it to this node’s last request. Forwarded traffic is outside the check.',
       ),
       row(
-        badge(t('Расписание · ', 'Schedule · ') + mins(schedule.minutes)),
+        badge(t('Расписание · ', 'Schedule · ') + (hasSchedule(schedule) ? mins(schedule.minutes) : states.unknown[0])),
         btn(t('Настроить', 'Configure'), () => change('policy')),
       ),
-      nodes.length
-        ? nodes.map(host)
-        : note(t('В проекте нет активных управляемых нод.', 'No active managed nodes in this project.')),
+      !can_check && note(readOnlyChecks(t)),
+      nodes.length ? nodes.map(host) : note(emptyNodes(hasInventory, t)),
+    );
+  }
+  function scheduleEditor() {
+    const ready = hasSchedule(schedule);
+    const selected = draft?.minutes ?? schedule?.minutes;
+    const pick = (minutes) => {
+      notify('');
+      choose(minutes === schedule.minutes ? null : { project, minutes, revision: schedule.revision });
+    };
+    return h(
+      Card,
+      { padding: 'none', className: 'sc-schedule-editor', role: 'region', 'aria-labelledby': 'sc-schedule-title' },
+      h('div', { className: 'sc-nodes-copy' },
+        h('h2', { id: 'sc-schedule-title' }, t('Расписание проверок', 'Check schedule')),
+        note(t(
+          'Агент проверяет ноду и сверяет правила Egress Guard. Проверки не меняют SSH, службы и сетевые правила.',
+          'The agent checks the node and compares Egress Guard rules. Checks never change SSH, services or network rules.',
+        )),
+        !can_check && note(readOnlyChecks(t)),
+      ),
+      ready ? h('div', { className: 'sc-schedule-summary', 'aria-live': 'polite' },
+        h('div', { className: 'sc-schedule-current' },
+          note(t('Действует', 'Active')), h('strong', null, intervalLabel(schedule.minutes, t)),
+        ),
+        draft && h('div', { className: 'sc-schedule-draft' },
+          note(t('Не сохранено', 'Unsaved')), h('strong', null, intervalLabel(draft.minutes, t)),
+        ),
+      ) : note(noSchedule(t)),
+      ready && can_check && h('div', {
+        className: 'sc-intervals', role: 'group', 'aria-label': t('Интервал проверок', 'Check interval'),
+      }, intervals.map((m) => h(Button, {
+        key: m, type: 'button', size: 'sm', 'aria-pressed': selected === m,
+        variant: selected === m ? 'primary' : 'outline',
+        disabled: busy || conflict, onClick: () => pick(m),
+      }, mins(m)))),
+      ready && conflict && h('div', { className: 'sc-schedule-conflict', role: 'alert' },
+        h(StatusLabel, { tone: 'warn' }, t('Расписание изменилось', 'Schedule changed')),
+        note(t(
+          'Другой оператор изменил расписание. Сбросьте выбор и проверьте действующий интервал.',
+          'Another operator changed the schedule. Reset your selection and check the active interval.',
+        )),
+      ),
+      ready && draft && h('div', { className: 'sc-schedule-actions' },
+        btn(t('Сохранить', 'Save'), () => write('schedule', { minutes: draft.minutes }), conflict, 'primary'),
+        btn(t('Сбросить', 'Reset'), () => pick(schedule.minutes)),
+      ),
+      h('div', { className: 'sc-schedule-limits' },
+        note(t(
+          'При включённом расписании панель может один раз повторить неудачную проверку ноды. Автоповтора сверки Egress Guard нет.',
+          'With a schedule enabled, the panel can retry a failed node check once. Egress Guard comparisons are never retried automatically.',
+        )),
+        note(t(
+          'Ручной запуск доступен раз в минуту. Ответ агента ждём 5 минут.',
+          'Manual checks are limited to once a minute. The agent has 5 minutes to respond.',
+        )),
+        note(t(
+          'Отчёт устаревает через интервал проверки плюс 5 минут. В ручном режиме срок составляет 35 минут.',
+          'Results expire after the interval plus 5 minutes, or after 35 minutes in manual mode.',
+        )),
+      ),
     );
   }
   function config() {
     return stack(
-      can_view &&
-        card(
-          t('Расписание проверок', 'Check schedule'),
-          t(
-            'Только чтение. Автоматического изменения SSH, фаервола и доступа пользователей нет.',
-            'Read only. SSH, firewall and user access are never changed automatically.',
-          ),
-          can_check
-            ? row(
-                ...[0, 15, 30, 60, 180, 360].map((m) =>
-                  btn(
-                    mins(m),
-                    () => choose({ project, minutes: m, revision: schedule.revision }),
-                    !!conflict,
-                    (draft?.minutes ?? schedule.minutes) === m ? 'primary' : 'outline',
-                  ),
-                ),
-              )
-            : note(mins(schedule.minutes)),
-          draft &&
-            row(
-              btn(
-                t('Сохранить', 'Save'),
-                () => write('schedule', { minutes: draft.minutes }),
-                conflict || draft.minutes === schedule.minutes,
-                'primary',
-              ),
-              btn(t('Сбросить', 'Reset'), () => choose(null)),
-              conflict &&
-                note(
-                  t(
-                    'Расписание изменено другим оператором. Сбросьте выбор.',
-                    'Another operator changed the schedule. Reset your selection.',
-                  ),
-                ),
-            ),
-          note(
-            t(
-              'Отчёт устаревает через интервал проверки плюс 5 минут. В ручном режиме срок составляет 35 минут.',
-              'Results expire after the interval plus 5 minutes, or after 35 minutes in manual mode.',
-            ),
-          ),
-          !can_check &&
-            note(
-              t(
-                'Для запуска нужны права управления безопасностью и операций с нодами.',
-                'Requires security management and node operations.',
-              ),
-            ),
-        ),
+      can_view ? scheduleEditor() : note(t(
+        'Для просмотра расписания нужен доступ к нодам и разделу безопасности.',
+        'Viewing the schedule requires access to nodes and security.',
+      )),
       abuse &&
         card(
           'Anti-abuse',
@@ -1166,7 +1309,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       h(Tabs, { items: menu, value: current, onChange: change }),
     ),
     message && h('div', { role: 'status' }, message),
-    current === 'server' && Defense ? h(Defense) : current === 'traffic' && Traffic ? h(Traffic) : current === 'readiness'
+    ownerTab || (current === 'readiness'
       ? h(Readiness, {
           key: project,
           React,
@@ -1181,7 +1324,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
           ? infra()
           : current === 'nodes' || current === 'egress'
             ? hosts()
-            : events(),
+            : events()),
   );
 }
 module.exports = { currentRuntime, Readiness, SecurityCenter };

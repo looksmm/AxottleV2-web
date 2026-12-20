@@ -1,12 +1,24 @@
 .root {
   container-type: inline-size;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
   min-width: 0;
+  color: var(--axo-text);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+}
+.root,
+.stack,
+.divider,
+.root form,
+.trend {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+}
+.root :where(div, dl, fieldset, form, details, label, input, button) {
+  min-width: 0;
 }
 .root h2 {
   font-size: 20px;
@@ -21,79 +33,130 @@
   cursor: pointer;
 }
 .root p,
-.root small {
-  font-size: 13px;
+.root small,
+.root dt {
   color: var(--axo-text-muted);
+  font-size: 13px;
   line-height: 1.55;
 }
-.root h3,
+.root b,
+.root strong {
+  font-weight: 600;
+}
+.header,
+.pair,
+.summary,
+.stats,
+.fields {
+  display: grid;
+  gap: 16px;
+}
+.header {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+.pair {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+}
+.fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.summary,
+.stats,
+.divider .fields {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.stats > div {
+  display: grid;
+  align-content: end;
+}
+.root dd {
+  margin-top: 4px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.stats dd {
+  font-size: clamp(18px, 2.4cqw, 24px);
+}
 .line,
 .controls,
-.event,
 .services,
-.warn,
+.event,
 .check {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .line,
 .event {
   justify-content: space-between;
-  flex-wrap: wrap;
 }
-.line > button,
-.warn svg {
-  flex: none;
-}
-.line > div:first-child {
-  min-width: 0;
-}
-.controls,
 .services {
-  flex-wrap: wrap;
+  gap: 12px 20px;
 }
-.controls {
+.divider,
+.event {
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 16px;
+  gap: 12px;
+}
+.event > div:first-child {
+  flex: 1 1 300px;
+}
+.controls button {
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+  padding-block: 8px;
+}
+.root form {
+  margin-top: 16px;
+}
+.fields label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: end;
   gap: 6px;
 }
-.services {
-  gap: 6px 22px;
-  margin-top: 16px;
-  margin-bottom: 4px;
-  font-weight: 520;
+.root .fields input {
+  width: 100%;
+}
+.check {
+  flex-wrap: nowrap;
+  width: fit-content;
+  cursor: pointer;
+}
+.check input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--axo-accent);
 }
 .warn,
-.root p.warn {
-  border: 1px solid var(--axo-status-warn);
+.normal {
+  background: var(--axo-surface-2);
   border-radius: var(--axo-radius-md);
   padding: 12px 14px;
-  align-items: flex-start;
-  color: var(--axo-text);
-  background: var(--axo-surface-2);
 }
-.warn svg,
-.hot {
+.warn {
+  background: var(--axo-status-warn-soft);
+  border-inline-start: 3px solid var(--axo-status-warn);
+}
+.warn strong,
+.normal strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.warn a {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.hot,
+.warn strong {
   color: var(--axo-status-warn);
-}
-.warn,
-.dim {
-  margin-top: 14px;
-}
-.stats,
-.meters,
-.fields {
-  display: grid;
-  gap: 16px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 16px 0;
-}
-.stats strong {
-  font-size: clamp(18px, 3cqw, 26px);
-  font-weight: 620;
-}
-.meters,
-.fields {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .meter {
   height: 6px;
@@ -109,75 +172,11 @@
 .meter [data-hot='true'] {
   background: var(--axo-status-warn);
 }
-.event {
-  border-top: 1px solid var(--axo-divider);
-  padding: 12px 0;
-  align-items: start;
-}
-.event b,
-.meters b {
-  font-weight: 560;
-}
-.root h3 + .event {
-  margin-top: 12px;
-}
-.fields label {
-  display: grid;
-  gap: 5px;
-  align-content: end;
-}
-.root fieldset {
-  min-width: 0;
-  margin-top: 18px;
-}
-.root form .controls {
-  margin-top: 18px;
-}
-.check {
-  margin: 10px 0;
-  cursor: pointer;
-}
-@container (max-width:730px) {
-  .fields,
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
-  .root > .line > div {
-    flex: 1;
-  }
-}
-@container (max-width:520px) {
-  .fields,
-  .meters {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .event > div:last-child {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  .controls > button {
-    padding-inline: 9px;
-  }
-  .stats p {
-    font-size: 12px;
-  }
-  .services {
-    font-size: 13px;
-  }
-}
-
-.trend {
-  margin-bottom: 20px;
-}
 .chart {
   display: flex;
-  align-items: stretch;
   gap: clamp(2px, 0.55cqw, 7px);
   height: 98px;
   border-bottom: 1px solid var(--axo-border);
-  margin-bottom: 8px;
   background: repeating-linear-gradient(
     to top,
     transparent 0,
@@ -190,11 +189,13 @@
   display: flex;
   flex: 1;
   align-items: flex-end;
-  min-width: 0;
   cursor: pointer;
 }
-.chart button[aria-pressed='true'] {
+.chart button[data-empty='true'] {
   background: var(--axo-surface-2);
+}
+.chart button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px var(--axo-accent);
 }
 .chart button span {
   width: 100%;
@@ -203,4 +204,60 @@
 }
 .chart button[aria-pressed='true'] span {
   background: var(--axo-accent);
+}
+.root :is(summary, button, a, input):focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 2px;
+}
+
+@container (max-width: 1060px) {
+  .pair .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 800px) {
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pair .stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .summary,
+  .divider .fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 600px) {
+  .fields,
+  .divider .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .summary dd {
+    font-size: 14px;
+  }
+  .pair .stats,
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .controls {
+    width: 100%;
+  }
+  .controls button {
+    flex: 1 1 0;
+    min-height: 40px;
+    padding-inline: 5px;
+  }
+  .root form .controls button {
+    flex-basis: 135px;
+  }
+}
+@container (max-width: 360px) {
+  .root [data-axo-card] {
+    padding: 14px;
+  }
+  .summary dt,
+  .stats dt {
+    font-size: 12px;
+  }
 }

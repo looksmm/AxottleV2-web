@@ -14,34 +14,51 @@ const node = (id, fields = {}) => ({
   ...fields,
 });
 
-// Inspect the elements and handlers produced by SecurityCenter without mounting
-// a browser or starting the visibility poller. Supply the loaded overview as state.
-function screen(nodes, options = {}, lang = 'ru') {
+// Re-render after handlers with the same hook state. Only polling tests start
+// the visibility effect and load their first overview through the fake API.
+function screen(nodes, options = {}, lang = 'ru', poll = false) {
   const data = { project: 'p', can_view: true, can_check: true, schedule, nodes, ...options };
   const calls = [];
-  let first = true;
+  const api = {
+    async post(path, body) { calls.push(['POST', path, body]); return { queued: 1 }; },
+    async patch(path, body) {
+      calls.push(['PATCH', path, body]);
+      data.schedule = { minutes: body.minutes, revision: 'r2' };
+    },
+    async get(path) {
+      calls.push(['GET', path]);
+      return path.endsWith('/overview') ? { ...data } : {};
+    },
+  };
+  const state = [];
+  let cursor, deps, cleanup;
   const React = {
     useState(initial) {
-      const value = first ? data : typeof initial === 'function' ? initial() : initial;
-      first = false;
-      return [value, () => {}];
+      const i = cursor++;
+      if (!(i in state)) state[i] = i === 0 && !poll ? { ...data } : typeof initial === 'function' ? initial() : initial;
+      return [state[i], (next) => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
     },
-    useRef: (current) => ({ current }),
-    useEffect() {},
+    useRef(current) { return React.useState({ current })[0]; },
+    useEffect(setup, next) {
+      if (!poll || (deps && next.every((value, i) => value === deps[i]))) return;
+      cleanup?.();
+      deps = next;
+      cleanup = setup();
+    },
     createElement(type, props, ...children) {
       return { type, props: props || {}, children: children.flat().filter((c) => c != null && c !== false) };
     },
   };
-  const root = SecurityCenter({
-    React, lang, Card: 'Card', Button: 'button', Badge: 'Badge', StatusLabel: 'StatusLabel',
-    Tabs: 'Tabs', SectionIntro: 'SectionIntro', Title: 'Title',
-    api: {
-      async post(path, body) { calls.push(['POST', path, body]); return { queued: 1 }; },
-      async get(path) { calls.push(['GET', path]); return data; },
-    },
-  });
+  function render(components) {
+    cursor = 0;
+    return SecurityCenter({
+      React, lang, api, Card: 'Card', Button: 'button', Badge: 'Badge', StatusLabel: 'StatusLabel',
+      Tabs: 'Tabs', SectionIntro: 'SectionIntro', Title: 'Title', ...components,
+    });
+  }
+  const root = render();
   const area = byClass(root, 'sc-nodes')[0];
-  return { root, area, cards: byClass(area, 'sc-node'), calls };
+  return { root, area, cards: byClass(area, 'sc-node'), calls, data, api, render, stop: () => cleanup?.() };
 }
 function all(tree) {
   return tree?.children ? [tree, ...tree.children.flatMap(all)] : [];
@@ -52,6 +69,9 @@ const text = (tree) => tree?.children ? tree.children.map(text).join(' ') : Stri
 const stats = (root) => byClass(byClass(root, 'sc-stats')[0], 'sc-stat');
 const check = (card) => byType(byType(card, 'header')[0], 'button')[0];
 const actions = (root) => byType(root, 'SectionIntro')[0].props.actions;
+const button = (tree, label) => byType(tree, 'button').find((el) => text(el) === label);
+const editor = (root) => byClass(root, 'sc-schedule-editor')[0];
+const selected = (tree) => byType(tree, 'button').filter((el) => el.props['aria-pressed']).map(text);
 
 test.beforeEach(() => {
   global.location = new URL('https://panel.invalid/new/security?tab=nodes');
@@ -246,7 +266,9 @@ test('an agent without security.check can still compare rules if supported', () 
   ));
   assert.deepEqual(cards.map((card) => check(card).props.disabled), [true, true, true, false]);
   assert.match(text(cards[0]), /Агент не поддерживает/);
-  assert.equal(check(cards[0]).props['aria-describedby'], byClass(cards[0], 'sc-results')[0].props.id);
+  const reason = byClass(cards[0], 'sc-check-reason')[0];
+  assert.equal(check(cards[0]).props['aria-describedby'], reason.props.id);
+  assert.match(text(reason), /Нет доступных проверок/);
 });
 
 test('missing schedule revision blocks checks, missing agent data does not imply an outage', () => {
@@ -260,4 +282,491 @@ test('missing schedule revision blocks checks, missing agent data does not imply
   assert.equal(check(online).props.disabled, true);
   assert.equal(byType(actions(root), 'button')[1].props.disabled, true);
   assert.equal(byType(byClass(area, 'sc-schedule')[0], 'button')[0].props.disabled, true);
+});
+
+for (const lang of ['ru', 'en']) {
+  const ru = lang === 'ru';
+  const last_report = { checked_at: checked, issues: ['password', 'root', 'password', 'future_code'] };
+  test(`${lang}: previous findings are dated, deduplicated and separate from both current checks`, () => {
+    const states = ['pending', 'failed', 'timeout', 'invalid', 'stale', 'offline'];
+    const { cards, root } = screen(states.map((state) => node(state, {
+      check_status: state, online: state !== 'offline', issues: ['dns'], last_report,
+      checked_at: state === 'failed' ? compared : state === 'stale' ? checked : undefined,
+      egress: 'no_reference', egress_at: undefined,
+    })), {}, lang);
+    for (const [i, card] of cards.entries()) {
+      const [previous] = byClass(card, 'sc-last-report');
+      assert.equal(text(byType(previous, 'strong')[0]), ru ? 'Предыдущие замечания' : 'Previous findings');
+      assert.equal(byType(previous, 'time')[0].props.dateTime, checked);
+      assert.equal(byType(card, 'time').filter((el) => el.props.dateTime === checked).length, 1);
+      assert.equal(byType(previous, 'li').length, 3);
+      assert.match(text(previous), ru ? /Вход по паролю SSH.*root.*future_code/ : /SSH password.*root.*future_code/);
+      assert.doesNotMatch(text(card), /DNS|приоритет|priority|Нет данных о прошлой проверке|No previous check data/);
+      assert.equal(byClass(card, 'sc-finding').length, 0);
+      assert.equal(byType(card, 'details').length, 0);
+      assert.equal(byType(previous, 'StatusLabel').length, 0);
+      assert.equal(byClass(card, 'sc-result')[0].props['data-state'], states[i]);
+      assert.doesNotMatch(text(byClass(card, 'sc-results')[0]), /future_code/);
+      if (!ru) assert.doesNotMatch(text(card), /[а-яё]/i);
+    }
+    assert.equal(byType(byClass(cards[1], 'sc-result')[0], 'time')[0].props.dateTime, compared);
+    assert.match(text(stats(root)[1]), ru ? /Замечания · 0/ : /Review · 0/);
+  });
+
+  test(`${lang}: retry state applies only to the node check and does not create a second warning`, () => {
+    const { cards: [pending, exhausted, plain] } = screen([
+      node('a', { check_status: 'pending', retry_status: 'queued', last_report }),
+      node('b', { check_status: 'timeout', retry_status: 'exhausted', last_report }),
+      node('c', { check_status: 'failed', retry_status: 'unexpected' }),
+    ], {}, lang);
+    const [queued, stopped] = [pending, exhausted].map((card) => {
+      const [report, guard] = byClass(card, 'sc-result');
+      assert.equal(byClass(guard, 'sc-retry').length, 0);
+      assert.equal(byClass(card, 'sc-last-report').length, 1);
+      return byClass(report, 'sc-retry')[0];
+    });
+    assert.equal(queued.props['data-retry-status'], 'queued');
+    assert.equal(byType(queued, 'StatusLabel')[0].props.tone, 'muted');
+    assert.match(text(queued), ru ? /Автоматический повтор в очереди/ : /Automatic retry queued/);
+    assert.doesNotMatch(text(pending), /Задание уже отправлено|A task has already/);
+    assert.equal(check(pending).props.disabled, true);
+    assert.equal(stopped.props['data-retry-status'], 'exhausted');
+    assert.equal(byType(stopped, 'StatusLabel')[0].props.tone, 'warn');
+    assert.match(text(stopped), ru ? /не удался.*до следующего планового запуска/ : /failed.*until the next scheduled check/);
+    assert.equal(check(exhausted).props.disabled, false);
+    assert.equal(byClass(plain, 'sc-retry').length, 0);
+  });
+
+  test(`${lang}: a fresh result, unsupported check or Egress Guard failure never revives old issues`, () => {
+    const { cards } = screen(['ok', 'review', 'missing', 'unsupported', 'unknown'].map((state) =>
+      node(state, { check_status: state, egress: 'failed', issues: ['dns', 'dns'], last_report, retry_status: 'exhausted' }),
+    ), {}, lang);
+    for (const card of cards) {
+      assert.equal(byClass(card, 'sc-last-report').length, 0);
+      assert.equal(byClass(card, 'sc-retry').length, 0);
+      assert.doesNotMatch(text(card), /future_code/);
+    }
+    assert.deepEqual(cards.map((card) => byClass(card, 'sc-finding').length), [0, 1, 0, 0, 0]);
+  });
+}
+
+test('absent, empty or partial history does not invent a successful report or a date', () => {
+  const { cards, area } = screen([undefined, null, {}, { issues: [] }, { issues: [null, 1, ' '] },
+    { checked_at: 'invalid', issues: ['ids_inactive'] },
+  ].map((last_report, i) => node(String(i), { check_status: 'failed', last_report })));
+  assert.equal(byClass(area, 'sc-last-report').length, 1);
+  assert.match(text(cards.at(-1)), /Время отчёта неизвестно.*Fail2ban/);
+  assert.doesNotMatch(text(area), /Invalid Date|undefined|Без замечаний|—/);
+});
+
+test('every unavailable check links to its visible reason, including a busy comparison and missing node data', () => {
+  const { root, cards } = screen([
+    node('a', { online: false }), node('b', { online: undefined }), node('c', { check_status: 'pending' }),
+    node('d', { egress: 'pending' }), node('e', { node_id: undefined }), { node_id: 'f', online: true },
+  ]);
+  const reasons = [/подключения/, /не подтверждена/, /результата проверки/, /сверки Egress Guard/, /идентификатора/, /Нет доступных/];
+  for (const [i, card] of cards.entries()) {
+    const reason = byClass(card, 'sc-check-reason')[0];
+    assert.equal(check(card).props.disabled, true);
+    assert.equal(check(card).props['aria-describedby'], reason.props.id);
+    assert.match(text(reason), reasons[i]);
+  }
+  assert.equal(button(actions(root), 'Проверить все').props.disabled, true);
+  assert.match(text(screen(null).area), /Список нод недоступен/);
+  assert.doesNotMatch(text(screen(null).area), /нет активных управляемых нод/);
+  assert.equal(stats(screen(null).root).length, 0);
+  assert.match(text(screen([node('a')], { schedule: null }, 'en').cards[0]), /Check unavailable.*schedule/);
+});
+
+test('Egress Guard links to the same check restriction without showing node history or a retry', () => {
+  location.searchParams.set('tab', 'egress');
+  const { root } = screen([node('a', {
+    check_status: 'pending', retry_status: 'queued', last_report: { checked_at: checked, issues: ['root'] },
+  })]);
+  const reason = byClass(root, 'sc-check-reason')[0];
+  assert.equal(button(root, 'Проверить').props['aria-describedby'], reason.props.id);
+  assert.match(text(reason), /Дождитесь результата проверки ноды/);
+  assert.equal(byClass(root, 'sc-last-report').length, 0);
+  assert.equal(byClass(root, 'sc-retry').length, 0);
+});
+
+test('schedule shows the active interval, supports reset and saves only the chosen revision', async () => {
+  const { area, render, calls } = screen([node('a')]);
+  button(area, 'Настроить').props.onClick();
+  const form = editor(render());
+  assert.equal(form.props['aria-labelledby'], byType(form, 'h2')[0].props.id);
+  assert.equal(text(byType(form, 'h2')[0]), 'Расписание проверок');
+  assert.deepEqual(byType(form, 'button').map(text), ['Вручную', '15 мин', '30 мин', '60 мин', '180 мин', '360 мин']);
+  assert.deepEqual(selected(form), ['30 мин']);
+  assert.match(text(form), /не меняют SSH, службы и сетевые правила/);
+  assert.match(text(form), /один раз повторить.*Автоповтора сверки Egress Guard нет/);
+  assert.match(text(form), /раз в минуту.*5 минут.*35 минут/);
+  button(form, '60 мин').props.onClick();
+  const changed = editor(render());
+  assert.deepEqual(selected(changed), ['60 мин']);
+  assert.equal(text(byClass(changed, 'sc-schedule-current')[0]), 'Действует Каждые 30 мин');
+  assert.equal(text(byClass(changed, 'sc-schedule-draft')[0]), 'Не сохранено Каждые 60 мин');
+  button(changed, 'Сбросить').props.onClick();
+  assert.deepEqual(selected(editor(render())), ['30 мин']);
+  button(editor(render()), '30 мин').props.onClick();
+  assert.equal(button(editor(render()), 'Сохранить'), undefined);
+  button(editor(render()), 'Вручную').props.onClick();
+  assert.deepEqual(calls, []);
+  await button(editor(render()), 'Сохранить').props.onClick();
+  assert.deepEqual(calls, [
+    ['PATCH', '/api/v1/security/schedule', { project: 'p', revision: 'r1', minutes: 0 }],
+    ['GET', '/api/v1/security/overview'],
+  ]);
+  const saved = render();
+  assert.match(text(saved), /Расписание сохранено/);
+  assert.deepEqual(selected(editor(saved)), ['Вручную']);
+  assert.match(text(editor(saved)), /Действует Вручную/);
+  assert.equal(byClass(saved, 'sc-schedule-draft').length, 0);
+});
+
+test('read-only access and unavailable revisions hide schedule controls', () => {
+  location.searchParams.set('tab', 'policy');
+  const { root } = screen([], { can_check: false }, 'en');
+  assert.equal(byType(editor(root), 'button').length, 0);
+  assert.match(text(editor(root)), /Check schedule.*Read only.*security management.*node operations.*Active Every 30 min/);
+  assert.match(text(editor(root)), /retry.*once.*once a minute.*5 minutes.*35 minutes/);
+  assert.doesNotMatch(text(editor(root)), /[а-яё]/i);
+  const denied = screen([], { can_view: false, can_check: false }).root;
+  assert.equal(editor(denied), undefined);
+  assert.match(text(denied), /Для просмотра расписания нужен доступ/);
+  for (const invalid of [null, {}, { minutes: 30 }, { minutes: -1, revision: 'r1' }]) {
+    const view = screen([node('a')], { schedule: invalid }).root;
+    assert.equal(byType(editor(view), 'button').length, 0);
+    assert.match(text(editor(view)), /Не удалось получить расписание/);
+    assert.equal(button(actions(view), 'Проверить все').props.disabled, true);
+  }
+});
+
+test('409 keeps the selection locked until reset, then uses the new revision', async () => {
+  location.searchParams.set('tab', 'policy');
+  const { api, data, render, calls } = screen([], {}, 'en');
+  const patch = api.patch;
+  api.patch = async () => {
+    data.schedule = { minutes: 15, revision: 'new' };
+    throw Object.assign(Error(), { status: 409 });
+  };
+  button(editor(render()), '60 min').props.onClick();
+  await button(editor(render()), 'Save').props.onClick();
+  const conflict = editor(render());
+  assert.match(text(conflict), /Active Every 15 min Unsaved Every 60 min/);
+  assert.equal(byClass(conflict, 'sc-schedule-conflict')[0].props.role, 'alert');
+  assert.equal(button(conflict, 'Save').props.disabled, true);
+  assert.equal(button(conflict, '30 min').props.disabled, true);
+  assert.equal(button(conflict, 'Reset').props.disabled, false);
+  button(conflict, 'Reset').props.onClick();
+  assert.deepEqual(selected(editor(render())), ['15 min']);
+  assert.equal(byClass(render(), 'sc-schedule-conflict').length, 0);
+  api.patch = patch;
+  button(editor(render()), '60 min').props.onClick();
+  await button(editor(render()), 'Save').props.onClick();
+  assert.deepEqual(calls.at(-2), ['PATCH', '/api/v1/security/schedule', { project: 'p', revision: 'new', minutes: 60 }]);
+});
+
+test('permission loss while editing hides the draft and prevents saving', async () => {
+  location.searchParams.set('tab', 'policy');
+  const { root, data, render } = screen([]);
+  button(editor(root), '15 мин').props.onClick();
+  data.can_check = false;
+  button(actions(render()), 'Обновить').props.onClick();
+  await new Promise(setImmediate);
+  const form = editor(render());
+  assert.match(text(form), /Только просмотр/);
+  assert.equal(byClass(form, 'sc-schedule-draft').length, 0);
+  assert.equal(byType(form, 'button').length, 0);
+});
+
+function pollingScreen(t, nodes, options, components) {
+  const timers = new Map();
+  global.document = new EventTarget();
+  t.mock.method(global, 'setTimeout', (fn, delay) => { timers.set(fn, delay); return fn; });
+  t.mock.method(global, 'clearTimeout', (fn) => timers.delete(fn));
+  const page = screen(nodes, options, 'ru', true);
+  t.after(() => { page.stop(); delete global.document; });
+  async function render() {
+    await new Promise(setImmediate);
+    const root = page.render(components);
+    await new Promise(setImmediate);
+    return root;
+  }
+  async function tick(delay) {
+    assert.deepEqual([...timers.values()], [delay]);
+    const [run] = timers.keys();
+    timers.delete(run);
+    await run();
+    return render();
+  }
+  return { ...page, render, tick };
+}
+
+for (const [tab, type] of [['server', 'Defense'], ['traffic', 'Traffic']]) {
+  test(`${tab}: a failed overview and recovery preserve the mounted owner tab`, async (t) => {
+    location.searchParams.set('tab', tab);
+    const { api, calls, render, tick } = pollingScreen(t, [node('a', { check_status: 'pending' })], {}, {
+      Defense: 'Defense', Traffic: 'Traffic',
+    });
+    // React matches children under the same parent by type and key (or sibling index).
+    function identity(root) {
+      const owner = root.children.find((child) => child.type === type);
+      assert.ok(owner);
+      return [root.type, root.props.key, owner.props.key ?? root.children.indexOf(owner)];
+    }
+    const before = identity(await render());
+    const get = api.get;
+    api.get = async (path) => {
+      await get(path);
+      throw Object.assign(Error(), { status: 503 });
+    };
+    const failed = await tick(3500);
+    assert.ok(button(failed, 'К нодам'));
+    api.get = get;
+    const recovered = await tick(30000);
+    assert.deepEqual(calls, Array(3).fill(['GET', '/api/v1/security/overview']));
+    assert.equal(byType(recovered, 'Tabs')[0].props.value, tab);
+    assert.deepEqual(identity(failed), before);
+    assert.deepEqual(identity(recovered), before);
+  });
+}
+
+test('manual refresh during a pending poll loads fresh Anti-abuse data once and keeps the draft', async (t) => {
+  location.searchParams.set('tab', 'policy');
+  const { calls, render, tick, api } = pollingScreen(t, [node('a', { check_status: 'pending' })], { abuse: true });
+  const { promise, resolve } = Promise.withResolvers();
+  const get = api.get;
+  const items = [{ id: 'a', title: 'Первый инцидент' }];
+  api.get = async (path) => {
+    const result = await get(path);
+    if (path.endsWith('/overview')) await promise;
+    if (path.endsWith('/summary')) return { open_incidents: items.length, signals_24h: 3 };
+    if (path.endsWith('/incidents')) return { total: items.length, items: [...items] };
+    return result;
+  };
+  const initial = await render();
+  assert.match(text(stats(initial).at(-1)), /Открытые инциденты 1 /);
+  button(editor(initial), '60 мин').props.onClick();
+  const pending = tick(3500);
+  items.push({ id: 'b', title: 'Новый инцидент' });
+  const refresh = button(actions(await render()), 'Обновить');
+  assert.equal(refresh.props.disabled, false);
+  refresh.props.onClick();
+  assert.equal(calls.length, 9);
+  resolve();
+  const refreshed = await pending;
+  assert.match(text(stats(refreshed).at(-1)), /Открытые инциденты 2 /);
+  assert.deepEqual(calls.slice(8), calls.slice(0, 8));
+  assert.deepEqual(selected(editor(refreshed)), ['60 мин']);
+  byType(refreshed, 'Tabs')[0].props.onChange('cases');
+  const cases = await tick(3500);
+  assert.deepEqual(byType(cases, 'Title').map((el) => el.props.title), items.map((item) => item.title));
+  assert.equal(calls.length, 17);
+});
+
+test('a cadence change in a hidden tab refreshes permissions immediately on return', async (t) => {
+  const { calls, render, tick, api, data } = pollingScreen(t, [node('a', { check_status: 'pending' })]);
+  await render();
+  const get = api.get;
+  const slow = Promise.withResolvers();
+  api.get = async path => { await get(path); return slow.promise; };
+  const pending = tick(3500);
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  slow.resolve({ ...data, nodes: [node('a')] });
+  await pending;
+  api.get = get;
+  assert.equal(calls.length, 2);
+  data.nodes = [node('a', { check_status: 'review', issues: ['password'] })];
+  data.can_check = false;
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  const current = await render();
+  assert.equal(calls.length, 3);
+  assert.equal(byClass(current, 'sc-finding').length, 1);
+  assert.equal(button(actions(current), 'Проверить все'), undefined);
+});
+
+for (const tab of ['nodes', 'policy']) {
+  test(tab + ': revoked node access takes effect before a slow incident response', async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    location.searchParams.set('tab', tab);
+    const last_report = { checked_at: checked, issues: ['password'] };
+    const { api, data, render, tick } = pollingScreen(t, [
+      node('a', { check_status: 'pending', last_report }),
+    ], { abuse: true });
+    const initial = await render();
+    if (tab === 'nodes') assert.equal(byClass(initial, 'sc-last-report').length, 1);
+    else button(editor(initial), '60 мин').props.onClick();
+    const slow = Promise.withResolvers();
+    const get = api.get;
+    api.get = path => path.endsWith('/signals') ? slow.promise : get(path);
+    data.can_view = data.can_check = false;
+    delete data.nodes;
+    delete data.schedule;
+    now += 31000;
+    const loading = tick(3500);
+    const hidden = root => {
+      assert.equal(byClass(root, 'sc-node').length, 0);
+      assert.equal(byClass(root, 'sc-last-report').length, 0);
+      assert.equal(editor(root), undefined);
+      assert.equal(button(actions(root), 'Проверить все'), undefined);
+    };
+    const restricted = await render();
+    hidden(restricted);
+    button(actions(restricted), 'Обновить').props.onClick();
+    hidden(await render());
+    slow.resolve({ items: [] });
+    hidden(await loading);
+  });
+}
+
+test('the last fast poll refreshes incidents before switching to a 30 second delay', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { calls, render, tick, data } = pollingScreen(t, [node('a', { check_status: 'pending' })], { abuse: true });
+  await render();
+  for (let i = 1; i <= 8; i++) {
+    now += 3500;
+    if (i === 8) data.nodes = [node('a')];
+    await tick(3500);
+    assert.equal(calls.filter(([, path]) => path.endsWith('/incidents')).length, i === 8 ? 2 : 1);
+  }
+});
+
+test('a long node check keeps incident updates on the regular cadence', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { calls, render, tick } = pollingScreen(t, [node('a', { check_status: 'pending' })], { abuse: true });
+  const incidents = () => calls.filter(([, path]) => path.endsWith('/incidents')).length;
+  await render();
+  assert.equal(incidents(), 1);
+  for (let i = 0; i < 10; i++) {
+    now += 3500;
+    await tick(3500);
+    assert.equal(incidents(), i < 8 ? 1 : 2);
+  }
+  assert.equal(calls.length, 11 + 2 * 7); // 11 overviews and two full Anti-abuse updates.
+});
+
+test('polling changes cadence without duplicate overview or abuse requests and keeps drafts across retries', async (t) => {
+  location.searchParams.set('tab', 'policy');
+  const { calls, render, tick, data } = pollingScreen(t, [node('a')], { abuse: true });
+  const overview = () => calls.filter(([, path]) => path.endsWith('/overview')).length;
+  const initial = await render();
+  assert.equal(overview(), 1);
+  assert.equal(calls.length, 8);
+  button(editor(initial), '60 мин').props.onClick();
+  data.nodes = [node('a', { check_status: 'pending', retry_status: 'queued' })];
+  const pending = await tick(30000);
+  assert.deepEqual(selected(editor(pending)), ['60 мин']);
+  assert.equal(overview(), 2);
+  assert.equal(calls.length, 16);
+  const retry = await tick(3500);
+  assert.equal(button(editor(retry), 'Сохранить').props.disabled, false);
+  assert.equal(calls.length, 17);
+  data.nodes = [node('a', { check_status: 'timeout', retry_status: 'exhausted' })];
+  const done = await tick(3500);
+  assert.deepEqual(selected(editor(done)), ['60 мин']);
+  assert.equal(overview(), 4);
+  assert.equal(calls.length, 25); // Refresh incidents when the last fast check finishes.
+  data.schedule = { minutes: 180, revision: 'r3' };
+  const changed = await tick(30000);
+  assert.match(text(editor(changed)), /Действует Каждые 180 мин Не сохранено Каждые 60 мин/);
+  assert.equal(button(editor(changed), 'Сохранить').props.disabled, true);
+  assert.equal(byClass(changed, 'sc-schedule-conflict').length, 1);
+  assert.equal(overview(), 5);
+  assert.equal(calls.length, 33);
+  assert.ok(calls.every(([method]) => method === 'GET'));
+});
+
+test('pending on mount polls once per tick, then replaces history with the fresh result', async (t) => {
+  const last_report = { checked_at: checked, issues: ['password'] };
+  const { calls, render, tick, data } = pollingScreen(t, [node('a', {
+    check_status: 'pending', retry_status: 'queued', last_report,
+  })]);
+  const initial = await render();
+  assert.equal(calls.length, 1);
+  assert.equal(byClass(initial, 'sc-last-report').length, 1);
+  data.nodes = [node('a', { check_status: 'review', issues: ['root'], egress: 'pending' })];
+  const fresh = await tick(3500);
+  assert.equal(byClass(fresh, 'sc-last-report').length, 0);
+  assert.equal(byClass(fresh, 'sc-retry').length, 0);
+  assert.equal(byClass(fresh, 'sc-finding').length, 1);
+  assert.equal(calls.length, 2);
+  data.nodes = [node('a')];
+  const clean = await tick(3500);
+  assert.equal(byClass(clean, 'sc-finding').length, 0);
+  assert.equal(check(byClass(clean, 'sc-node')[0]).props.disabled, false);
+  assert.equal(calls.length, 3);
+  await tick(30000);
+  assert.equal(calls.length, 4);
+});
+
+test('a pending poll cannot race a schedule write or duplicate its refresh', async (t) => {
+  location.searchParams.set('tab', 'policy');
+  const { calls, api, render, tick } = pollingScreen(t, [node('a', { check_status: 'pending' })]);
+  const { promise, resolve } = Promise.withResolvers();
+  const patch = api.patch;
+  api.patch = async (...args) => { await promise; return patch(...args); };
+  button(editor(await render()), '15 мин').props.onClick();
+  const save = button(editor(await render()), 'Сохранить').props.onClick();
+  const saving = await tick(3500);
+  assert.ok(byType(editor(saving), 'button').every((el) => el.props.disabled));
+  assert.equal(calls.length, 1);
+  resolve();
+  await save;
+  const saved = await render();
+  assert.match(text(editor(saved)), /Действует Каждые 15 мин/);
+  assert.deepEqual(calls.map(([method]) => method), ['GET', 'PATCH', 'GET']);
+});
+
+test('a late poll response cannot overwrite a saved schedule', async (t) => {
+  location.searchParams.set('tab', 'policy');
+  const { api, render, tick, data } = pollingScreen(t, [node('a', { check_status: 'pending' })]);
+  button(editor(await render()), '60 мин').props.onClick();
+  const draft = editor(await render());
+  const old = { ...data };
+  const { promise, resolve } = Promise.withResolvers();
+  const get = api.get;
+  api.get = () => promise;
+  const late = tick(3500);
+  api.get = get;
+  await button(draft, 'Сохранить').props.onClick();
+  resolve(old);
+  const current = editor(await late);
+  assert.deepEqual(selected(current), ['60 мин']);
+  assert.equal(byClass(current, 'sc-schedule-draft').length, 0);
+});
+
+test('a failed poll and manual retry restore the unsaved selection without an immediate extra read', async (t) => {
+  location.searchParams.set('tab', 'policy');
+  const { api, render, tick, calls } = pollingScreen(t, [node('a', { egress: 'pending' })]);
+  button(editor(await render()), 'Вручную').props.onClick();
+  const get = api.get;
+  let failures = 0;
+  api.get = async () => { failures++; throw Error('network'); };
+  const error = await tick(3500);
+  assert.equal(failures, 1);
+  api.get = get;
+  await button(error, 'Повторить').props.onClick();
+  const recovered = editor(await render());
+  assert.deepEqual(selected(recovered), ['Вручную']);
+  assert.match(text(recovered), /Действует Каждые 30 мин Не сохранено Вручную/);
+  assert.equal(calls.length, 2);
+});
+
+test('node service state distinguishes a missing tool, an inactive service, and legacy reports', () => {
+  const caution = { check_status: 'review', issues: ['ids_inactive'], fail2ban: false, crowdsec: false };
+  const { cards } = screen([
+    node('current', { ...caution, fail2ban_present: true, crowdsec_present: false }),
+    node('older', caution),
+  ]);
+  assert.match(text(cards[0]), /Fail2ban · Неактивна · утилита найдена/);
+  assert.match(text(cards[0]), /CrowdSec · Неактивна · утилита не найдена/);
+  assert.doesNotMatch(text(cards[1]), /утилита/);
+  const english = screen([node('en', { ...caution, fail2ban_present: false })], {}, 'en');
+  assert.match(text(english.cards[0]), /Inactive · tool not found/);
 });

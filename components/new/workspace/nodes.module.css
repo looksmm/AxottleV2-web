@@ -124,7 +124,7 @@
   min-height: var(--axo-row-header);
   background: var(--axo-bg-elev);
   border-top: 1px solid var(--axo-divider);
-  padding-block: 0;
+  padding-block: 6px;
   color: var(--axo-text-muted);
 }
 .head button {

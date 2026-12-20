@@ -388,7 +388,7 @@
 .payoutTabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 8px;
   font-size: 13px;
 }
 .payoutTabs button {
@@ -439,8 +439,8 @@
 }
 @media (max-width: 620px) {
   .payoutRow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .payoutTabs { gap: 2px; font-size: 12px; }
-  .payoutTabs button { padding: 8px 4px; }
+  .payoutTabs { font-size: 12px; }
+  .payoutTabs button { min-height: 36px; padding: 8px 4px; }
 }
 @media (max-width: 360px) {
   .payoutHeader h2 { font-size: 15px; gap: 4px; }

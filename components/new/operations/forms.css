@@ -118,7 +118,8 @@
 .sc-between {
   justify-content: space-between;
 }
-.sc-note {
+.sc-note,
+.sc-check-reason {
   font-size: 13px;
   line-height: 1.55;
   color: var(--axo-text-muted);
@@ -153,15 +154,19 @@
   width: 260px;
 }
 
-/* Security → Nodes */
+/* Security → Nodes and check schedule */
 .sc-nodes {
   container: sc-nodes / inline-size;
+}
+.sc-nodes,
+.sc-schedule-editor {
   color: var(--axo-text);
   font-size: 14px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .sc-nodes,
+.sc-schedule-editor,
 .sc-node-grid,
 .sc-node {
   display: grid;
@@ -171,6 +176,7 @@
   gap: var(--axo-space-4);
 }
 .sc-nodes-head,
+.sc-schedule-editor,
 .sc-node {
   padding: var(--axo-section-gap);
 }
@@ -195,7 +201,8 @@
   max-width: 70ch;
 }
 .sc-nodes h2,
-.sc-nodes h3 {
+.sc-nodes h3,
+.sc-schedule-editor h2 {
   font-weight: 620;
   font-size: 18px;
   letter-spacing: -.02em;
@@ -205,6 +212,7 @@
   margin-top: var(--axo-space-1);
 }
 .sc-schedule,
+.sc-schedule-summary,
 .sc-results {
   background: var(--axo-surface-2);
   border-radius: var(--axo-radius-sm);
@@ -213,7 +221,8 @@
 .sc-schedule {
   gap: var(--axo-space-3) var(--axo-space-5);
 }
-.sc-nodes button {
+.sc-nodes button,
+.sc-schedule-editor button {
   white-space: normal;
   max-width: 100%;
   height: auto;
@@ -244,10 +253,14 @@
 }
 .sc-result dt,
 .sc-finding strong,
+.sc-last-report strong,
+.sc-schedule-summary strong,
 .sc-schedule strong {
   font-weight: 600;
 }
 .sc-result dd,
+.sc-retry,
+.sc-last-report,
 .sc-finding {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -256,6 +269,20 @@
 .sc-result dd {
   justify-items: start;
   margin-top: var(--axo-space-2);
+  font-variant-numeric: tabular-nums;
+}
+.sc-last-report {
+  padding-inline-start: var(--axo-space-3);
+  border-inline-start: 2px solid var(--axo-border-strong);
+}
+.sc-last-report ul {
+  margin: 0;
+  padding-inline-start: var(--axo-space-4);
+  list-style: disc;
+  font-size: 13px;
+  color: var(--axo-text-muted);
+}
+.sc-last-report time {
   font-variant-numeric: tabular-nums;
 }
 .sc-findings {
@@ -270,6 +297,12 @@
 }
 .sc-finding-top strong {
   flex: 1 1 13rem;
+}
+.sc-service-states {
+  display: grid;
+  gap: var(--axo-space-1);
+  font-size: 13px;
+  padding-block: var(--axo-space-1);
 }
 .sc-node-details {
   border-top: 1px solid var(--axo-border);
@@ -297,6 +330,64 @@
 }
 .sc-node-details dt {
   color: var(--axo-text-muted);
+}
+.sc-schedule-editor {
+  container: sc-editor / inline-size;
+}
+.sc-schedule-summary,
+.sc-schedule-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--axo-space-3);
+}
+.sc-schedule-summary {
+  gap: var(--axo-space-2) var(--axo-space-5);
+  font-variant-numeric: tabular-nums;
+}
+.sc-schedule-current,
+.sc-schedule-draft {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+.sc-schedule-draft strong {
+  color: var(--axo-accent);
+}
+.sc-intervals {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--axo-space-2);
+  max-width: 42rem;
+}
+.sc-intervals button {
+  padding-inline: var(--axo-space-2);
+}
+.sc-schedule-limits,
+.sc-schedule-conflict {
+  display: grid;
+  gap: var(--axo-space-1);
+}
+.sc-schedule-limits {
+  border-top: 1px solid var(--axo-border);
+  padding-top: var(--axo-space-3);
+}
+@container sc-editor (max-width: 610px) {
+  .sc-intervals {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container sc-editor (max-width: 310px) {
+  .sc-intervals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sc-schedule-actions button {
+    flex-basis: 100%;
+  }
+}
+@container sc-editor (max-width: 190px) {
+  .sc-intervals {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @container sc-nodes (min-width: 900px) {
   .sc-node-grid {
