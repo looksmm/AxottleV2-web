@@ -15,6 +15,7 @@ import { Checkbox } from '../controls';
 import { Dialog as Modal } from '../dialog';
 import { PageHeader as Header } from '../feedback';
 import { useSession, useText } from '@/lib/state';
+import { useI18n } from '@/lib/i18n';
 import { request } from '@/lib/api';
 import { HealthForm } from './health.cjs';
 import { AbuseForm } from './abuse.cjs';
@@ -254,6 +255,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
 function Operation({ project, name, id, actions, canViewNodes }) {
   const api = useProjectAPI(project);
   const { me } = useSession();
+  const { lang } = useI18n();
   const [initial, show] = useState(null),
     [error, fail] = useState(''),
     [version, retry] = useState(0);
@@ -287,6 +289,7 @@ function Operation({ project, name, id, actions, canViewNodes }) {
   return initial ? (
     <View
       {...ui}
+      lang={lang}
       Defense={name === 'security' && me?.is_bootstrap_superuser ? Defense : undefined}
       Traffic={name === 'security' && me?.is_bootstrap_superuser ? PanelTraffic : undefined}
       api={api}

@@ -19,6 +19,29 @@ export function tabName(search) {
   return key === 'availability' ? 'monitoring' : key || 'overview';
 }
 
+// Availability monitoring is scoped to managed nodes. Domain checks and
+// the history of tasks and events remain available after a mode change.
+export function supportsTab(node, key) {
+  return node?.management_mode !== 'agentless' ||
+    !['agent', 'metrics', 'services', 'warp', 'relay', 'monitoring'].includes(key);
+}
+
+export function showInstallStatus(node, active) {
+  // Before registration a new node is still managed and an imported one is unmanaged.
+  return active === 'overview' && node.management_mode !== 'agentless';
+}
+
+export function eventTarget(tab, sections, all) {
+  const target = sections.some(([key]) => key === tab) ? tab : 'events';
+  return all && target === 'events' ? null : target;
+}
+
+export function siteReasons(reasons, agentless) {
+  return (reasons || []).filter(({ code }) =>
+    !agentless || (!code?.startsWith('agent_') && code !== 'cdn_agent_required'),
+  );
+}
+
 // Slots are aligned with the server clock. Preserve missing minutes and
 // individual missing counters even when another series has a reading.
 export function chartWindow(data, hours, channel) {
@@ -65,13 +88,13 @@ export function checkRows(n, health, asOf) {
   function add(name, v, age, tab) {
     rows.push({ name, ...v, age, tab });
   }
-  add('Агент Axottle', n.agent, n.heartbeat, 'agent');
-  if (n.isRelay) {
+  if (!n.agentless) add('Агент Axottle', n.agent, n.heartbeat, 'agent');
+  if (n.isRelay && !n.agentless) {
     const backend = { nginx: 'Nginx Stream', systemd: 'systemd' }[n.relay?.backend] || 'Мост';
     add([backend, n.relay?.target].filter(Boolean).join(' → '), n.service, n.checked, 'relay');
   } else {
-    if (n.expectService || n.checked != null) add('Remnanode', n.service, n.checked, 'services');
-    if (n.expectRW || n.snapshot != null) add('Remnawave', n.rw, n.snapshot, 'services');
+    if (!n.agentless && (n.expectService || n.checked != null)) add('Remnanode', n.service, n.checked, 'services');
+    if (n.expectRW || n.snapshot != null) add('Remnawave', n.rw, n.snapshot, n.agentless ? null : 'services');
   }
   if (!health) return rows;
   const v = health.nodes?.find((row) => row.id === n.id);
@@ -80,6 +103,7 @@ export function checkRows(n, health, asOf) {
     ['xray', 'Туннели Xray'],
   ]) {
     const r = v?.sources?.[key];
+    if (n.agentless && !r) continue;
     // Tunnel probes are attributed to the actual ingress. A standby or
     // relay may have no Xray sample of its own.
     if (key === 'xray' && !r && (n.standby || n.isRelay || n.routed === false)) continue;
@@ -111,7 +135,7 @@ export function checkRows(n, health, asOf) {
         incomplete: !off && !valid,
       },
       !Number.isFinite(age) || age < -60 ? null : Math.max(age, 0),
-      'monitoring',
+      n.agentless ? null : 'monitoring',
     );
   }
   return rows;
@@ -120,7 +144,7 @@ export function checkRows(n, health, asOf) {
 export function diagnosis(n, rows) {
   const failed = rows.filter((r) => r.tone === 'bad');
   const primary = failed[0],
-    issue = n.notices[0];
+    issue = n.notices[0] || n.agent;
   if (primary) {
     const reasons = failed
       .slice(1)
@@ -155,18 +179,25 @@ export function diagnosis(n, rows) {
   if (n.metrics.some((m) => m.tone) && ['bad', 'warn'].includes(issue.tone))
     return { tone: issue.tone, title: issue.label, body: issue.reason, tab: 'metrics' };
   const incomplete = rows.filter((r) => r.incomplete);
-  if (incomplete.length && issue.tone === 'good')
+  if (incomplete.length && (issue.tone === 'good' || issue.tone === 'idle'))
     return {
       tone: 'muted',
       title: 'Проверки неполны',
       body: incomplete.map((r) => r.name + ' · ' + r.label.toLowerCase()).join('. '),
-      tab: 'monitoring',
+      tab: n.agentless ? null : 'monitoring',
+    };
+  if (n.agentless && !n.notices.length)
+    return {
+      tone: n.agent.tone,
+      title: n.agent.label,
+      body: 'По выбору владельца панель не ждёт отчётов о связи, нагрузке и службах.',
+      tab: null,
     };
   return {
     tone: issue.tone,
     title: issue.label,
     body: issue.reason,
-    tab: n.isRelay ? 'relay' : n.missing ? 'agent' : 'services',
+    tab: n.agentless ? null : n.isRelay ? 'relay' : n.missing ? 'agent' : 'services',
   };
 }
 

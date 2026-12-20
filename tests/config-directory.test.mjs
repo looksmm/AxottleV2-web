@@ -11,7 +11,13 @@ import {
   result,
   visiblePools,
   memberState,
+  poolMemberState,
 } from '../components/new/workspace/config-model.mjs';
+
+test('intentional agentless pool members do not report an outage', () => {
+  assert.deepEqual(poolMemberState({ enabled: true, agent_status: 'agentless' }), ['muted', 'Без агента']);
+  assert.deepEqual(poolMemberState({ enabled: true, agent_status: 'offline' }), ['warn', 'Нет связи']);
+});
 
 const flow = {
   project_id: 'p',
@@ -78,6 +84,13 @@ test('a saved draft is not always an unpublished change, an open port is not a t
   assert.equal(memberState(row.entries[0])[0], 'ok');
   assert.equal(filters['Без замера'](row), true);
   assert.equal(filters['Сбои'](row), false);
+});
+test('intentional agentless members preserve independent flow data without an offline alarm', () => {
+  const member = { ...port, online: false, management_mode: 'agentless' };
+  const flows = (m) => directory('p', [flow], [], [{ ...ready, members: [m] }], [analytics]).flows;
+  assert.deepEqual(memberState(member), ['muted', 'Без агента']);
+  assert.equal(filters['Сбои'](flows(member)[0]), false);
+  assert.ok(filters['Сбои'](flows({ ...member, management_mode: 'axottle_managed' })[0]));
 });
 test('ignore readings from another apply and label stale evidence', () => {
   const [old] = directory('p', [{ ...flow, active_version_id: 'v2' }], [], [ready], [analytics]).flows;

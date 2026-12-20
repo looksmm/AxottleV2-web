@@ -32,6 +32,7 @@ import { Input } from '@/components/new/input';
 import { Dialog } from '@/components/new/dialog';
 import { NodeRemoval } from '@/components/new/workspace/node-removal';
 import { ago } from '@/components/new/workspace/node-model.mjs';
+import { supportsTab } from './detail-model.mjs';
 import s from './detail.module.css';
 const definitions = [
   ['overview', 'Обзор', LayoutDashboard],
@@ -50,6 +51,7 @@ const definitions = [
 export function sections(can, node) {
   return definitions.filter(
     ([key]) =>
+      supportsTab(node, key) &&
       ({
         monitoring: canReadAvailability(can),
         site: can('selfsteal.view') || can('selfsteal.manage'),
@@ -109,10 +111,16 @@ export function Host({ node: n, row }) {
       <Pair label="Система">
         {[row.os_distro || row.os_family, row.os_version, row.arch].filter(Boolean).join(' ')}
       </Pair>
-      <Pair label="Время работы">{up}</Pair>
-      <Pair label="Версия агента">{row.agent_version}</Pair>
-      <Pair label="Связь с агентом">{n.heartbeat != null ? ago(n.heartbeat) + ' назад' : n.agent.label}</Pair>
-      <Pair label="Нагрузка">{n.elapsed != null ? ago(n.elapsed) + ' назад' : 'Нет замера'}</Pair>
+      {n.agentless ? (
+        <Pair label="Режим">{n.agent.reason}</Pair>
+      ) : (
+        <>
+          <Pair label="Время работы">{up}</Pair>
+          <Pair label="Версия агента">{row.agent_version}</Pair>
+          <Pair label="Связь с агентом">{n.heartbeat != null ? ago(n.heartbeat) + ' назад' : n.agent.label}</Pair>
+          <Pair label="Нагрузка">{n.elapsed != null ? ago(n.elapsed) + ' назад' : 'Нет замера'}</Pair>
+        </>
+      )}
     </>
   );
 }
@@ -129,7 +137,7 @@ function Route({ entry, pool }) {
 export function Routes({ node: n, row }) {
   return (
     <>
-      {n.isRelay && (
+      {n.isRelay && (!n.agentless || n.relay?.target) && (
         <Pair label="Мост">
           {n.relay?.target}
           {n.relay?.port ? ' · TCP/' + n.relay.port : ''}
@@ -286,6 +294,7 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
           </span>}
           description={
         <div className={s.sub}>
+          {n.agentless && <span>{n.agent.reason}</span>}
           {place && (
             <span>
               <span title={place}>{place}</span>

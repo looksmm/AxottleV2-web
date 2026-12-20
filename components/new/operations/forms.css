@@ -123,10 +123,6 @@
   line-height: 1.55;
   color: var(--axo-text-muted);
 }
-.sc-alert {
-  color: var(--axo-status-warn);
-  font-size: 14px;
-}
 .sc-stats,
 .sc-details {
   display: grid;
@@ -155,6 +151,193 @@
 .sc-stack .axo-input {
   max-width: 100%;
   width: 260px;
+}
+
+/* Security → Nodes */
+.sc-nodes {
+  container: sc-nodes / inline-size;
+  color: var(--axo-text);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sc-nodes,
+.sc-node-grid,
+.sc-node {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+  gap: var(--axo-space-4);
+}
+.sc-nodes-head,
+.sc-node {
+  padding: var(--axo-section-gap);
+}
+.sc-nodes-head,
+.sc-schedule,
+.sc-node > header,
+.sc-node-name,
+.sc-finding-top,
+.sc-node-details dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--axo-space-2) var(--axo-space-4);
+}
+.sc-nodes-head {
+  gap: var(--axo-space-4);
+}
+.sc-nodes-copy {
+  flex: 1 1 20rem;
+  min-width: 0;
+  max-width: 70ch;
+}
+.sc-nodes h2,
+.sc-nodes h3 {
+  font-weight: 620;
+  font-size: 18px;
+  letter-spacing: -.02em;
+  line-height: 1.35;
+}
+.sc-nodes-copy .sc-note {
+  margin-top: var(--axo-space-1);
+}
+.sc-schedule,
+.sc-results {
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-sm);
+  padding: var(--axo-space-3) var(--axo-space-4);
+}
+.sc-schedule {
+  gap: var(--axo-space-3) var(--axo-space-5);
+}
+.sc-nodes button {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--axo-control);
+  padding-block: var(--axo-space-2);
+}
+.sc-node {
+  container: sc-node / inline-size;
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  background: var(--axo-surface);
+  box-shadow: var(--axo-shadow-sm);
+}
+.sc-node-name {
+  flex: 1 1 14rem;
+  justify-content: flex-start;
+  gap: var(--axo-space-2) var(--axo-space-3);
+  min-width: 0;
+}
+.sc-results {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--axo-space-4);
+}
+.sc-result + .sc-result {
+  border-inline-start: 1px solid var(--axo-border);
+  padding-inline-start: var(--axo-space-4);
+}
+.sc-result dt,
+.sc-finding strong,
+.sc-schedule strong {
+  font-weight: 600;
+}
+.sc-result dd,
+.sc-finding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--axo-space-1);
+}
+.sc-result dd {
+  justify-items: start;
+  margin-top: var(--axo-space-2);
+  font-variant-numeric: tabular-nums;
+}
+.sc-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sc-finding + .sc-finding {
+  margin-top: var(--axo-space-3);
+  padding-top: var(--axo-space-3);
+  border-top: 1px solid var(--axo-divider);
+}
+.sc-finding-top strong {
+  flex: 1 1 13rem;
+}
+.sc-node-details {
+  border-top: 1px solid var(--axo-border);
+  padding-top: var(--axo-space-2);
+}
+.sc-node-details summary {
+  width: fit-content;
+  min-height: var(--axo-control);
+  padding-block: var(--axo-space-2);
+  font-weight: 540;
+  cursor: pointer;
+  border-radius: var(--axo-radius-xs);
+}
+.sc-node-details summary:focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+.sc-node-details summary:hover {
+  color: var(--axo-accent);
+}
+.sc-node-details dl > div {
+  gap: var(--axo-space-1) var(--axo-space-3);
+  padding-block: var(--axo-space-1);
+  font-size: 13px;
+}
+.sc-node-details dt {
+  color: var(--axo-text-muted);
+}
+@container sc-nodes (min-width: 900px) {
+  .sc-node-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sc-node:only-child {
+    grid-column: 1 / -1;
+  }
+}
+@container sc-nodes (max-width: 680px) {
+  .sc-schedule {
+    width: 100%;
+  }
+  .sc-node,
+  .sc-nodes-head {
+    padding: var(--axo-space-4);
+  }
+}
+@container sc-node (max-width: 390px) {
+  .sc-results {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--axo-space-3);
+  }
+  .sc-result + .sc-result {
+    border-inline-start: 0;
+    padding-inline-start: 0;
+    border-top: 1px solid var(--axo-border);
+    padding-top: var(--axo-space-3);
+  }
+  .sc-node > header {
+    gap: var(--axo-space-3);
+  }
+  .sc-node > header > button,
+  .sc-finding-top strong {
+    flex-basis: 100%;
+  }
+}
+@container sc-nodes (max-width: 370px) {
+  .sc-schedule button {
+    width: 100%;
+  }
 }
 
 /* abuse */

@@ -35,7 +35,7 @@ function Updates({ project, edit }) {
       if (current !== serial.current) return;
       const candidates = history.candidates || {};
       set({
-        nodes: nodes.items,
+        nodes: nodes.items.filter((n) => n.management_mode !== 'agentless'),
         history: history.items,
         release: edit && history.target_version ? { version: history.target_version } : null,
         candidates,

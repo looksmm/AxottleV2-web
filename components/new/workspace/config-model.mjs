@@ -68,6 +68,7 @@ export function result(cell) {
   return [level, cellLabels[code] || (metric(cell) !== '—' ? metric(cell) : 'Норма')];
 }
 export function memberState(m) {
+  if (m.management_mode === 'agentless') return ['muted', 'Без агента'];
   if (!m.online) return ['warn', 'Агент не в сети'];
   if (m.service === 'inactive') return ['crit', 'Служба остановлена'];
   const ports = m.inlets || [];
@@ -79,6 +80,7 @@ export function memberState(m) {
 export function poolMemberState(m) {
   if (!m.enabled) return ['muted', 'Выключен'];
   if (m.drained) return ['muted', 'Выведен'];
+  if (m.agent_status === 'agentless') return ['muted', 'Без агента'];
   return m.agent_status === 'online' ? ['ok', 'В сети'] : ['warn', 'Нет связи'];
 }
 function state(flow, ready, cells, members) {

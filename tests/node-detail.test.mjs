@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { nodeRow } from '../components/new/workspace/node-model.mjs';
 import {
   channels,
   chartWindow,
   segments,
   tabName,
+  supportsTab,
+  showInstallStatus,
+  eventTarget,
+  siteReasons,
   timeline,
   checkRows,
   diagnosis,
@@ -50,6 +55,78 @@ test('legacy availability links select the monitoring tab', () => {
   assert.equal(tabName(''), 'overview');
   assert.equal(tabName('?tab=availability'), 'monitoring');
   assert.equal(tabName('?tab=services'), 'services');
+});
+
+test('overview reads the install journal before registration and skips explicit agentless nodes', () => {
+  const pending = { status: 'active', management_mode: 'managed', agent_status: 'not_installed' };
+  assert.equal(showInstallStatus(pending, 'overview'), true);
+  assert.equal(showInstallStatus(pending, 'events'), false);
+  assert.equal(showInstallStatus({ status: 'imported', management_mode: 'unmanaged' }, 'overview'), true);
+  for (const agent_status of ['not_installed', 'offline', 'online']) {
+    const node = { ...pending, agent_status };
+    assert.equal(showInstallStatus({ ...node, management_mode: 'axottle_managed' }, 'overview'), true);
+    assert.equal(showInstallStatus({ ...node, management_mode: 'agentless' }, 'overview'), false);
+  }
+});
+
+test('agentless detail skips agent-only tabs but keeps domain checks, routes and task history', () => {
+  const node = { management_mode: 'agentless' };
+  for (const key of ['agent', 'services', 'metrics', 'relay', 'warp', 'monitoring']) {
+    assert.equal(supportsTab(node, key), false);
+    assert.equal(supportsTab({ management_mode: 'axottle_managed', agent_status: 'offline' }, key), true);
+  }
+  for (const key of ['overview', 'network', 'domains', 'events', 'tasks', 'site'])
+    assert.equal(supportsTab(node, key), true);
+  const reasons = ['agent_missing', 'agent_offline', 'cdn_agent_required', 'dns_mismatch', 'ssl_expired']
+    .map((code) => ({ code }));
+  assert.deepEqual(siteReasons(reasons, true), reasons.slice(3));
+  assert.deepEqual(siteReasons(reasons, false), reasons);
+});
+
+test('agentless relay keeps independent results and has no implied bridge or agent failure', () => {
+  const n = nodeRow({
+    id: 'relay', node_type: 'relay', management_mode: 'agentless', agent_status: 'offline',
+    directory: { as_of, relay: { state: 'verified', verified: false, checked_at: ago(1) } },
+  });
+  assert.deepEqual(checkRows(n, null, as_of), []);
+  assert.deepEqual(checkRows(n, { nodes: [] }, as_of), []);
+  const note = diagnosis(n, []);
+  assert.equal(note.title, 'Без агента');
+  assert.equal(note.tab, null);
+  assert.match(note.body, /по выбору владельца/i);
+  const sources = {
+    core: { at: ts, total: 1, ok: 1, code: 'ok' },
+    xray: { at: ts, total: 2, ok: 0, code: 'failed' },
+  };
+  const health = { nodes: [{ id: n.id, sources }] };
+  const rows = checkRows(n, health, as_of);
+  assert.deepEqual(rows.map((r) => [r.name, r.tone]), [['HTTPS с панели', 'good'], ['Туннели Xray', 'bad']]);
+  assert.equal(diagnosis(n, rows).tone, 'bad');
+  sources.xray.stale = true;
+  assert.match(diagnosis(n, checkRows(n, health, as_of)).body, /устарело/);
+});
+
+test('agentless detail still reports a Remnawave failure without sending the reader to agent services', () => {
+  const n = nodeRow({
+    id: 'a', management_mode: 'agentless', remnawave_node_id: 'rw',
+    remnawave_status: 'disconnected', remnawave_status_updated_at: ago(1),
+    directory: { as_of, remnanode: { state: 'inactive', at: ago(1) } },
+  });
+  const rows = checkRows(n, null, as_of);
+  assert.deepEqual(rows.map((r) => r.name), ['Remnawave']);
+  assert.equal(rows[0].tab, null);
+  assert.equal(diagnosis(n, rows).tone, 'bad');
+});
+
+test('historical service changes only link to available destinations outside the current tab', () => {
+  const [event] = timeline([{ id: 1, kind: 'remnanode.state', created_at: ago(1) }], null, 'one');
+  const tabs = (management_mode) =>
+    [['events'], ['services']].filter(([key]) => supportsTab({ management_mode }, key));
+  assert.equal(eventTarget(event.tab, tabs('agentless'), true), null);
+  assert.equal(eventTarget(event.tab, tabs('agentless'), false), 'events');
+  assert.equal(eventTarget(event.tab, tabs('axottle_managed'), true), 'services');
+  assert.equal(eventTarget(event.tab, tabs('axottle_managed'), false), 'services');
+  assert.equal(eventTarget('events', tabs('axottle_managed'), true), null);
 });
 
 test('timeline shows actual transitions, ignoring stale or repeated samples and other nodes', () => {

@@ -298,9 +298,269 @@ function Readiness({ React, api, project, manage, ui }) {
   );
 }
 
-function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, Title, Traffic, Defense }) {
+// securityNode.issues contains codes only. Priority is for the operator's review.
+function securityFindings(t) {
+  return {
+    password: {
+      priority: 'high',
+      title: t('Вход по паролю SSH разрешён', 'SSH password login is allowed'),
+      next: t(
+        'Вручную проверьте вход по ключу и резервный доступ, чтобы не потерять связь с нодой.',
+        'Manually verify key-based login and backup access to avoid locking yourself out.',
+      ),
+    },
+    root: {
+      priority: 'high',
+      title: t('Прямой вход root по SSH разрешён', 'Direct SSH login as root is allowed'),
+      next: t(
+        'Согласуйте прямой вход root с администратором. Агент не проверяет исключения Match.',
+        'Confirm direct root access with the administrator. The agent does not evaluate Match exceptions.',
+      ),
+    },
+    ssh_unknown: {
+      title: t('Нет данных о входе по паролю SSH', 'SSH password setting unknown'),
+      next: t(
+        'Проверьте PasswordAuthentication вручную. Агент не передал однозначное значение.',
+        'Check PasswordAuthentication manually. The agent did not report a definite value.',
+      ),
+    },
+    root_unknown: {
+      title: t('Условия входа root неизвестны', 'Root login setting unknown'),
+      next: t(
+        'Проверьте PermitRootLogin вручную. В отчёте нет распознанного значения.',
+        'Check PermitRootLogin manually. The report has no recognized value.',
+      ),
+    },
+    ids_inactive: {
+      title: t('Fail2ban и CrowdSec неактивны', 'Fail2ban and CrowdSec are inactive'),
+      next: t(
+        'Уточните у администратора, какую службу должна использовать эта нода.',
+        'Ask the administrator which service this node should use.',
+      ),
+    },
+    ids_unknown: {
+      title: t('Неполные данные о службах защиты', 'Incomplete protection service data'),
+      next: t(
+        'Вручную проверьте службы, для которых нет данных.',
+        'Manually check the services with missing data.',
+      ),
+    },
+    incomplete: {
+      title: t('Список сокетов неполный', 'Incomplete socket list'),
+      next: t(
+        'Сверьте список портов на ноде вручную. Агент не смог собрать все данные.',
+        'Check listening ports on the node manually. The agent could not collect all socket data.',
+      ),
+    },
+    smtp: {
+      title: t('SMTP слушает TCP-порт 25', 'SMTP is listening on TCP port 25'),
+      next: t(
+        'Уточните, должна ли нода принимать почту. Внешняя доступность порта не проверялась.',
+        'Confirm whether this node should receive mail. External reachability was not tested.',
+      ),
+    },
+    udp: {
+      title: t('Активен UDP Echo или Chargen', 'UDP Echo or Chargen is active'),
+      next: t(
+        'Выясните, какая служба отвечает и нужна ли она. Отчёт объединяет оба протокола.',
+        'Check which service responds and whether it is needed. The report groups both protocols.',
+      ),
+    },
+    dns: {
+      title: t('DNS слушает UDP-порт 53', 'DNS is listening on UDP port 53'),
+      next: t(
+        'Сверьте роль DNS и разрешённые источники запросов. Локальный сокет не подтверждает доступ извне.',
+        'Review the DNS role and allowed clients. A local socket does not confirm external access.',
+      ),
+    },
+  };
+}
+
+function canRunCheck(n) {
+  if (!n.node_id || !n.online || [n.check_status, n.egress].includes('pending')) return false;
+  // An agent without security.check can still check outbound rules.
+  return n.check_status !== 'unsupported' || !['unsupported', 'no_reference'].includes(n.egress);
+}
+
+function securityStates(t) {
+  return {
+    ok: [t('Без замечаний', 'No findings'), 'ok'],
+    review: [t('Замечания', 'Findings'), 'warn'],
+    applied: [t('Правила совпадают', 'Rules match'), 'ok'],
+    drift: [t('Правила расходятся', 'Rules differ'), 'crit'],
+    no_reference: [t('Нет эталона', 'No reference'), 'idle',
+      t('Сверка пропущена. Проверка не создаёт правил.', 'Comparison skipped. Checks do not create rules.')],
+    missing: [t('Нет отчёта', 'No report'), 'idle',
+      t('Нет результатов от этого агента.', 'No results from this agent.')],
+    pending: [t('Ожидаем ответ', 'Pending'), 'muted',
+      t('Задание уже отправлено.', 'A task has already been queued.')],
+    offline: [t('Нет связи', 'Offline'), 'warn'],
+    unsupported: [t('Агент не поддерживает проверку', 'Unsupported by agent'), 'idle'],
+    stale: [t('Отчёт устарел', 'Stale report'), 'warn'],
+    invalid: [t('Некорректный отчёт', 'Invalid report'), 'crit'],
+    failed: [t('Ошибка проверки', 'Check failed'), 'crit'],
+    timeout: [t('Время ожидания истекло', 'Timed out'), 'warn',
+      t('Агент не ответил за 5 минут.', 'The agent did not respond within 5 minutes.')],
+    unknown: [t('Нет данных', 'No data'), 'idle'],
+  };
+}
+
+function nodeStatus({ nodes, schedule, canCheck, busy, check, change }, ui) {
+  const { h, t, note, time, Button, StatusLabel, Card, states } = ui;
+  const label = (text, tone) => h(StatusLabel, { tone }, text);
+  const unknown = states.unknown[0];
+  const service = (active) =>
+    active === true ? t('Активна', 'Active') : active === false ? t('Неактивна', 'Inactive') : unknown;
+  const findings = securityFindings(t);
+  function finding(n, code) {
+    const item = Object.hasOwn(findings, code) ? findings[code] : null;
+    const priority = !item
+      ? label(t('Приоритет неизвестен', 'Unknown priority'), 'idle')
+      : item.priority === 'high'
+        ? label(t('Высокий приоритет', 'High priority'), 'crit')
+        : label(t('Средний приоритет', 'Medium priority'), 'warn');
+    return h(
+      'li',
+      { key: code, className: 'sc-finding', 'data-issue': code },
+      h(
+        'div',
+        { className: 'sc-finding-top' },
+        h('strong', null, item?.title || t('Неизвестное замечание', 'Unknown finding') + ' · ' + code),
+        priority,
+      ),
+      code === 'ids_unknown' &&
+        h('p', null, 'Fail2ban · ' + service(n.fail2ban) + ' / CrowdSec · ' + service(n.crowdsec)),
+      note(item?.next || t(
+        'Передайте код администратору. Для него нет описания в панели.',
+        'Ask the administrator to review this code. The panel has no description for it.',
+      )),
+    );
+  }
+  function details(n) {
+    const password = n.password_auth === 'yes' ? t('Разрешён', 'Allowed')
+      : n.password_auth === 'no' ? t('Запрещён', 'Disabled') : unknown;
+    const values = [
+      [t('Пароль SSH', 'SSH password'), password],
+      ['PermitRootLogin', n.permit_root_login || unknown],
+      ['UFW', n.ufw === 'active' ? t('Активен', 'Active') : n.ufw === 'inactive' ? t('Неактивен', 'Inactive') : unknown],
+      ['Fail2ban', service(n.fail2ban)],
+      ['CrowdSec', service(n.crowdsec)],
+    ];
+    return h(
+      'details',
+      { className: 'sc-node-details' },
+      h('summary', null, t('SSH и службы защиты', 'SSH and protection services')),
+      h('dl', null, values.map(([key, value]) =>
+        h('div', { key }, h('dt', null, key), h('dd', null, value)),
+      )),
+    );
+  }
+
+  function result(title, state, at, count) {
+    const [text, tone, explanation] = Object.hasOwn(states, state) ? states[state] : states.unknown;
+    const historical = ['offline', 'unsupported', 'no_reference'].includes(state);
+    const stamp = at && Date.parse(at) > 0;
+    return h(
+      'div',
+      { className: 'sc-result', 'data-state': state },
+      h('dt', null, title),
+      h('dd', null,
+        label(state === 'review' && count ? text + ' · ' + count : text, tone),
+        explanation && note(explanation),
+        stamp
+          ? note(historical && t('Последнее задание · ', 'Last task · '), h('time', { dateTime: at }, time(at)))
+          : !explanation && note(historical
+            ? t('Нет данных о прошлой проверке', 'No previous check data')
+            : t('Время проверки неизвестно', 'Check time unavailable')),
+        state === 'drift' && h(Button, {
+          type: 'button', variant: 'outline', size: 'sm', onClick: () => change('egress'),
+        }, t('Сверить правила', 'Compare rules')),
+      ),
+    );
+  }
+
+  function node(n) {
+    const name = n.node_name || n.node_id;
+    const issues = n.check_status === 'review' && Array.isArray(n.issues) ? n.issues : [];
+    const resultsId = 'sc-results-' + n.node_id;
+    const available = !!schedule?.revision && canRunCheck(n);
+    return h(
+      'article',
+      { className: 'sc-node', key: n.node_id, 'data-node-id': n.node_id, 'aria-label': name },
+      h(
+        'header',
+        null,
+        h('div', { className: 'sc-node-name' },
+          h('h3', null, name),
+          n.online == null ? label(t('Нет данных о связи', 'Agent status unknown'), 'idle')
+            : n.online ? label(t('Агент на связи', 'Agent online'), 'ok')
+              : label(t('Нет связи с агентом', 'Agent offline'), 'warn'),
+        ),
+        canCheck && h(Button, {
+          type: 'button',
+          variant: 'outline',
+          disabled: busy || !available,
+          'aria-label': t('Проверить ноду ', 'Check node ') + name,
+          'aria-describedby': available ? undefined : resultsId,
+          onClick: () => check(n.node_id),
+        }, t('Проверить', 'Check')),
+      ),
+      h(
+        'dl',
+        { className: 'sc-results', id: resultsId },
+        result(t('Проверка ноды', 'Node check'), n.check_status, n.checked_at, issues.length),
+        result('Egress Guard', n.egress, n.egress_at),
+      ),
+      issues.length > 0 && h(
+        'ul',
+        { className: 'sc-findings', role: 'list', 'aria-label': t('Замечания', 'Findings') },
+        issues.map((code) => finding(n, code)),
+      ),
+      n.check_status === 'review' && !issues.length &&
+        note(t('В отчёте нет списка замечаний. Нужна повторная проверка.', 'Findings missing from the report. Run a new check.')),
+      ['ok', 'review'].includes(n.check_status) && details(n),
+    );
+  }
+  const minutes = schedule?.minutes;
+  const interval = minutes === 0 ? t('Вручную', 'Manual')
+    : minutes > 0 ? t('Каждые ', 'Every ') + minutes + t(' мин', ' min') : unknown;
+  return h(
+    'section',
+    { className: 'sc-nodes', 'aria-labelledby': 'sc-nodes-title' },
+    h(
+      Card,
+      { padding: 'none', className: 'sc-nodes-head' },
+      h('div', { className: 'sc-nodes-copy' },
+        h('h2', { id: 'sc-nodes-title' }, t('Состояние нод', 'Node status')),
+        note(t(
+          'Агент проверяет SSH, службы и локальные сокеты. Egress Guard сверяет исходящие правила. Проверки не меняют настройки и не оценивают доступ из интернета.',
+          'The agent checks SSH, services and local sockets. Egress Guard compares outbound rules. Checks do not change settings or test internet reachability.',
+        )),
+        !canCheck && note(t(
+          'Только просмотр. Для запуска и настройки нужны права управления безопасностью и операций с нодами.',
+          'Read only. Running and scheduling checks requires security management and node operations permissions.',
+        )),
+        !schedule?.revision && note(t(
+          'Не удалось получить расписание. Обновите данные.',
+          'Schedule unavailable. Refresh the data.',
+        )),
+      ),
+      h('div', { className: 'sc-schedule' },
+        h('div', null, note(t('Расписание проверок', 'Check schedule')), h('strong', null, interval)),
+        h(Button, {
+          type: 'button', variant: 'outline', disabled: busy || !schedule?.revision, onClick: () => change('policy'),
+        }, canCheck ? t('Настроить', 'Configure') : t('О расписании', 'View schedule')),
+      ),
+    ),
+    nodes.length
+      ? h('div', { className: 'sc-node-grid' }, nodes.map(node))
+      : note(t('В проекте нет активных управляемых нод.', 'No active managed nodes in this project.')),
+  );
+}
+
+function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Button, Card, Title, Traffic, Defense, lang }) {
   const h = React.createElement,
-    ru = document.documentElement.lang.toLowerCase().startsWith('ru'),
+    ru = (lang || document.documentElement.lang).toLowerCase().startsWith('ru'),
     t = (r, e) => (ru ? r : e);
   const [data, set] = React.useState(null),
     [tab, go] = React.useState(() => new URLSearchParams(location.search).get('tab') || ''),
@@ -399,7 +659,9 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, T
         : t('Загрузка…', 'Loading…'),
       failed && btn(t('Повторить', 'Retry'), load),
     );
-  const { nodes = [], schedule, summary, policy, runtime, can_view, can_check, abuse, project } = data;
+  const { schedule, summary, policy, runtime, can_view, can_check, abuse, project } = data;
+  // The overview already limits its inventory to managed nodes and may omit the mode.
+  const nodes = (data.nodes ?? []).filter((n) => n.management_mode == null || n.management_mode === 'axottle_managed');
   const runtimeState = policy ? currentRuntime(policy, runtime) : 'stale';
   const draft = edit?.project === project ? edit : null;
   const conflict = draft && draft.revision !== schedule?.revision;
@@ -423,18 +685,6 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, T
       labels[v] || '—',
       ['ok', 'applied'].includes(v) ? 'ok' : ['drift', 'failed', 'invalid'].includes(v) ? 'crit' : 'warn',
     );
-  const hints = {
-    password: t('Разрешён пароль SSH', 'SSH passwords allowed'),
-    root: t('Для root разрешён вход без ограничения метода', 'Unrestricted root login'),
-    ssh_unknown: t('Не удалось проверить пароль SSH', 'SSH password setting unknown'),
-    root_unknown: t('Неизвестны условия входа root', 'Root setting unknown'),
-    ids_unknown: t('Нет статуса служб защиты', 'Service status unknown'),
-    ids_inactive: t('Fail2ban и CrowdSec не активны', 'Fail2ban and CrowdSec inactive'),
-    incomplete: t('Список сокетов неполный', 'Incomplete socket list'),
-    smtp: t('SMTP слушает TCP 25', 'SMTP listening on TCP 25'),
-    udp: t('Активен UDP Echo или Chargen', 'UDP Echo or Chargen active'),
-    dns: t('DNS слушает UDP 53', 'DNS listening on UDP 53'),
-  };
   async function write(type, args) {
     if (busy) return;
     ++order.current;
@@ -480,8 +730,20 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, T
     notify('');
     load();
   };
-  const issues = nodes.filter((n) => n.check_status === 'review' || n.egress === 'drift');
-  const verified = nodes.filter((n) => n.check_status === 'ok' && n.egress === 'applied');
+  const states = securityStates(t);
+  function countStates(field) {
+    const counts = Object.fromEntries(Object.keys(states).map((state) => [state, 0]));
+    for (const node of nodes) {
+      const state = node[field];
+      counts[Object.hasOwn(states, state) ? state : 'unknown']++;
+    }
+    return counts;
+  }
+  const checks = countStates('check_status');
+  const guard = countStates('egress');
+  const otherStates = (counts, shown) => Object.entries(counts)
+    .filter(([state, count]) => count > 0 && !shown.includes(state))
+    .map(([state, count]) => states[state][0] + ' · ' + count);
   const menu = [];
   const add = (value, label, count) =>
     menu.push({ value, label, badge: count ? badge(count, 'warn') : undefined });
@@ -490,7 +752,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, T
   if (Traffic) add('traffic', t('Трафик панели', 'Panel traffic'));
   if (can_view) {
     add('readiness', t('Готовность', 'Readiness'));
-    add('egress', 'Egress Guard', nodes.filter((n) => n.egress === 'drift').length);
+    add('egress', 'Egress Guard', guard.drift);
   }
   if (abuse) {
     add('cases', t('Инциденты', 'Incidents'), summary?.open_incidents);
@@ -500,19 +762,21 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, T
   add('policy', t('Настройки', 'Settings'));
   const current = menu.some((m) => m.value === tab) ? tab : menu[0].value;
   const mins = (v) => (v ? v + t(' мин', ' min') : t('Вручную', 'Manual'));
-  const stat = (label, value, description) =>
+  const stat = (label, value, ...descriptions) =>
     h(
       'div',
       { className: 'sc-stat' },
       note(label),
       h('strong', { className: 'text-2xl' }, value),
-      note(description),
+      ...descriptions.map((description) => note(description)),
     );
   const checkAll = () =>
     btn(
       t('Проверить все', 'Check all'),
       () => write('check', {}),
-      !nodes.some((n) => n.online && n.check_status !== 'pending' && n.egress !== 'pending'),
+      current === 'nodes'
+        ? !schedule?.revision || !nodes.some(canRunCheck)
+        : !nodes.some((n) => n.online && n.check_status !== 'pending' && n.egress !== 'pending'),
       'primary',
     );
   const icons = {
@@ -539,18 +803,18 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, T
         ),
       can_view &&
         stat(
-          t('Без замечаний', 'No findings'),
-          verified.length + ' / ' + nodes.length,
-          t('Замечания · ', 'Review · ') +
-            issues.length +
-            t('  ·  Без отчёта · ', '  ·  Unverified · ') +
-            (nodes.length - verified.length - issues.length),
+          states.ok[0],
+          checks.ok + ' / ' + nodes.length,
+          t('Замечания · ', 'Review · ') + checks.review,
+          t('Без отчёта · ', 'No report · ') + checks.missing,
+          ...otherStates(checks, ['ok', 'review', 'missing']),
         ),
       can_view &&
         stat(
           'Egress Guard',
-          nodes.filter((n) => n.egress === 'applied').length + ' / ' + nodes.length,
-          t('Совпадают исходящие правила', 'Matching outbound rules'),
+          guard.applied + ' / ' + nodes.length,
+          t('Ноды с совпадающими правилами', 'Nodes with matching rules'),
+          ...otherStates(guard, ['applied']),
         ),
       abuse &&
         stat(
@@ -560,7 +824,6 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, T
         ),
     ),
   );
-  const showBool = (b) => (b == null ? '—' : b ? t('Активен', 'Active') : t('Не активен', 'Inactive'));
   const rules = (items) =>
     items.map((r) =>
       row(
@@ -588,83 +851,43 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, T
             !n.online || [n.check_status, n.egress].includes('pending'),
           ),
       ),
-      current === 'egress'
-        ? stack(
-            row(status(n.egress), note(time(n.egress_at))),
-            n.rules?.length > 0 && note(t('Ожидаемые правила', 'Expected rules')),
-            ...rules(n.rules || []),
-            !n.rules?.length &&
-              note(
-                t(
-                  'Нет валидного задания для сравнения. Проверка не создаёт правила.',
-                  'No valid reference. Checks never create rules.',
-                ),
-              ),
-            n.egress === 'drift' &&
-              stack(
-                note(t('На ноде обнаружены другие правила', 'Live rules differ')),
-                n.observed?.length
-                  ? rules(n.observed)
-                  : note(
-                      t(
-                        'Совпадающий набор правил на ноде не подтверждён.',
-                        'The expected rule set was not confirmed.',
-                      ),
-                    ),
-              ),
-          )
-        : stack(
-            row(
-              row(t('Проверка ноды', 'Node check'), status(n.check_status), note(time(n.checked_at))),
-              row('Egress Guard', status(n.egress), note(time(n.egress_at))),
+      stack(
+        row(status(n.egress), note(time(n.egress_at))),
+        n.rules?.length > 0 && note(t('Ожидаемые правила', 'Expected rules')),
+        ...rules(n.rules || []),
+        !n.rules?.length &&
+          note(
+            t(
+              'Нет валидного задания для сравнения. Проверка не создаёт правила.',
+              'No valid reference. Checks never create rules.',
             ),
-            n.issues.length > 0 &&
-              h(
-                'div',
-                { className: 'sc-alert' },
-                n.issues.map((k) => h('div', { key: k }, hints[k] || k)),
-              ),
-            ['ok', 'review'].includes(n.check_status) &&
-              h(
-                'details',
-                null,
-                h(
-                  'summary',
-                  { className: 'cursor-pointer text-sm' },
-                  t('SSH и службы защиты', 'SSH and protection services'),
-                ),
-                h(
-                  'div',
-                  { className: 'sc-details' },
-                  note(
-                    t('Пароль SSH · ', 'SSH password · ') +
-                      (n.password_auth === 'yes'
-                        ? t('Разрешён', 'Allowed')
-                        : n.password_auth === 'no'
-                          ? t('Запрещён', 'Disabled')
-                          : '—'),
-                  ),
-                  note('PermitRootLogin · ' + (n.permit_root_login || '—')),
-                  note('UFW · ' + (n.ufw || '—')),
-                  note('Fail2ban · ' + showBool(n.fail2ban)),
-                  note('CrowdSec · ' + showBool(n.crowdsec)),
-                ),
-              ),
           ),
+        n.egress === 'drift' &&
+          stack(
+            note(t('На ноде обнаружены другие правила', 'Live rules differ')),
+            n.observed?.length
+              ? rules(n.observed)
+              : note(
+                  t(
+                    'Совпадающий набор правил на ноде не подтверждён.',
+                    'The expected rule set was not confirmed.',
+                  ),
+                ),
+          ),
+      ),
     );
   function hosts() {
-    const e = current === 'egress';
+    if (current === 'nodes')
+      return nodeStatus(
+        { nodes, schedule, canCheck: can_check, busy, check: (node_id) => write('check', { node_id }), change },
+        { h, t, note, time, Button, StatusLabel, Card, states },
+      );
     return card(
-      e ? 'Egress Guard' : t('Состояние нод', 'Node status'),
-      e
-        ? t(
-            'Агент читает цепочку OUTPUT в nftables. Core сверяет правила с последним заданием этой ноды. Транзит через FORWARD проверка не охватывает.',
-            'The agent reads the nftables OUTPUT chain. Core compares it to this node’s last request. Forwarded traffic is outside the check.',
-          )
-        : t(
-            'Агент проверяет настройки SSH, службы и локальные сокеты. Доступность портов из интернета проверяется отдельно.',
-            'The agent checks SSH, services and local sockets. External reachability is checked separately.',
-          ),
+      'Egress Guard',
+      t(
+        'Агент читает цепочку OUTPUT в nftables. Core сверяет правила с последним заданием этой ноды. Транзит через FORWARD проверка не охватывает.',
+        'The agent reads the nftables OUTPUT chain. Core compares it to this node’s last request. Forwarded traffic is outside the check.',
+      ),
       row(
         badge(t('Расписание · ', 'Schedule · ') + mins(schedule.minutes)),
         btn(t('Настроить', 'Configure'), () => change('policy')),

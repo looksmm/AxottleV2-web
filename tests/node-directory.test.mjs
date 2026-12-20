@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nodeRow, selectNodes, percent, ago } from '../components/new/workspace/node-model.mjs';
+import {
+  agentCounts, agentModeTarget, changeAgentMode, nodeRow, selectNodes, percent, ago,
+} from '../components/new/workspace/node-model.mjs';
 const now = Date.parse('2026-03-01T10:00:00Z');
 const at = (s) => new Date(now - s * 1000).toISOString();
 const sample = { measured_at: at(15), received_at: at(8), cpu: 0, memory: 30, disk: 50 };
@@ -8,6 +10,8 @@ function row(item = {}, directory = {}, permission = true) {
   return nodeRow(
     {
       id: '1',
+      project_id: 'p',
+      status: 'active',
       name: 'RU-2',
       ip: '192.0.2.1',
       agent_status: 'online',
@@ -87,10 +91,104 @@ test('current relay, imported node and managed server use different evidence', (
     { management_mode: 'unmanaged', agent_status: 'unknown' },
     { has_agent: false, heartbeat_at: null, remnanode: null, metrics: null },
   );
-  assert.equal(ext.agent.label, 'Без агента');
+  assert.equal(ext.agent.label, 'Не управляется');
   assert.equal(ext.problem, false);
   assert.equal(ext.expectService, false);
   assert(ext.missing);
+});
+test('only an explicit agentless mode suppresses agent, service, bridge and load observations', () => {
+  const item = { management_mode: 'agentless', agent_status: 'offline', remnawave_node_id: '' };
+  const relay = { state: 'verified', checked_at: at(15), verified: false, target: 'RU-5' };
+  for (const n of [
+    row(item, { remnanode: { state: 'failed', at: at(5) }, metrics: { ...sample, cpu: 100 } }),
+    row({ ...item, node_type: 'relay' }, { relay, metrics: { ...sample, measured_at: at(901) } }),
+    row({ ...item, node_type: 'relay' }, { has_agent: false, metrics: null }),
+    row({ ...item, agent_status: 'online' }),
+  ]) {
+    assert.equal(n.agentless, true);
+    assert.equal(n.managed, false);
+    assert.equal(n.agent.label, 'Без агента');
+    assert.equal(n.agent.reason, 'Без агента по выбору владельца');
+    assert.equal(n.problem, false);
+    assert.equal(n.missing, false);
+    assert.equal(n.fresh, false);
+    assert.equal(n.elapsed, null);
+    assert.equal(n.heartbeat, null);
+    assert.equal(n.checked, null);
+    assert(n.metrics.every((m) => m.value === null));
+    assert.doesNotMatch(JSON.stringify(n.notices), /агент|замер|мост|Remnanode|CPU/i);
+  }
+});
+
+test('offline, absent agent, missing metrics and imported rows stay distinct from owner choice', () => {
+  const item = { name: 'WL-2', node_type: 'relay', agent_status: 'offline' };
+  const offline = row(item, { metrics: null });
+  const absent = row({}, { has_agent: false, heartbeat_at: null });
+  const stale = row({}, { metrics: { ...sample, measured_at: at(901) } });
+  const imported = row({ management_mode: 'unmanaged', status: 'imported' }, { has_agent: false });
+  const without = row({ ...item, management_mode: 'agentless' }, { metrics: null });
+  for (const n of [offline, absent, stale, imported, row({ management_mode: undefined })])
+    assert.equal(n.agentless, false);
+  assert.equal(offline.problem, true);
+  assert.match(offline.status.reason, /Нет связи с агентом/);
+  assert(offline.notices.some((r) => /проверки моста/.test(r.reason)));
+  assert.equal(absent.agent.label, 'Не установлен');
+  assert.equal(stale.agent.tone, 'good');
+  assert.equal(stale.status.label, 'Замер устарел');
+  assert.equal(imported.managed, false);
+  assert.equal(imported.agent.label, 'Не управляется');
+  assert.deepEqual(agentCounts([without, offline, absent, stale, imported]), { online: 1, total: 3 });
+  assert.deepEqual(agentCounts([without, row({ status: 'disabled' }), row({ management_mode: 'unmanaged' })]),
+    { online: 0, total: 0 });
+  assert.deepEqual(choose([without, offline, stale], { filter: 'missing' }), [offline, stale]);
+  assert.deepEqual(choose([without, offline, stale], { filter: 'issues' }), [offline]);
+});
+
+test('agentless nodes retain independent Remnawave and traffic states', () => {
+  const item = { management_mode: 'agentless', remnawave_status: 'disconnected' };
+  const failed = row(item);
+  assert.equal(failed.problem, true);
+  assert.deepEqual(failed.notices.map((r) => r.label), ['Сбой Remnawave']);
+  assert.equal(row({ ...item, traffic_status: 'disabled' }).status.label, 'Отключена');
+  assert.equal(row({ ...item, remnawave_status_updated_at: at(181) }).status.label, 'Нет проверки');
+});
+
+test('mode changes require an active project node, all three rights and an explicit supported mode', async () => {
+  const can = () => true;
+  const managed = row();
+  const agentless = row({ management_mode: 'agentless' });
+  assert.equal(agentModeTarget(managed, 'p', can), 'agentless');
+  assert.equal(agentModeTarget(agentless, 'p', can), 'axottle_managed');
+  assert.equal(agentModeTarget(managed, 'other', can), null);
+  for (const right of ['nodes.view', 'nodes.edit', 'nodes.operate'])
+    assert.equal(agentModeTarget(managed, 'p', (p) => p !== right), null);
+  for (const n of [
+    row({ status: 'disabled' }), row({ status: 'removed', management_mode: 'agentless' }),
+    row({ management_mode: 'unmanaged' }), row({ management_mode: 'managed' }),
+    row({ management_mode: undefined, node_type: 'relay' }),
+  ]) assert.equal(agentModeTarget(n, 'p', can), null);
+  const unexpected = () => assert.fail('must not send a stale or unauthorized confirmation');
+  await assert.rejects(changeAgentMode(unexpected, managed, 'p', can, 'axottle_managed'), /недоступна/);
+  await assert.rejects(changeAgentMode(unexpected, managed, 'other', can, 'agentless'), /недоступна/);
+  await assert.rejects(changeAgentMode(unexpected, agentless, 'p', () => false, 'axottle_managed'), /недоступна/);
+});
+
+test('each mode change posts only the target and requires the server to confirm that mode', async () => {
+  const can = () => true;
+  for (const [current, target] of [['axottle_managed', 'agentless'], ['agentless', 'axottle_managed']]) {
+    const n = row({ id: 'n-1', management_mode: current });
+    const calls = [];
+    await changeAgentMode(async (path, options) => {
+      calls.push({ path, ...options });
+      return { ok: true, management_mode: target };
+    }, n, 'p', can, target);
+    assert.deepEqual(calls, [{
+      path: 'nodes/n-1/agent-mode', method: 'POST', project: 'p', body: { management_mode: target },
+    }]);
+    for (const response of [null, {}, { ok: false, management_mode: target }, { ok: true, management_mode: current }])
+      await assert.rejects(changeAgentMode(async () => response, n, 'p', can, target), /не подтвердила/);
+    await assert.rejects(changeAgentMode(async () => { throw Error('HTTP 403'); }, n, 'p', can, target), /403/);
+  }
 });
 test('routes are filtered by ID, deduplicated and hidden without permission', () => {
   const flow = { id: 'a', name: 'Турция', role: 'entry' };

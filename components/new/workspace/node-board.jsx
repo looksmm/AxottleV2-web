@@ -26,8 +26,9 @@ import { Input } from '../input';
 import { Select } from '../select';
 import { SectionNav, SectionCount, StatusLabel } from '../section-nav';
 import { ErrorState, InlineLoader } from '../state';
-import { ago, nodeRow, orders, percent, resources, selectNodes } from './node-model.mjs';
+import { agentCounts, ago, nodeRow, orders, percent, resources, selectNodes } from './node-model.mjs';
 import { CountryFlag, ResourceMeter } from './node-visuals';
+import { NodeAgentMode } from './node-agent-mode';
 import { NodeRemoval } from './node-removal';
 import s from './nodes.module.css';
 
@@ -77,12 +78,12 @@ function Services({ node: n }) {
       <h3>Службы</h3>
       <dl>
         <div>
-          <dt>Агент Axottle</dt>
+          <dt>{n.agentless ? 'Режим' : 'Агент Axottle'}</dt>
           <dd>
-            <State value={n.agent} elapsed={n.heartbeat} />
+            {n.agentless ? n.agent.reason : <State value={n.agent} elapsed={n.heartbeat} />}
           </dd>
         </div>
-        {n.isRelay ? (
+        {n.expectRelay ? (
           <>
             <div>
               <dt>{backend || 'Ретранслятор'}</dt>
@@ -123,7 +124,7 @@ function Services({ node: n }) {
   );
 }
 
-function Details({ project, node: n, canView, onFlow, remember }) {
+function Details({ project, node: n, canView, onFlow, remember, listing }) {
   const tab = new URLSearchParams(location.search).get('tab');
   const link =
     '/new/nodes/' + encodeURIComponent(n.id) + (['site', 'tasks'].includes(tab) ? location.search : '');
@@ -148,7 +149,10 @@ function Details({ project, node: n, canView, onFlow, remember }) {
             </p>
           );
         })}
-        <NodeRemoval id={n.id} project={project} />
+        <div className={s.nodeActions}>
+          <NodeAgentMode key={n.agentless} node={n} listing={listing} />
+          <NodeRemoval id={n.id} project={project} />
+        </div>
       </div>
       <Services node={n} />
       <div className={s.group}>
@@ -176,12 +180,13 @@ function Details({ project, node: n, canView, onFlow, remember }) {
     </section>
   );
 }
-function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember }) {
+function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember, listing }) {
   return (
     <li className={s.record}>
       <button
         type="button"
         className={s.row}
+        data-agentless={n.agentless}
         onClick={toggle}
         aria-expanded={open}
         aria-controls={open ? 'node-details' : undefined}
@@ -195,35 +200,46 @@ function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember 
         </span>
         <span className={s.place}>
           {n.geo}
-          <small>{[n.city, n.provider].filter(Boolean).join(' · ') || '—'}</small>
+          {(n.city || n.provider) && <small>{[n.city, n.provider].filter(Boolean).join(' · ')}</small>}
         </span>
         <span className={s.role}>
           {n.role}
           <small>{roleSummary(n, canView)}</small>
         </span>
-        <span className={s.health}>
-          <State value={n.status} />
-          <small>
-            {n.agent.tone === 'good'
-              ? 'Агент в сети'
-              : n.agent.tone === 'bad'
-                ? 'Агент недоступен'
-                : n.agent.label}
-          </small>
-        </span>
-        <Load metrics={n.metrics} />
-        <span className={s.age}>
-          <span>Замер</span>
-          {!n.fresh && n.elapsed != null && <Clock3 size={15} aria-hidden />}
-          {ago(n.elapsed)}
-        </span>
+        {n.agentless ? (
+          <span className={s.modeSummary}>
+            {n.notices.length > 0 && <State value={n.status} />}
+            <StatusLabel className={s.status} tone={n.agent.tone}>{n.agent.reason}</StatusLabel>
+          </span>
+        ) : (
+          <>
+            <span className={s.health}>
+              <State value={n.status} />
+              <small>
+                {n.agent.tone === 'good'
+                  ? 'Агент в сети'
+                  : n.agent.tone === 'bad'
+                    ? 'Агент недоступен'
+                    : n.agent.label}
+              </small>
+            </span>
+            <Load metrics={n.metrics} />
+            <span className={s.age}>
+              <span>Замер</span>
+              {!n.fresh && n.elapsed != null && <Clock3 size={15} aria-hidden />}
+              {ago(n.elapsed)}
+            </span>
+          </>
+        )}
         {open ? (
           <ChevronUp className={s.chev} size={16} aria-hidden />
         ) : (
           <ChevronDown className={s.chev} size={16} aria-hidden />
         )}
       </button>
-      {open && <Details project={project} remember={remember} node={n} canView={canView} onFlow={onFlow} />}
+      {open && (
+        <Details project={project} remember={remember} node={n} canView={canView} onFlow={onFlow} listing={listing} />
+      )}
     </li>
   );
 }
@@ -267,6 +283,13 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
     [data, project, canView, lang],
   );
   const { groups, display } = useMemo(() => selectNodes(rows, view), [rows, view]);
+  const agents = agentCounts(rows);
+  const withoutAgent = rows.filter((n) => n.agentless).length;
+  const summary = [
+    agents.total && `Агенты в сети · ${agents.online} из ${agents.total}`,
+    withoutAgent && `Без агента · ${withoutAgent}`,
+    `Требуют проверки · ${rows.filter((n) => n.problem).length}`,
+  ].filter(Boolean).join('  ·  ');
   const searchHint = canView ? 'Нода, адрес, локация, хостер или Flow' : 'Нода, адрес, локация или хостер';
   const change = (patch) => setView((prev) => ({ ...prev, open: '', ...patch }));
   useEffect(() => {
@@ -293,7 +316,7 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
     <div className={s.board}>
       <SectionIntro art="server" title="Ноды"
         description={data && !error ? (rows.length
-          ? `Агенты в сети · ${rows.filter(n => n.agent.tone === "good").length} из ${rows.length}  ·  Требуют проверки · ${rows.filter(n => n.problem).length}`
+          ? summary
           : 'Добавьте первую ноду или подключите сервер по SSH.') : undefined}
         actions={<div className={s.heading}>
         <Button
@@ -344,7 +367,7 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
                   id="node-search"
                   type="search"
                   aria-label="Поиск по нодам"
-                  placeholder="Нода или адрес"
+                  placeholder="Поиск ноды"
                   title={searchHint}
                   aria-description={searchHint}
                   leftIcon={<Search size={16} />}
@@ -410,6 +433,7 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
                     <NodeRecord
                       key={n.id}
                       project={project}
+                      listing={listing}
                       node={n}
                       canView={canView}
                       open={view.open === n.id}

@@ -101,25 +101,34 @@ function Member({ m }) {
         {m.relay_name && <>{m.relay_name} → </>}
         <NodeName member={m} />
       </span>
-      <span>
-        {m.online ? 'Агент в сети' : 'Агент не в сети'} ·{' '}
-        {{ active: 'Служба работает', inactive: 'Служба остановлена' }[m.service] || 'Служба не проверена'}
-      </span>
-      <span>
-        {m.inlets?.length
-          ? m.inlets.map((i) => (
-              <span
-                key={i.port + i.protocol}
-                className="block"
-                data-tone={{ listening: 'ok', missing: 'crit' }[i.status] || 'muted'}
-              >
-                {i.protocol.toUpperCase()}/{i.port} ·{' '}
-                {{ listening: 'Слушает', missing: 'Не слушает' }[i.status] || 'Нет замера'}{' '}
-                {when(i.checked_at)}
-              </span>
-            ))
-          : 'Нет проверяемых портов'}
-      </span>
+      {m.management_mode === 'agentless' ? (
+        <>
+          <span>Без агента</span>
+          <span>Проверка портов отключена</span>
+        </>
+      ) : (
+        <>
+          <span>
+            {m.online ? 'Агент в сети' : 'Агент не в сети'} ·{' '}
+            {{ active: 'Служба работает', inactive: 'Служба остановлена' }[m.service] || 'Служба не проверена'}
+          </span>
+          <span>
+            {m.inlets?.length
+              ? m.inlets.map((i) => (
+                  <span
+                    key={i.port + i.protocol}
+                    className="block"
+                    data-tone={{ listening: 'ok', missing: 'crit' }[i.status] || 'muted'}
+                  >
+                    {i.protocol.toUpperCase()}/{i.port} ·{' '}
+                    {{ listening: 'Слушает', missing: 'Не слушает' }[i.status] || 'Нет замера'}{' '}
+                    {when(i.checked_at)}
+                  </span>
+                ))
+              : 'Нет проверяемых портов'}
+          </span>
+        </>
+      )}
     </div>
   );
 }

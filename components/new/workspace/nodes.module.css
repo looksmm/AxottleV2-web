@@ -164,6 +164,13 @@
 .health small {
   margin-left: 4px;
 }
+.modeSummary {
+  grid-column: 4 / span 3;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .mobileMeta {
   display: none;
 }
@@ -201,6 +208,24 @@
 .group {
   padding: 20px;
 }
+.nodeActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 16px;
+}
+.nodeActions:empty {
+  display: none;
+}
+.nodeActions > button {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  height: auto;
+  padding-block: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .group h3 {
   font-size: 15px;
   font-weight: 500;
@@ -215,7 +240,7 @@
   justify-content: space-between;
 }
 .identity a {
-  flex: none;
+  max-width: 100%;
   color: var(--axo-accent);
   gap: 4px;
 }
@@ -290,10 +315,14 @@
     grid-template-columns: minmax(0, 1fr) auto 16px;
     grid-template-areas: 'ident health arrow' 'place age age' 'load load load';
   }
+  .row[data-agentless='true'] {
+    grid-template-areas: 'ident health arrow' 'place place place';
+  }
   .name {
     grid-area: ident;
   }
-  .health {
+  .health,
+  .modeSummary {
     grid-area: health;
     max-width: 38cqw;
   }
@@ -391,6 +420,10 @@
   }
 }
 @container (max-width:540px) {
+  .nodeActions > button {
+    flex: 1 1 100%;
+    min-height: 40px;
+  }
   .tabs button {
     flex: 1 0 auto;
   }
@@ -405,6 +438,13 @@
   }
   .row {
     column-gap: 4px;
+  }
+  .row[data-agentless='true'] {
+    grid-template-columns: minmax(0, 1fr) 16px;
+    grid-template-areas: 'ident arrow' 'place place' 'health health';
+  }
+  .modeSummary {
+    max-width: 100%;
   }
   .name {
     gap: 6px;

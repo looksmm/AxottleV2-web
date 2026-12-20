@@ -16,7 +16,7 @@ import { NodeHeader, Host, sections } from './node-header';
 import { Tasks, TaskLink, InstallStatus } from './tasks';
 import { CDNCheck } from './cdn-check';
 import { Overview, Panel } from './overview';
-import { tabName, siteDelay, siteWait } from './detail-model.mjs';
+import { tabName, supportsTab, showInstallStatus, siteDelay, siteWait, siteReasons } from './detail-model.mjs';
 import s from './detail.module.css';
 const Relay = createRelayService({ Button, Input, Field, Modal, Select, useLocale: useI18n });
 const path = {
@@ -59,6 +59,7 @@ function NodePage({ project, id, can }) {
   const dashboard = ['overview', 'metrics', 'events'].includes(active);
   const templates = can('selfsteal.manage');
   const current = node ? nodeRow(node, canView, lang) : null;
+  const agentEdit = edit && !current?.agentless;
   useEffect(() => {
     function back() {
       set(null);
@@ -98,9 +99,12 @@ function NodePage({ project, id, can }) {
         if (n.project_id !== project || n.id !== id) throw Error('Карточка недоступна в этом проекте');
         header = true;
         show(n);
+        // A deep link or a fresh directory response may switch the visible tab.
+        if (!supportsTab(n, active)) return;
+        const agentless = n.management_mode === 'agentless';
         const r = path[active] ? await api.get(base + '/' + path[active]) : {};
         if (!live) return;
-        if (active === 'site' && templates) {
+        if (active === 'site' && templates && !agentless) {
           const catalog = await api.get('/decoy/templates');
           if (!live) return;
           r.templates = (catalog.templates || []).filter((t) => ['active', 'available'].includes(t.status));
@@ -108,7 +112,7 @@ function NodePage({ project, id, can }) {
         if (active === 'site') {
           observe(Date.now());
           failures = 0;
-          if (r.deployment?.deploy_status === 'installing') {
+          if (!agentless && r.deployment?.deploy_status === 'installing') {
             timer = setTimeout(read, siteDelay(r.deployment));
           }
         }
@@ -197,7 +201,7 @@ function NodePage({ project, id, can }) {
       <div className={s.content}>
         {error && <p role="alert">{error}</p>}
         {task && <TaskLink node={id} id={task} />}
-        {active === 'overview' && node?.management_mode === 'axottle_managed' && (
+        {showInstallStatus(node, active) && (
           <InstallStatus key={refresh} api={api} base={base} node={id} agent={current.agent} />
         )}
         {active === 'tasks' && data && <Tasks key={refresh} api={api} base={base} node={id} />}
@@ -270,8 +274,9 @@ function NodePage({ project, id, can }) {
                 : ''}
               {{
                 deployed: 'Сайт установлен',
-                installing:
-                  data.deployment && siteDelay(data.deployment) === 30000
+                installing: current.agentless
+                  ? 'Управление сайтом приостановлено'
+                  : data.deployment && siteDelay(data.deployment) === 30000
                     ? 'Нет подтверждения установки'
                     : 'Устанавливаем сайт…',
                 failed: 'Ошибка установки',
@@ -279,7 +284,7 @@ function NodePage({ project, id, can }) {
                 data.deployment?.deploy_status ||
                 'Сайт не установлен'}
             </p>
-            {data.deployment?.deploy_status === 'installing' && (
+            {!current.agentless && data.deployment?.deploy_status === 'installing' && (
               <>
                 <p>
                   {siteWait(data.deployment)} · Данные обновлены{' '}
@@ -291,10 +296,10 @@ function NodePage({ project, id, can }) {
               </>
             )}
             {data.deployment && <TaskLink node={id} id={data.deployment.metadata?.last_task_id} />}
-            {data.validation?.reasons?.map((r, i) => (
+            {siteReasons(data.validation?.reasons, current.agentless).map((r, i) => (
               <p key={i}>{r.message}</p>
             ))}
-            {edit && can('selfsteal.manage') && (
+            {agentEdit && can('selfsteal.manage') && (
               <>
                 <Select
                   ariaLabel="Шаблон сайта"
@@ -335,7 +340,7 @@ function NodePage({ project, id, can }) {
                 {typeof a === 'string' ? a : a.address || a.ip} {a.interface}
               </p>
             ))}
-            {edit && (
+            {agentEdit && (
               <Button disabled={busy} onClick={() => send('network/refresh', {}, 'Запросить сетевые адреса')}>
                 Запросить адреса
               </Button>
@@ -355,12 +360,12 @@ function NodePage({ project, id, can }) {
                   <CDNCheck
                     api={api}
                     base={base}
-                    allowed={edit && canView}
+                    allowed={agentEdit && canView}
                     address={cdn.address}
                     domain={r}
                   />
                 )}
-                {active === 'domains' && r.renewal_check && (
+                {active === 'domains' && !current.agentless && r.renewal_check && (
                   <p className="text-sm">
                     {r.renewal_check.verified && r.renewal_check.status === 'succeeded'
                       ? 'Пробное продление прошло'
@@ -389,7 +394,7 @@ function NodePage({ project, id, can }) {
                     >
                       Проверить TLS
                     </Button>
-                    {can('nodes.edit') && node.domain !== r.domain && (
+                    {agentEdit && can('nodes.edit') && node.domain !== r.domain && (
                       <Button
                         variant="outline"
                         disabled={busy}
@@ -404,7 +409,7 @@ function NodePage({ project, id, can }) {
                         Сделать основным
                       </Button>
                     )}
-                    {can('nodes.edit') && r.cert_not_after && !isOrigin(r) && (
+                    {agentEdit && can('nodes.edit') && r.cert_not_after && !isOrigin(r) && (
                       <Button
                         variant="outline"
                         disabled={busy}
@@ -421,7 +426,7 @@ function NodePage({ project, id, can }) {
                         Проверить продление
                       </Button>
                     )}
-                    {can('nodes.edit') && !isOrigin(r) && (
+                    {agentEdit && can('nodes.edit') && !isOrigin(r) && (
                       <Button
                         variant="outline"
                         disabled={busy}

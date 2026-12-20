@@ -15,7 +15,7 @@ import { ResourceMeter } from '@/components/new/workspace/node-visuals';
 import { ago, percent } from '@/components/new/workspace/node-model.mjs';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { Routes } from './node-header';
-import { checkRows, diagnosis, number, timeline, timeLabel } from './detail-model.mjs';
+import { checkRows, diagnosis, eventTarget, number, timeline, timeLabel } from './detail-model.mjs';
 import { Traffic } from './traffic';
 import s from './detail.module.css';
 
@@ -63,21 +63,29 @@ function Jump({ children, onClick }) {
 function Checks({ rows, canHealth, health, go, canRelay }) {
   return (
     <Panel title="Проверки" action={canHealth && <Jump onClick={() => go('monitoring')}>Доступность</Jump>}>
-      {rows.map((r) => (
-        <button
-          type="button"
-          className={s.check}
-          key={r.name}
-          onClick={() => go(r.tab === 'relay' && !canRelay ? 'services' : r.tab)}
-        >
-          <span>{r.name}</span>
-          <span className={s.status} data-tone={r.tone}>
-            <i />
-            {r.label}
-          </span>
-          <small>{r.age == null ? '—' : ago(r.age) + ' назад'}</small>
-        </button>
-      ))}
+      {rows.map((r) => {
+        const content = (
+          <>
+            <span>{r.name}</span>
+            <span className={s.status} data-tone={r.tone}>
+              <i />
+              {r.label}
+            </span>
+            <small>{r.age == null ? '—' : ago(r.age) + ' назад'}</small>
+          </>
+        );
+        if (!r.tab) return <div key={r.name} className={s.check}>{content}</div>;
+        return (
+          <button
+            type="button"
+            className={s.check}
+            key={r.name}
+            onClick={() => go(r.tab === 'relay' && !canRelay ? 'services' : r.tab)}
+          >
+            {content}
+          </button>
+        );
+      })}
       {health.error && (
         <p className={s.empty}>
           {health.error.status === 404
@@ -90,7 +98,7 @@ function Checks({ rows, canHealth, health, go, canRelay }) {
 }
 function Notice({ n, rows, go, items }) {
   const { tone, title, body, tab } = diagnosis(n, rows);
-  const Icon = tone === 'good' ? CircleCheck : tone === 'muted' ? Info : CircleAlert;
+  const Icon = tone === 'good' ? CircleCheck : ['muted', 'idle'].includes(tone) ? Info : CircleAlert;
   const action = items.find(([k]) => k === tab);
   return (
     <section className={s.notice} data-tone={tone}>
@@ -167,7 +175,7 @@ function Resources({ n, row, select }) {
     </Panel>
   );
 }
-export function Events({ items, go, all = false, loading, error }) {
+export function Events({ items, sections, go, all = false, loading, error }) {
   return (
     <Panel
       title={all ? 'События' : 'Последние события'}
@@ -190,12 +198,13 @@ export function Events({ items, go, all = false, loading, error }) {
             <span>{e.label}</span>
           </>
         );
-        return all && e.tab === 'events' ? (
+        const target = eventTarget(e.tab, sections, all);
+        return !target ? (
           <div className={s.event} key={e.key}>
             {text}
           </div>
         ) : (
-          <button type="button" className={s.event} key={e.key} onClick={() => go(e.tab)}>
+          <button type="button" className={s.event} key={e.key} onClick={() => go(target)}>
             {text}
             <ChevronRight size={16} />
           </button>
@@ -210,7 +219,7 @@ export function Overview({ api, row, node: n, active, go, canView, items, refres
   const base = '/nodes/' + encodeURIComponent(n.id);
   const chart = useReport(
     api,
-    active === 'events' || !row.directory?.has_agent
+    active === 'events' || n.agentless || !row.directory?.has_agent
       ? ''
       : base + '/agent/metrics?view=chart&range=' + hours + 'h',
     refresh,
@@ -230,6 +239,7 @@ export function Overview({ api, row, node: n, active, go, canView, items, refres
   const log = (
     <Events
       items={events}
+      sections={items}
       go={go}
       all={active === 'events'}
       loading={journal.loading}
@@ -238,8 +248,8 @@ export function Overview({ api, row, node: n, active, go, canView, items, refres
   );
   if (active === 'events') return log;
   const metrics = active === 'metrics';
-  const graph = <Traffic {...{ chart, hours, setHours, series, setSeries, events }} />;
-  const resources = (
+  const graph = !n.agentless && <Traffic {...{ chart, hours, setHours, series, setSeries, events }} />;
+  const resources = !n.agentless && (
     <Resources
       row={row}
       n={n}
@@ -263,13 +273,15 @@ export function Overview({ api, row, node: n, active, go, canView, items, refres
       <div className={s.side}>
         {metrics && resources}
         <Notice n={n} rows={rows} items={items} go={go} />
-        <Checks
-          rows={rows}
-          health={health}
-          canHealth={canHealth}
-          canRelay={items.some(([k]) => k === 'relay')}
-          go={go}
-        />
+        {rows.length > 0 && (
+          <Checks
+            rows={rows}
+            health={health}
+            canHealth={canHealth}
+            canRelay={items.some(([k]) => k === 'relay')}
+            go={go}
+          />
+        )}
         {!metrics && resources}
       </div>
     </div>

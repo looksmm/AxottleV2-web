@@ -103,6 +103,7 @@
 .actions {
   grid-area: 1/2/3/3;
   justify-content: end;
+  gap: 12px;
 }
 .title {
   gap: 16px;
@@ -279,7 +280,7 @@
 .kv + .kv {
   border-top: 1px solid var(--axo-border);
 }
-.check:hover,
+button.check:hover,
 .measure:hover,
 button.event:hover {
   background: var(--axo-surface-2);
@@ -602,9 +603,6 @@ button.event:hover {
   }
   .sub > * + *:before {
     display: none;
-  }
-  .actions {
-    gap: 4px;
   }
   .actions button:first-child:not(:only-child) {
     padding: 0 8px;

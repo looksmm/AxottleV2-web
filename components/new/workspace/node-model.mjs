@@ -60,11 +60,11 @@ function loads(evidence) {
   return { elapsed, metrics, fresh };
 }
 function agentStatus(row, e) {
-  if (e.has_agent === false) return state('muted', 'Без агента');
+  if (row.management_mode === 'unmanaged') return state('muted', 'Не управляется');
   const elapsed = age(e.as_of, e.heartbeat_at);
   if (row.agent_status === 'offline' || (row.agent_status === 'online' && elapsed > ttl.heartbeat))
     return state('bad', 'Нет связи');
-  if (!row.agent_status || row.agent_status === 'not_installed') return state('muted', 'Без агента');
+  if (e.has_agent === false || row.agent_status === 'not_installed') return state('muted', 'Не установлен');
   if (row.agent_status === 'online' && recent(elapsed, ttl.heartbeat)) return state('good', 'В сети');
   return state('muted', 'Нет отчёта');
 }
@@ -99,7 +99,7 @@ function diagnose(n) {
   const add = (tone, label, reason) => notices.push({ tone, label, reason });
   if (agent.tone === 'bad')
     add('bad', 'Нет связи', 'Нет связи с агентом. Проверьте службу axottle-agent и связь с панелью.');
-  if ((n.expectService || isRelay) && service.tone === 'bad')
+  if ((n.expectService || n.expectRelay) && service.tone === 'bad')
     add(
       'bad',
       isRelay ? 'Сбой моста' : 'Сбой службы',
@@ -132,7 +132,7 @@ function diagnose(n) {
           .join(', ') +
         '.',
     );
-  if (!disabled && (isRelay || n.expectService) && service.tone === 'muted')
+  if (!disabled && (n.expectRelay || n.expectService) && service.tone === 'muted')
     add(
       'muted',
       isRelay ? 'Нет проверки' : 'Нет отчёта',
@@ -140,7 +140,7 @@ function diagnose(n) {
     );
   if (!disabled && n.expectRW && rw.tone === 'muted')
     add('muted', 'Нет проверки', 'Нет свежих данных о связи с Remnawave.');
-  if (!notices.length) {
+  if (!notices.length && !n.agentless) {
     if (isRelay && service.tone === 'good')
       add('good', 'Мост доступен', 'Ретранслятор прошёл проверку моста.');
     else if (!managed && agent.tone === 'muted')
@@ -171,26 +171,32 @@ function countryLabel(code, lang) {
 export function nodeRow(row, canViewFlows, lang = 'ru') {
   const e = row.directory || {},
     isRelay = row.node_type === 'relay';
+  const managed = row.management_mode === 'axottle_managed';
+  const agentless = row.management_mode === 'agentless';
+  // A mode change can leave previous agent observations in the directory.
+  const observations = agentless ? {} : e;
+  const expectRelay = isRelay && !agentless;
   const links = canViewFlows && Array.isArray(row.flows) ? row.flows.filter((f) => f?.id) : [];
   const flows = [...new Map(links.map((f) => [f.id, f])).values()];
   const roles = [...new Set(links.map((f) => roleNames[f.role]).filter(Boolean))];
-  const agent = agentStatus(row, e),
-    rw = isRelay ? unknown : snapshot(row, e);
+  const agent = agentless
+    ? { tone: 'idle', label: 'Без агента', reason: 'Без агента по выбору владельца' }
+    : agentStatus(row, e);
+  const rw = expectRelay ? unknown : snapshot(row, e);
   const disabled =
     row.traffic_status === 'disabled' ||
     row.status === 'disabled' ||
-    (isRelay ? e.relay?.state === 'disabled' : row.remnawave_status === 'disabled');
+    (expectRelay ? e.relay?.state === 'disabled' : row.remnawave_status === 'disabled');
   const draining = row.traffic_status === 'draining';
   const standby = !disabled && !draining && row.traffic_status === 'standby' && !flows.length;
   const routed = flows.length > 0 || row.in_use === true;
-  const managed = isRelay || row.management_mode === 'axottle_managed' || agent.tone !== 'muted';
-  const expectRW = !isRelay && Boolean(row.remnawave_node_id);
+  const expectRW = !expectRelay && Boolean(row.remnawave_node_id);
   const expectService =
     !isRelay && managed && Boolean(expectRW || routed || (e.remnanode && e.remnanode.state !== 'absent'));
   const relay = isRelay ? e.relay : null;
-  const service = isRelay ? inspect(e) : remnanode(e);
-  const { metrics, elapsed, fresh } = loads(e);
-  const missing = metrics.some((r) => r.value == null);
+  const service = isRelay ? inspect(observations) : remnanode(observations);
+  const { metrics, elapsed, fresh } = loads(observations);
+  const missing = !agentless && metrics.some((r) => r.value == null);
   const code = String(row.country_code || row.location?.country_code || '').toLowerCase();
   const name = row.display_name || row.name || row.id;
   const provider = typeof row.location?.provider === 'string' ? row.location.provider : '';
@@ -208,6 +214,8 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
       (standby ? 'Резерв' : roleNames[row.node_type] || (routed ? 'В трафике' : 'Не назначена'));
   const n = {
     id: row.id,
+    project: row.project_id,
+    active: row.status === 'active',
     name,
     ip: row.ip,
     domain: row.domain,
@@ -220,9 +228,11 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
     agent,
     rw,
     service,
+    expectRelay,
     expectService,
     expectRW,
     managed,
+    agentless,
     isRelay,
     relay,
     flows,
@@ -234,8 +244,8 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
     elapsed,
     missing,
     fresh,
-    heartbeat: age(e.as_of, e.heartbeat_at),
-    checked: age(e.as_of, isRelay ? relay?.checked_at : e.remnanode?.at),
+    heartbeat: age(e.as_of, observations.heartbeat_at),
+    checked: age(e.as_of, isRelay ? observations.relay?.checked_at : observations.remnanode?.at),
     snapshot: age(e.as_of, row.remnawave_status_updated_at),
   };
   n.search = [
@@ -255,10 +265,35 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
     .join(' ')
     .toLocaleLowerCase('ru');
   n.notices = diagnose(n);
-  n.status = n.notices[0];
+  n.status = n.notices[0] || n.agent;
   n.problem = ['bad', 'warn'].includes(n.status.tone);
   return n;
 }
+export function agentCounts(rows) {
+  const expected = rows.filter((n) => n.active && n.managed);
+  return { online: expected.filter((n) => n.agent.tone === 'good').length, total: expected.length };
+}
+
+export function agentModeTarget(n, project, can) {
+  if (!n.active || !n.id || !project || n.project !== project) return null;
+  if (!can('nodes.view') || !can('nodes.edit') || !can('nodes.operate')) return null;
+  if (n.managed) return 'agentless';
+  if (n.agentless) return 'axottle_managed';
+  return null;
+}
+
+export async function changeAgentMode(request, n, project, can, target) {
+  if (!target || target !== agentModeTarget(n, project, can))
+    throw new Error('Смена режима для этой ноды недоступна. Обновите список.');
+  const result = await request('nodes/' + encodeURIComponent(n.id) + '/agent-mode', {
+    method: 'POST',
+    project,
+    body: { management_mode: target },
+  });
+  if (result?.ok !== true || result.management_mode !== target)
+    throw new Error('Панель не подтвердила смену режима. Проверьте состояние ноды в списке.');
+}
+
 const collate = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
 export function selectNodes(rows, view) {
   const term = view.query.trim().toLocaleLowerCase('ru');
