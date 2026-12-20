@@ -198,7 +198,7 @@ function NodePage({ project, id, can }) {
         {error && <p role="alert">{error}</p>}
         {task && <TaskLink node={id} id={task} />}
         {active === 'overview' && node?.management_mode === 'axottle_managed' && (
-          <InstallStatus api={api} base={base} node={id} />
+          <InstallStatus key={refresh} api={api} base={base} node={id} agent={current.agent} />
         )}
         {active === 'tasks' && data && <Tasks key={refresh} api={api} base={base} node={id} />}
         {note && <p role="status">{note}</p>}

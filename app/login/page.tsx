@@ -1,4 +1,5 @@
 "use client";
+import { SectionArt } from "@/components/new/section-art";
 import { productName } from "@/lib/brand";
 import { TelegramLogin } from "@/components/new/workspace/embedded";
 import { useEffect, useState } from "react";
@@ -91,6 +92,7 @@ export default function Login() {
       <main className={styles.main}>
         <section className={styles.card}>
           <div className={styles.heading}>
+            <div className={styles.mascot}><SectionArt type="key" /></div>
             <h1>{text("С возвращением", "Welcome back")}</h1>
             <p>{text(`Войдите в ${productName}`, `Sign in to ${productName}`)}</p>
           </div>

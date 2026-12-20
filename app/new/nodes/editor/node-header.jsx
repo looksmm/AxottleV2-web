@@ -1,4 +1,5 @@
 'use client';
+import { SectionIntro } from "@/components/new/section-intro";
 import { canReadAvailability } from '@/components/new/operations/availability.cjs';
 import { CountryFlag } from '@/components/new/workspace/node-visuals';
 import { SectionNav } from '@/components/new/section-nav';
@@ -234,6 +235,7 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
     );
   };
   const place = [n.geo, n.city].filter(Boolean).join(', ');
+  const activeTitle = items.find(([k]) => k === active)?.[1];
   const suffix = n.name.length <= 28 ? ' · ' + n.name : '';
   const titles = {
     nodes: 'Ноды',
@@ -272,17 +274,17 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
           <RefreshCw size={16} />
         </button>
       </div>
-      <div className={s.heading}>
-        <div className={s.title}>
-          <h1>
+      <SectionIntro compact className="mb-4"
+        art={({ monitoring: "pulse", metrics: "pulse", network: "globe", domains: "shield", events: "book", agent: "settings", tasks: "folder", site: "screen", warp: "globe", relay: "network" })[active] || "server"}
+        context={[...new Set([n.role, activeTitle].filter(Boolean))].join(' · ')}
+        title={<span className={s.title}>
             <button onClick={() => open('nodes')} aria-label={'Выбрать ноду, сейчас ' + n.name}>
               <CountryFlag width={32} code={n.code} />
               <span title={n.name}>{n.name}</span>
               <ChevronDown size={18} />
             </button>
-          </h1>
-          <span>{n.role}</span>
-        </div>
+          </span>}
+          description={
         <div className={s.sub}>
           {place && (
             <span>
@@ -297,7 +299,8 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
           <CopyValue value={n.ip} />
           <CopyValue value={n.domain} />
         </div>
-        <div className={s.actions}>
+          }
+          actions={<div className={s.actions}>
           {canView && (
             <Button variant="outline" onClick={() => open('routes')}>
               <Network size={16} />
@@ -309,8 +312,8 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
             <Info size={16} />
           </Button>
           <NodeRemoval id={n.id} project={project} compact />
-        </div>
-      </div>
+        </div>}
+      />
       <div className={s.nav} ref={nav}>
         <SectionNav role="tablist" aria-label="Разделы ноды" onKeyDown={onKey}>
           {visible.map(([k, label, Icon]) => (

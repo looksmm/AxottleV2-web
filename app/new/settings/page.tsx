@@ -1,4 +1,5 @@
 "use client";
+import { SectionIntro } from "@/components/new/section-intro";
 import { productName } from "@/lib/brand";
 import { Protection } from "@/components/new/operations/protection";
 import { Updates } from "@/components/new/operations/updates";
@@ -87,6 +88,11 @@ export default function Settings() {
   ];
   const general = (
     <div className="grid gap-5 lg:grid-cols-2">
+      <div className="min-w-0 lg:col-span-2">
+        <SectionIntro compact nested art="settings"
+          title={text("Параметры панели","Panel preferences")}
+          description={text("Название, часовой пояс, оформление и язык интерфейса.", "Panel name, time zone, appearance and language.")} />
+      </div>
       {session.me?.is_bootstrap_superuser && (
         <div className="min-w-0 lg:col-span-2"><Protection /></div>
       )}

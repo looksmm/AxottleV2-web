@@ -1,4 +1,5 @@
 'use client';
+import { SectionIntro } from "@/components/new/section-intro";
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
@@ -290,8 +291,11 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
   }
   return (
     <div className={s.board}>
-      <header className={s.heading}>
-        <h1>Ноды</h1>
+      <SectionIntro art="server" title="Ноды"
+        description={data && !error ? (rows.length
+          ? `Агенты в сети · ${rows.filter(n => n.agent.tone === "good").length} из ${rows.length}  ·  Требуют проверки · ${rows.filter(n => n.problem).length}`
+          : 'Добавьте первую ноду или подключите сервер по SSH.') : undefined}
+        actions={<div className={s.heading}>
         <Button
           type="button"
           className={s.more}
@@ -308,7 +312,7 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
           {actions}
         </div>
         {create}
-      </header>
+      </div>} />
       {feedback}
       {error ? (
         <ErrorState message={error} onRetry={refresh} />

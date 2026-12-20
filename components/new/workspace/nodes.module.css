@@ -420,3 +420,13 @@
     transition: none;
   }
 }
+.heading { width:100%; flex-wrap:wrap; }
+.heading .actions { flex-wrap:wrap; }
+.heading > button { flex:none; }
+.heading .actions[data-open=true] { min-width:0; }
+.heading :is(a,button) { max-width:100%; }
+.board > .table { border-radius:var(--axo-radius-lg); }
+@container (max-width:560px) {
+  .heading .actions { flex:1 1 100%; }
+  .heading > button:not(.more) { flex:1 1 auto; }
+}

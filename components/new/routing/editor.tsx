@@ -1,4 +1,5 @@
 'use client';
+import { SectionIntro } from "@/components/new/section-intro";
 import { useEffect, useRef, useState } from 'react';
 import { Database, Route, Eye, RefreshCw } from 'lucide-react';
 import { request } from '@/lib/api';
@@ -202,9 +203,11 @@ export function RoutingEditor({ project }: { project: string }) {
       : '';
   return (
     <div className={s.root}>
-      <header>
-        <h1>{t('Маршрутизация', 'Routing')}</h1>
-        {editable && (
+      <SectionIntro art={tab === "manual" ? "network" : "globe"} className="mb-5"
+        title={t('Маршрутизация', 'Routing')}
+        description={tab === "manual" ? t("Правила выбора маршрута для клиентских подключений.", "Choose routing rules for client connections.") :
+          t("Версии геобаз и правила для групп.", "Geo database versions and group rules.")}
+        actions={editable && (
           <div className={s.actions}>
             {dirty && (
               <Button
@@ -224,7 +227,7 @@ export function RoutingEditor({ project }: { project: string }) {
             </Button>
           </div>
         )}
-      </header>
+      />
       <SectionNav aria-label={t('Разделы маршрутизации', 'Routing sections')}>
         {(['manual', 'geo'] as const).map((k) => (
           <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>

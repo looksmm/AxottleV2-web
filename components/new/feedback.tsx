@@ -1,23 +1,28 @@
 "use client";
 
+import { SectionIntro } from "@/components/new/section-intro";
 import theme from "./button-theme/classes.json";
 
 import { motion } from "framer-motion";
 import Link from "next/link";
 
 export function PageHeader({
+  art,
   title,
   description,
   actions,
   breadcrumbs,
   meta,
 }: {
+  art?: React.ComponentProps<typeof SectionIntro>["art"];
   title: React.ReactNode;
   description?: React.ReactNode;
   actions?: React.ReactNode;
   breadcrumbs?: { label: React.ReactNode; href?: string }[];
   meta?: React.ReactNode;
 }) {
+  if (art) return <SectionIntro art={art} title={title} context={meta}
+    description={description} actions={actions} className="mb-5" />;
   return (
     <motion.div
       initial={{ opacity: 0, y: -4 }}

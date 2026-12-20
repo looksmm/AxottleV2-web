@@ -77,7 +77,7 @@ export default function Audit() {
   }
   return (
     <>
-      <PageHeader
+      <PageHeader art="book"
         title={text("Журнал действий", "Audit journal")}
         description={text(
           "Последние 100 действий в доступных проектах",

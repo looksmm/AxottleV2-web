@@ -460,7 +460,7 @@ function Workspace({ project, id, pool, can }) {
   };
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-2 items-center">
+      <div className="core-editor-tools flex flex-wrap gap-2 items-center">
         <Button
           size="icon"
           aria-label="К списку"

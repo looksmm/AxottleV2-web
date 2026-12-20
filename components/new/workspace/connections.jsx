@@ -1,3 +1,4 @@
+import { SectionIntro } from "@/components/new/section-intro";
 // The same project-scoped screen is used by both admin builds.
 export function createConnections({ React, Button, Input, Field, Modal, Inspector }) {
   const format = (v) => (v ? new Date(v).toLocaleString('ru-RU') : 'Ещё не выполнялась');
@@ -139,8 +140,9 @@ export function createConnections({ React, Button, Input, Field, Modal, Inspecto
     const canManage = state?.manage;
     return (
       <div className="space-y-4" data-engine-screen="connections">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="text-2xl font-semibold">Remnawave</h1>
+        <SectionIntro art="network" title="Remnawave"
+          description={item ? item.name : 'Подключение панели к проекту, профили и сквады.'}
+          actions={
           <Button
             variant="outline"
             loading={busy === 'reload'}
@@ -149,7 +151,7 @@ export function createConnections({ React, Button, Input, Field, Modal, Inspecto
           >
             Обновить
           </Button>
-        </div>
+        } />
         {notice && <p role="status">{notice}</p>}
         {error && !mode && <p role="alert">{error}</p>}
         {state && (

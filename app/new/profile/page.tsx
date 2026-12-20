@@ -68,7 +68,7 @@ export default function Profile() {
   return (
     <>
       <TOTPWizard open={totpOpen} onClose={() => setTotpOpen(false)} onEnabled={() => { setTotpOpen(false); status.refresh(); }} />
-      <PageHeader
+      <PageHeader art="shield"
         title={text("Мой аккаунт", "My account")}
         description={me?.display_name || me?.username}
       />

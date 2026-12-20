@@ -1,5 +1,6 @@
 'use client';
 
+import { SectionIntro } from "@/components/new/section-intro";
 import type { ReactNode } from 'react';
 import { SectionNav, SectionCount } from '../section-nav';
 import Link from 'next/link';
@@ -27,10 +28,17 @@ export function ConfigHeader({
   const { can } = useSession();
   return (
     <header className={s.header}>
-      <div>
-        <h1>Конфиги</h1>
-        {children}
-      </div>
+      <SectionIntro
+        art={active === "resources" ? "box" : active === "overview" ? "pulse" : "network"}
+        title="Конфиги"
+        description={{
+          flows: "Схемы соединений, версии и привязки к нодам.",
+          pools: "Внутренние точки и группы нод для распределения трафика.",
+          resources: "Балансировщики, адреса и связанные с ними конфигурации.",
+          overview: "Состояние входов и развёрнутых конфигураций.",
+        }[active]}
+        actions={children}
+      />
       <SectionNav aria-label="Конфиги">
         {tabs.map(
           ([id, label, href, Icon]) =>

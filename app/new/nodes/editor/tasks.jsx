@@ -27,7 +27,7 @@ export function TaskLink({ node, id }) {
     </a>
   );
 }
-export function InstallStatus({ api, base, node }) {
+export function InstallStatus({ api, base, node, agent }) {
   const [recipe, set] = useState(null),
     [error, fail] = useState('');
   useEffect(() => {
@@ -55,7 +55,15 @@ export function InstallStatus({ api, base, node }) {
   if (!error && (!recipe || recipe.status === 'success')) return null;
   return (
     <Card className="space-y-2">
-      <strong>Установка · {step?.title || recipe?.status}</strong>
+      <strong>Установка · {recipe?.status === 'running' ? 'в процессе' : labels[recipe?.status] || recipe?.status || 'нет данных'}</strong>
+      {step?.title && <div>{step.title}</div>}
+      <p>Агент · {agent.label}</p>
+      {step?.type === 'remnanode.install' && (
+        <p>{agent.tone === 'good'
+          ? 'Сверьте состояние Remnanode с журналом задач перед повторной установкой.'
+          : 'Результат установки нельзя подтвердить без связи с агентом. Дождитесь его отчёта перед повтором.'}</p>
+      )}
+      {!step?.error && recipe?.error && <p role="alert">{recipe.error}</p>}
       {error && <p role="alert">Журнал установки недоступен. {error}</p>}
       {step?.error && <p role="alert">{step.error}</p>}
       {step?.result?.code && (

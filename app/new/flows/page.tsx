@@ -90,7 +90,8 @@ function Archive({ project }: { project: string }) {
     finally { setPending(null); }
   }
   return <>
-    <PageHeader title={t("Архив Flow", "Flow archive")} />
+    <PageHeader art="box" title={t("Архив Flow", "Flow archive")}
+      description={t("Сохранённые схемы и версии для восстановления.", "Saved layouts and versions for recovery.")} />
     {session.can("remnawave.view") && <BridgeConnection project={project}/>}
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}

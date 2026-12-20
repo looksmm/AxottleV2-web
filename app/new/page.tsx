@@ -1,10 +1,10 @@
 "use client";
-import {ProjectChecklist} from "@/components/new/workspace/embedded";
+import { SectionIntro, Facts } from "@/components/new/section-intro";
+import { ProjectChecklist } from "@/components/new/workspace/embedded";
 import Link from "next/link";
 import { usePresentation } from "@/lib/presentation";
-import { FolderOpen, ShieldCheck, UsersRound } from "lucide-react";
+import { ArrowUpRight, Server, Network, Store, UsersRound } from "lucide-react";
 import { Card, CardHeader } from "@/components/new/card";
-import { PageHeader } from "@/components/new/feedback";
 import { useSession, useText } from "@/lib/state";
 export default function Overview() {
   const presentation = usePresentation();
@@ -12,56 +12,71 @@ export default function Overview() {
     text = useText();
   return (
     <>
-      <PageHeader
-        title={text("Добро пожаловать", "Welcome")}
-        description={presentation.name}
+      <SectionIntro
+        art="home"
+        className="mb-5"
+        context={presentation.name}
+        title={project?.name || text("Добро пожаловать", "Welcome")}
+        description={
+          project?.description ||
+          (project
+            ? text("Рабочее пространство проекта", "Project workspace")
+            : text("Начните с создания проекта.", "Create your first project to get started."))
+        }
+        footer={
+          <Facts
+            items={[
+              [
+                text("Проекты", "Projects"),
+                <Link key="p" href="/new/projects">
+                  {text("Все", "All")} ({projects.length})
+                </Link>,
+              ],
+              [
+                text("Ваш аккаунт", "Your account"),
+                <Link key="me" href="/new/profile">
+                  {me?.display_name || me?.username}
+                </Link>,
+              ],
+              [
+                text("Защита аккаунта", "Account security"),
+                <Link key="auth" href="/new/profile">
+                  {text("Пароль и вход", "Password and sign-in")}
+                </Link>,
+              ],
+            ]}
+          />
+        }
       />
-      <div className="grid gap-5 lg:grid-cols-3">
-        <Card>
-          <CardHeader
-            title={text("Проекты", "Projects")}
-            action={<FolderOpen size={20} />}
-          />
-          <p className="mb-3 text-4xl font-semibold">{projects.length}</p>
-          <Link
-            href="/new/projects"
-            className="text-sm text-[var(--axo-accent)]"
-          >
-            {text("Открыть проекты", "Open projects")}
-          </Link>
-        </Card>
-        <Card>
-          <CardHeader title={text("Текущий проект", "Current project")} />
-          <p className="font-semibold">
-            {project?.name ||
-              text("Создайте первый проект", "Create your first project")}
-          </p>
-          <p className="mt-2 text-sm text-[var(--axo-text-muted)]">
-            {project?.description ||
-              text(
-                "Выбирайте проект в верхней панели.",
-                "Choose a project in the top bar.",
-              )}
-          </p>
-        </Card>
-        <Card>
-          <CardHeader
-            title={text("Ваш аккаунт", "Your account")}
-            action={<ShieldCheck size={20} />}
-          />
-          <p className="font-semibold">{me?.display_name || me?.username}</p>
-          <Link
-            href="/new/profile"
-            className="mt-4 inline-block text-sm text-[var(--axo-accent)]"
-          >
-            {text(
-              "Пароль и двухфакторная защита",
-              "Password and two-factor protection",
+      {project && (
+        <nav aria-label={text("Быстрый доступ", "Quick access")} className="core-shortcuts">
+          {can("nodes.view") &&
+            (presentation.node_agents === "enabled" || presentation.workspace_tools === "enabled") && (
+              <Link href="/new/nodes">
+                <Server />
+                {text("Ноды", "Nodes")}
+                <ArrowUpRight />
+              </Link>
             )}
-          </Link>
-        </Card>
-      </div>
-      <ProjectChecklist/>
+          {can("connection_units.view") && presentation.workspace_tools === "enabled" && (
+            <Link href="/new/connection-units">
+              <Network />
+              {text("Конфиги", "Configs")}
+              <ArrowUpRight />
+            </Link>
+          )}
+          {["settings.manage", "nodes.operate", "subscribers.manage", "remnawave.manage"].every((k) =>
+            can(k),
+          ) && (
+            <Link href="/new/franchises">
+              <Store />
+              {text("Франшизы", "Franchises")}
+              <ArrowUpRight />
+            </Link>
+          )}
+        </nav>
+      )}
+      <ProjectChecklist />
       {can("accounts.manage") && (
         <Card className="mt-5">
           <CardHeader
@@ -72,10 +87,7 @@ export default function Overview() {
               "Add users and assign projects and permissions.",
             )}
           />
-          <Link
-            href="/new/accounts"
-            className="text-sm text-[var(--axo-accent)]"
-          >
+          <Link href="/new/accounts" className="text-sm text-[var(--axo-accent)]">
             {text("Управлять пользователями", "Manage users")}
           </Link>
         </Card>

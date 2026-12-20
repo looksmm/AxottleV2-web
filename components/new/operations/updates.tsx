@@ -45,7 +45,12 @@ export function Updates() {
   useEffect(() => {
     if (status.data && ["failed", "succeeded", "running"].includes(status.data.status)) queue(false);
   }, [status.data]);
-  if (!current) return version.error ? <ErrorState message={version.error} onRetry={refresh} /> : <InlineLoader />;
+  if (!current?.current_version) {
+    if (version.loading) return <InlineLoader />;
+    return <ErrorState onRetry={refresh} message={version.error || t(
+      "Панель не вернула сведения о версии.", "No version information was returned."
+    )} />;
+  }
   const reason = current.blocked_reason || status.data?.blocked_reason;
   const available = !!current.latest_version && current.update_available;
   async function act(install: boolean) {

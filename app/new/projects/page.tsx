@@ -140,7 +140,7 @@ export default function Projects() {
   );
   return (
     <>
-      <PageHeader
+      <PageHeader art="folder"
         title={text("Проекты", "Projects")}
         description={text(
           "Рабочие пространства и доступ команды",
@@ -166,11 +166,11 @@ export default function Projects() {
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {session.projects.map((p) => (
-            <Card key={p.id}>
+            <Card key={p.id} className="core-project-tile" data-current={session.project?.id === p.id}>
               <div className="flex items-start justify-between gap-3">
                 <button
                   onClick={() => session.choose(p.id)}
-                  className="axo-focus-ring rounded-lg text-left"
+                  className="axo-focus-ring min-w-0 flex-1 rounded-lg text-left [overflow-wrap:anywhere]"
                 >
                   <h2 className="text-lg font-semibold">{p.name}</h2>
                   <p className="mt-2 text-sm text-[var(--axo-text-muted)] break-words">

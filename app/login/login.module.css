@@ -125,3 +125,13 @@
 @media (prefers-reduced-motion: reduce) {
   .backgroundFull { transition: none; }
 }
+.heading { position:relative; padding: 6px 76px 6px 0; text-align:left; }
+.heading h1 { font-size:clamp(27px,2.4vw,34px); }
+.heading p { margin-top:9px; color:#f0d7df; }
+.mascot { position:absolute; width:100px; right:-13px; top:50%; transform:translateY(-50%); }
+.mascot svg { display:block; width:100%; }
+@media(max-width:370px) {
+  .heading { padding-right:68px; }
+  .heading h1 { font-size:25px; }
+  .mascot { width:82px; right:-10px; }
+}

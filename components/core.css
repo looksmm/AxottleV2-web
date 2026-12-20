@@ -299,3 +299,90 @@
   border-radius: 16px;
   overflow-wrap: anywhere;
 }
+
+/* Shared spacing and interaction states for project and administration views. */
+.core-content { min-width: 0; overflow-wrap: anywhere; }
+.core-content :is(input,textarea,select,fieldset,form) { min-width:0; }
+.core-content :is(h1,h2,h3) { text-wrap: pretty; }
+.core-content :is(a,button):focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+.core-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+.core-shortcuts:empty { display: none; }
+.core-shortcuts a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 580;
+  padding: 18px;
+  border-radius: var(--axo-radius-lg);
+  border: 1px solid var(--axo-border);
+  background: var(--axo-surface);
+}
+.core-shortcuts svg:first-child {
+  background: var(--axo-accent-soft);
+  border-radius: var(--axo-radius-sm);
+  color: var(--axo-accent);
+  width: 40px;
+  height: 40px;
+  padding: 10px;
+}
+.core-shortcuts svg:last-child { color:var(--axo-text-muted); margin-inline-start:auto; width:17px; }
+.core-project-tile { min-width:0; }
+.core-project-tile h2 { overflow-wrap:anywhere; }
+.core-project-tile[data-current=true], .core-shortcuts a:hover {
+  border-color:color-mix(in srgb,var(--axo-accent) 48%,var(--axo-border));
+  background:linear-gradient(110deg,var(--axo-surface),color-mix(in srgb,var(--axo-accent) 4%,var(--axo-surface)));
+}
+.core-content .core-editor-tools {
+  background: radial-gradient(circle,color-mix(in srgb,var(--axo-accent) 12%,transparent) 1px,transparent 1.3px) right 30% center/14px 14px,
+    linear-gradient(110deg,var(--axo-surface),color-mix(in srgb,var(--axo-accent) 5%,var(--axo-surface)));
+  padding: 12px 16px;
+  border-radius: var(--axo-radius-lg);
+  border:1px solid var(--axo-border);
+}
+.core-editor-tools > h1 { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.core-content .axo-ext-card { border-radius:var(--axo-radius-lg); min-width:0; }
+.core-content .axo-ext-card > h2 { font-size:17px; font-weight:620; letter-spacing:-.02em; }
+.core-content .axo-ext-card + .axo-ext-card { margin-top:16px; }
+.core-table th { letter-spacing:.01em; font-weight:560; }
+.core-table tbody tr { transition:background-color .15s ease-out; }
+.core-table th, .core-table td { padding-inline:clamp(12px,1.35vw,22px); }
+.core-table td > button + button { margin-inline-start:6px; }
+.core-content [data-axo-card] { min-width:0; }
+.core-content [data-axo-card] [data-axo-title] {
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px;
+}
+.core-content [data-axo-title] > * { max-width:100%; min-width:0; }
+.core-content [data-axo-title] > div:first-child { flex: 1 1 180px; }
+.core-content [data-axo-title] > div:only-child { flex:1 1 100%; }
+.core-content [data-axo-title] svg { flex:none; }
+.core-content [data-axo-title] > div:first-child > div:first-child { letter-spacing:-.018em; }
+.core-content [data-section-art] + .axo-panel-editor { display:block; margin-top:16px; }
+.core-content [data-section-art] + .axo-panel-editor > header > div:first-child,
+.core-content [data-section-art] + .axo-panel-editor > .stack > header > div:first-child,
+.core-content [data-section-art] + .axo-panel-editor > h1 { display:none; }
+.core-content [data-section-art] + .axo-panel-editor > header > div:last-child,
+.core-content [data-section-art] + .axo-panel-editor > .stack > header .actions { display:flex; flex-wrap:wrap; gap:10px; }
+.core-content .axo-panel-editor :is(header,section,fieldset,.stack) { min-width:0; }
+.core-content .axo-panel-editor header button { max-width:100%; white-space: normal; height:auto; min-height:40px; }
+@media (max-width:640px) {
+  .core-content .axo-ext-card { padding:16px; }
+  .core-content [data-axo-card] { max-width:100%; }
+  .core-content .core-editor-tools { padding:12px; }
+  .core-content .core-editor-tools h1 { flex:1 1 60%; }
+  .core-content .axo-ext-card input:not([type=checkbox]) { max-width:100%; }
+  .core-content .axo-ext-card .flex { flex-wrap:wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .core-content *, .core-nav a { transition-duration:0s; }
+}

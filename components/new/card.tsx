@@ -41,6 +41,7 @@ export const Card = forwardRef<HTMLDivElement, CardProps>(function Card(
   return (
     <motion.div
       ref={ref}
+      data-axo-card={variant}
       className={cn(
         theme.cardBase,
         variants[variant],
@@ -67,7 +68,7 @@ export function CardHeader({
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-start justify-between gap-4 mb-4", className)}>
+    <div data-axo-title="" className={cn("flex items-start justify-between gap-4 mb-4", className)}>
       <div className="min-w-0">
         <div className={theme.cardHeading}>
           {title}

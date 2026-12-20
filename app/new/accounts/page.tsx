@@ -204,7 +204,7 @@ export default function Accounts() {
   );
   return (
     <>
-      <PageHeader
+      <PageHeader art="people"
         title={text("Пользователи", "Users")}
         description={text(
           "Аккаунты команды, проекты и права доступа",

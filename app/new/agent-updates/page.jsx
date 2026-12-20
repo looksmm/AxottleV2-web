@@ -1,4 +1,5 @@
 'use client';
+import { SectionIntro } from "@/components/new/section-intro";
 import React, { useEffect, useState, useRef } from 'react';
 import { useSession } from '@/lib/state';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
@@ -93,12 +94,13 @@ function Updates({ project, edit }) {
       <a className="text-sm text-[var(--axo-text-muted)]" href="/new/nodes">
         ← Ноды
       </a>
-      <div className="flex items-center flex-wrap gap-2">
-        <h1 className="font-semibold text-xl mr-auto">Обновления агентов</h1>
+      <SectionIntro art="server" title="Обновления агентов"
+        description={data?.release ? "Доступная версия · " + data.release.version : "Проверьте доступность подписанных сборок для каждой ноды."}
+        actions={
         <Button disabled={busy} variant="outline" onClick={() => load()}>
           Обновить
         </Button>
-      </div>
+      } />
       {error && <p role="alert">{error}</p>}
       {data && (
         <>

@@ -129,3 +129,22 @@
     transition: none;
   }
 }
+.nav {
+  gap: 5px;
+  padding: 5px;
+  box-shadow: var(--axo-shadow-sm);
+}
+.nav > :is(a,button) {
+  max-width: 100%;
+  min-height: 38px;
+  font-size: 14px;
+  letter-spacing: -.01em;
+}
+.nav > :is([aria-pressed='true'], [aria-current='page'], [aria-selected='true']) {
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--axo-accent) 14%,transparent);
+}
+@media (max-width:640px) {
+  .nav { width:100%; gap:4px; padding:4px; }
+  .nav > :is(a,button) { font-size:13px; padding-inline:9px; gap:6px; flex-grow:1; min-height:40px; }
+}

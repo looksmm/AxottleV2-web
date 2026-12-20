@@ -715,3 +715,6 @@ button.event:hover {
   outline: 2px solid var(--axo-accent);
   outline-offset: 2px;
 }
+.title { display:inline-flex; min-width:0; max-width:100%; }
+.title button { min-width:0; align-items:center; display:inline-flex; gap:9px; }
+.actions { flex-wrap:wrap; justify-content:flex-start; max-width:100%; }

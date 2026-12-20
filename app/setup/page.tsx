@@ -1,4 +1,5 @@
 "use client";
+import { SectionIntro } from "@/components/new/section-intro";
 import { productName } from "@/lib/brand";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/new/button";
@@ -116,16 +117,13 @@ export default function Setup() {
   }
   return (
     <div className="grid min-h-dvh place-items-center p-6">
-      <div className="text-center">
-        <img
-          src={uiAsset("/logo.png")}
-          alt=""
-          className="mx-auto mb-4 h-20 w-20"
-        />
-        <h1 className="axo-brand-wordmark mb-5">{productName}</h1>
-        <Button onClick={() => setOpen(true)}>
-          {text("Начать настройку", `Set up ${productName}`)}
-        </Button>
+      <div className="max-w-3xl w-full">
+        <SectionIntro art="home" context={productName}
+          title={text("Первый запуск","First launch")}
+          description={text("Подготовьте код установки и создайте аккаунт владельца панели.", "Have your setup code ready to create the panel owner account.")}
+          actions={<Button onClick={() => setOpen(true)}>
+            {text("Начать настройку", `Set up ${productName}`)}
+          </Button>} />
       </div>
       <WizardDialog
         open={open}

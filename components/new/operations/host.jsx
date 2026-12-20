@@ -1,4 +1,5 @@
 'use client';
+import { SectionIntro } from "@/components/new/section-intro";
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Defense } from './defense';
@@ -121,7 +122,7 @@ export function Tabs({ items, value, onChange, label }) {
   }
   return (
     <SectionNav role="tablist" aria-label={label} onKeyDown={move}>
-      {items.map(({ value: key, icon: Icon, disabled, label }) => (
+      {items.map(({ value: key, icon: Icon, disabled, label, badge }) => (
         <button
           type="button"
           role="tab"
@@ -132,7 +133,7 @@ export function Tabs({ items, value, onChange, label }) {
           onClick={() => onChange(key)}
         >
           {Icon && <Icon aria-hidden size={16} />}
-          {label}
+          {label}{badge}
         </button>
       ))}
     </SectionNav>
@@ -142,6 +143,7 @@ const Badge = ({ children }) => (
   <span className="text-xs px-2 py-1 bg-[var(--axo-surface-2)] rounded-full">{children}</span>
 );
 const ui = {
+  SectionIntro,
   React,
   Button,
   Card,
@@ -202,6 +204,12 @@ export function Operations({ section = '', id = '', title, general, auth }) {
     telegram: can('settings.view') || can('settings.manage'),
   };
   const labels = { updates: t('Обновления', 'Updates'), general: t('Общие', 'General'), auth: t('Вход', 'Sign-in') };
+  const descriptions = {
+    health: ['pulse', t('Периодичность проверок, таймауты и условия оповещения о сбоях.', 'Set check intervals, timeouts and incident alerts.')],
+    probes: ['globe', t('Внешние проверки соединения из разных точек сети.', 'Check connectivity from external locations.')],
+    telegram: ['mail', t('Выберите получателей и события, о которых сообщит бот.', 'Choose recipients and the events the bot will report.')],
+    abuse: ['shield', t('Порог срабатывания правил и действия при подозрительной активности.', 'Set rule thresholds and actions for suspicious activity.')],
+  };
   const items = Object.entries(settingsIcons)
     .filter(([k]) => allow[k])
     .map(([value, icon]) => ({ value, icon, label: labels[value] || definitions[value][0] }));
@@ -215,9 +223,12 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   };
   return (
     <>
-      {!section && <Header title={title} actions={v === 'health' ? <div ref={setActions} /> : null} />}
+      {!section && <Header title={title} />}
       <section className="min-w-0 space-y-5">
         {!section && <Tabs items={items} label={title} value={v} onChange={navigate} />}
+        {descriptions[v] && <SectionIntro compact nested art={descriptions[v][0]}
+          title={definitions[v][0]} description={descriptions[v][1]}
+          actions={v === 'health' ? <div ref={setActions} /> : null} />}
         {v === 'general' ? (
           general
         ) : v === 'updates' ? (

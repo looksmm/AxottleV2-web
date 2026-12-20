@@ -1,3 +1,4 @@
+import { SectionIntro } from "@/components/new/section-intro";
 // The same React tree, project scope and shared controls as the host application.
 export function createWorkspace({
   React,
@@ -280,14 +281,18 @@ export function createWorkspace({
     return (
       <section className="space-y-4" data-engine-screen={mode}>
         {mode !== 'nodes' && (
-          <div className="axo-studio-bar">
-            <h1 className="text-xl font-semibold">
-              {{ auth: 'Способы входа', mcp: 'Доступ MCP', backups: 'Резервные копии' }[mode]}
-            </h1>
+          <SectionIntro
+            compact={mode === 'auth'} nested={mode === 'auth'}
+            art={{ auth:'key', mcp:'key', backups:'box' }[mode]}
+            title={{ auth: 'Способы входа', mcp: 'Доступ MCP', backups: 'Резервные копии' }[mode]}
+            description={mode === 'auth' ? 'Подключение Telegram и управление входом в панель.'
+              : mode === 'backups' ? 'Создайте архив перед изменением настроек или выберите точку восстановления.'
+              : 'Ключи для подключения инструментов к выбранному проекту.'}
+            actions={
             <Button variant="outline" type="button" disabled={busy} onClick={refresh}>
               Обновить
             </Button>
-          </div>
+          } />
         )}
         {error && !confirm && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}

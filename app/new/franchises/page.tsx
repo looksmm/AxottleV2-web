@@ -1,4 +1,5 @@
 "use client";
+import { SectionIntro, Facts } from "@/components/new/section-intro";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -77,6 +78,7 @@ const tabs = [
   "История",
   "Оформление",
 ];
+const tabArt = ["shop", "wallet", "key", "wallet", "globe", "mail", "server", "book", "paint"] as const;
 const sectionKeys = ["overview", "plans", "merchants", "payouts", "domain", "telegram", "nodes", "history", "design"];
 const glyphs = [
   ChartColumn,
@@ -479,51 +481,23 @@ function Workspace({ pid }: { pid: string }) {
     return (
       <div className={s.root} data-franchises>
         <link rel="stylesheet" href="/assets/franchise/typography.css" />
-        <div className={s.spread}>
-          <h1>Франшизы</h1>
-          <div className={s.row}>
-            {reload}
-            {list.canBill && (
-              <Button
-                leftIcon={<Plus size={17} />}
-                onClick={() => open(undefined, 0)}
-              >
+        <SectionIntro art="shop" title="Франшизы"
+          context={list.items.length ? "Запущено ботов · " + list.items.filter(i => i.Running).length + " из " + list.items.length : undefined}
+          description={!list.canBill ? "Просмотр проекта. Для изменений войдите под главным администратором панели." :
+            !list.items.length ? "Создайте первую франшизу и свяжите её с ботом Telegram." : undefined}
+          actions={<>{reload}{list.canBill && (
+              <Button leftIcon={<Plus size={17} />} onClick={() => open(undefined, 0)}>
                 Новая франшиза
               </Button>
-            )}
-          </div>
-        </div>
+          )}</>}
+          footer={list.canBill && <Facts items={[
+            ["Новых клиентов за 30 дней", complete ? values.reduce((n,x) => n+x.NewClients,0) : "—"],
+            ["Продажи сайта за всё время", complete ? money(values.reduce((n,x) => n+x.RUB,0)) : "—"],
+            ["К выплате · сайт", complete ? money(due("RUB")) : "—"],
+            ["Активных подписок", complete ? values.reduce((n,x) => n+x.Active,0) : "—"],
+          ]} />}
+        />
         {msg}
-        {list.canBill ? (
-          <div className={s.stats}>
-            <Stat
-              name="Новых клиентов за 30 дней"
-              value={
-                complete ? values.reduce((n, x) => n + x.NewClients, 0) : "—"
-              }
-            />
-            <Stat
-              name="Продажи сайта"
-              value={
-                complete ? money(values.reduce((n, x) => n + x.RUB, 0)) : "—"
-              }
-              detail="За всё время"
-            />
-            <Stat
-              name="К выплате · сайт"
-              value={complete ? money(due("RUB")) : "—"}
-            />
-            <Stat
-              name="Активных подписок"
-              value={complete ? values.reduce((n, x) => n + x.Active, 0) : "—"}
-            />
-          </div>
-        ) : (
-          <p>
-            Просмотр проекта. Для изменений войдите под главным администратором
-            панели.
-          </p>
-        )}
         {list.canBill && <Payouts pid={pid} list={list} refresh={() => refresh()} />}
         <Input
           placeholder="Поиск по франшизам"
@@ -687,7 +661,7 @@ function Workspace({ pid }: { pid: string }) {
     <PanelEditor project={pid} tag="div" hasChanges={dirty || waiting}>
       <div className={s.root} data-franchises>
         <link rel="stylesheet" href="/assets/franchise/typography.css" />
-        <div className={s.spread}>
+        <div className={s.editorBar}>
           <Button
             variant="ghost"
             leftIcon={<ArrowLeft size={17} />}
@@ -704,39 +678,38 @@ function Workspace({ pid }: { pid: string }) {
           >
             Все франшизы
           </Button>
-          <div className={s.row}>
-            {item && !dirty && tab !== 8 && reload}
-            {editable && (
-              <>
+          {item && !dirty && tab !== 8 && <div className={s.readAgain}>{reload}</div>}
+          {editable && (
+            <div className={s.editorActions}>
                 <Button
                   variant="outline"
+                  aria-label="Сохранить черновик"
                   loading={pendingAction === "save"}
                   disabled={
                     waiting || (!dirty && !!item) || !config.Name.trim()
                   }
                   onClick={() => run("save")}
                 >
-                  Сохранить черновик
+                  <span>Сохранить<span className={s.detail}> черновик</span></span>
                 </Button>
                 {item && (
                   <Button
+                    aria-label="Опубликовать бота"
                     loading={pendingAction === "publish"}
                     disabled={
                       waiting || (!dirty && published) || !config.Name.trim()
                     }
                     onClick={() => run("publish")}
                   >
-                    Опубликовать бота
+                    <span>Опубликовать<span className={s.detail}> бота</span></span>
                   </Button>
                 )}
-              </>
-            )}
-          </div>
+            </div>
+          )}
         </div>
-        <div className={s.spread}>
-          <div>
-            <h1>{config.Name || "Новая франшиза"}</h1>
-            <small>
+        <SectionIntro compact art={tabArt[tab]} title={config.Name || "Новая франшиза"}
+          context={<>{tabs[tab]}{item && <State item={item} />}</>}
+          description={<>
               {item?.Username ? "@" + item.Username + " · " : ""}
               {pendingAction === "save"
                 ? "Сохраняем черновик…"
@@ -752,10 +725,8 @@ function Workspace({ pid }: { pid: string }) {
                             ? "у клиентов версия " + item.Published
                             : "бот не запущен")
                         : "Новый черновик"}
-            </small>
-          </div>
-          {item && <State item={item} />}
-        </div>
+          </>}
+        />
         {item?.Fault && <div className={s.warn}>{item.Fault}</div>}
         <SectionNav>
           {[0, 1, 2, 3, 4, 5, 8, 6, 7].map((i) => {

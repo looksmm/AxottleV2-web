@@ -16,7 +16,7 @@ function agentHint(n, t) {
   return n.host;
 }
 
-function Availability({ React, api, Card, Title, Button, id }) {
+function Availability({ React, api, SectionIntro, Card, Title, Button, id }) {
   const h = React.createElement,
     ru = (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ru');
   const t = (r, e) => (ru ? r : e);
@@ -115,7 +115,12 @@ function Availability({ React, api, Card, Title, Button, id }) {
           }[n.signal.status] || t('Недостаточно данных', 'Insufficient data');
   const badge = (n) => tone(n.stale ? 'unknown' : n.signal.status, signal(n));
   if (!id)
-    return card(
+    return stack(h(SectionIntro, {
+      title: heading, art: 'pulse',
+      context: view.scheduler ? t('Проверки включены', 'Checks enabled') : t('Проверки приостановлены','Checks paused'),
+      description: t('Управляемых нод', 'Managed nodes') + ' · ' + view.nodes.length,
+      actions: button(t('Обновить', 'Refresh'), retry),
+    }), card(
       t('Агенты Axottle', 'Axottle agents'),
       t(
         'Автоматически подключаются управляемые ноды текущего проекта. Расписание и уведомления настраиваются в Health.',
@@ -145,7 +150,7 @@ function Availability({ React, api, Card, Title, Button, id }) {
           badge(n),
         ),
       ),
-    );
+    ));
   const n = view.nodes[0],
     src = n.sources || {},
     hist = n.history || [];

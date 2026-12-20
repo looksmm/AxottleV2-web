@@ -20,6 +20,7 @@ function Readiness({ React, api, project, manage, ui }) {
   const base = '/api/v1/security/readiness';
   async function load() {
     const data = await api.get(base);
+    if (!Array.isArray(data?.nodes)) throw Error(t('Нет отчёта. Обновите данные.', 'Could not load report.'));
     if (data.project !== project) throw Error(t('Проект изменился', 'Project changed'));
     set(data);
   }
@@ -297,7 +298,7 @@ function Readiness({ React, api, project, manage, ui }) {
   );
 }
 
-function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, Traffic, Defense }) {
+function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, Button, Card, Title, Traffic, Defense }) {
   const h = React.createElement,
     ru = document.documentElement.lang.toLowerCase().startsWith('ru'),
     t = (r, e) => (ru ? r : e);
@@ -514,11 +515,14 @@ function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, 
       !nodes.some((n) => n.online && n.check_status !== 'pending' && n.egress !== 'pending'),
       'primary',
     );
-  const head = h(Header, {
+  const icons = {
+    nodes: 'server', server: 'shield', traffic: 'pulse', readiness: 'book', egress: 'network',
+    cases: 'folder', signals: 'pulse', infra: 'server', policy: 'settings',
+  };
+  const head = h(SectionIntro, {
     title: t('Безопасность', 'Security'),
-    description: Traffic
-      ? t('Защита сервера, трафик панели и проверки агентов', 'Server protection, panel traffic and agent checks')
-      : t('Проверки агентов и события Anti-abuse', 'Agent checks and Anti-abuse activity'),
+    art: icons[current], compact: true,
+    description: menu.find((m) => m.value === current)?.label,
     actions: !ownerTab && row(btn(t('Обновить', 'Refresh'), refreshed), can_check && checkAll()),
   });
   const metrics = h(
@@ -764,7 +768,7 @@ function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, 
       card(
         t('Покрытие Anti-abuse', 'Anti-abuse coverage'),
         t('Источники данных по нодам', 'Node data sources'),
-        runtimeState === 'current'
+        runtimeState === 'current' && Array.isArray(runtime.nodes)
           ? runtime.nodes.map((n) =>
               row(
                 h('strong', null, n.name),
@@ -826,7 +830,7 @@ function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, 
   function events() {
     const signal = current === 'signals',
       group = signal ? data.signals : data.incidents;
-    if (!group) return card(missing, '', btn(t('Повторить', 'Retry'), load));
+    if (!Array.isArray(group?.items)) return card(missing, '', btn(t('Повторить', 'Retry'), load));
     const list = group.items.filter((i) =>
       [i.title, i.node_name, i.user_username, i.signal_type, i.summary, i.status]
         .join(' ')
@@ -929,7 +933,7 @@ function SecurityCenter({ React, api, Header, Tabs, Badge, Button, Card, Title, 
   }
   return h(
     'div',
-    { className: 'max-w-[1400px] mx-auto lg:px-6 lg:py-6 sc-stack' },
+    { className: 'mx-auto sc-stack' },
 
     head,
     !ownerTab && metrics,

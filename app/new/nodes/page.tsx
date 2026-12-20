@@ -122,7 +122,7 @@ function ProjectNodes({ project }: { project: string }) {
   }
   const status: Record<string, string> = { imported: t("Ожидает подключения","Ready to enroll"), online: t("На связи", "Online"), offline: t("Нет связи", "Offline"), pending: t("Ожидает агента", "Awaiting agent"), expired: t("Токен истёк", "Invitation expired") };
   return <>
-    <PageHeader title={t("Ноды", "Nodes")} />
+    <PageHeader art="server" title={t("Ноды", "Nodes")} />
     {error && <p role="alert">{error}</p>}
     {session.can("nodes.create") && <Card className="mb-4 p-4">
       <form className="flex flex-wrap items-end gap-3" onSubmit={create}>
