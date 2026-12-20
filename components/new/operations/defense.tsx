@@ -10,6 +10,7 @@ import { pollVisible } from './poll.cjs';
 import s from './defense.module.css';
 
 type Settings = {
+  protection_paused: boolean;
   revision: number;
   login_rps: number;
   api_rps: number;
@@ -211,7 +212,12 @@ export function Defense() {
     ),
     sent: t('Последнее оповещение доставлено.', 'Last alert delivered.'),
   };
-  const fields: [Exclude<keyof Settings, 'revision' | 'telegram'>, string, number, number][] = [
+  const fields: [
+    Exclude<keyof Settings, 'revision' | 'telegram' | 'protection_paused'>,
+    string,
+    number,
+    number,
+  ][] = [
     ['login_rps', t('Вход и первичная настройка', 'Login and setup'), 1, 5],
     ['api_rps', 'API', 5, 120],
     ['web_rps', t('Страницы и файлы', 'Pages and files'), 10, 200],
@@ -286,6 +292,14 @@ export function Defense() {
         </div>
         {reload}
       </div>
+      {settings.protection_paused && (
+        <p className={s.warn}>
+          {t('Автозащита на паузе. Мониторинг продолжается.', 'Protection is paused. Monitoring continues.')}
+          <a className="underline" href="/new/settings?tab=general">
+            {t('Настройки', 'Settings')}
+          </a>
+        </p>
+      )}
       {!data.storage_ok && (
         <p className={s.warn} role="alert">
           {t(

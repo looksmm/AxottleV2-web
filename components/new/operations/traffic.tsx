@@ -20,6 +20,7 @@ type Counters = {
 };
 type Period = Counters & { at: number };
 type Report = {
+  protection_paused: boolean;
   at: number;
   since: number;
   last_minute: Counters;
@@ -234,13 +235,15 @@ export function PanelTraffic() {
                 </span>
               </div>
               <p>
-                {g.per_second
-                  ? t('На источник', 'Per source') +
-                    ' · ' +
-                    g.per_second +
-                    t(' в секунду, запас ', '/s, burst ') +
-                    g.burst
-                  : t('Только наблюдение', 'Monitor only')}
+                {report.protection_paused && ['web', 'login', 'api'].includes(g.name)
+                  ? t('Лимит на источник приостановлен', 'Per-source limit paused')
+                  : g.per_second
+                    ? t('На источник', 'Per source') +
+                      ' · ' +
+                      g.per_second +
+                      t(' в секунду, запас ', '/s, burst ') +
+                      g.burst
+                    : t('Только наблюдение', 'Monitor only')}
                 {g.max_active > 0 && (
                   <>
                     {' '}

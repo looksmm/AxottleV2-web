@@ -1,5 +1,6 @@
 "use client";
 import { productName } from "@/lib/brand";
+import { Protection } from "@/components/new/operations/protection";
 import { Updates } from "@/components/new/operations/updates";
 import { Operations, Tabs } from "@/components/new/operations/host";
 import { SignInMethods } from "@/components/new/workspace/embedded";
@@ -86,6 +87,9 @@ export default function Settings() {
   ];
   const general = (
     <div className="grid gap-5 lg:grid-cols-2">
+      {session.me?.is_bootstrap_superuser && (
+        <div className="min-w-0 lg:col-span-2"><Protection /></div>
+      )}
       <Card>
         <CardHeader title={text("Общие настройки", "General preferences")} />
         {!session.can("settings.view") ? (

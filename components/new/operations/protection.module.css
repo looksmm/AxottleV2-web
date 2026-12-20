@@ -1,0 +1,137 @@
+.root {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.heading,
+.name,
+.toggle,
+.line,
+.root a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.heading,
+.line {
+  flex-wrap: wrap;
+}
+.heading {
+  justify-content: space-between;
+}
+.name svg {
+  flex: none;
+}
+.name h2 {
+  font-size: 17px;
+  font-weight: 630;
+}
+.root p,
+.line span {
+  font-size: 13px;
+  color: var(--axo-text-muted);
+  line-height: 1.55;
+}
+.root a {
+  color: var(--axo-accent);
+  font-weight: 550;
+  gap: 3px;
+}
+.good {
+  color: var(--axo-status-ok);
+}
+.attention,
+.root p[role='alert'] {
+  color: var(--axo-status-warn);
+}
+.toggle {
+  font-size: 13px;
+  font-weight: 550;
+  gap: 12px;
+  min-height: 36px;
+}
+.switch {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  cursor: pointer;
+  width: 46px;
+  height: 26px;
+  border-radius: 20px;
+  background: var(--axo-text-muted);
+  padding: 3px;
+}
+.switch[aria-checked='true'] {
+  background: var(--axo-status-ok);
+}
+.switch span {
+  background: #fff;
+  box-shadow: 0 1px 3px #0002;
+  border-radius: 50%;
+  width: 20px;
+  height: 20px;
+  transition: transform 0.15s ease;
+}
+.switch[aria-checked='true'] span {
+  transform: translateX(20px);
+}
+.switch:focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+.switch:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.status {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--axo-divider);
+  border-bottom: 1px solid var(--axo-divider);
+}
+.status b,
+.confirm b {
+  font-weight: 560;
+}
+.confirm {
+  display: grid;
+  gap: 9px;
+  padding: 14px;
+  background: var(--axo-surface-2);
+  border: 1px solid var(--axo-status-warn);
+  border-radius: var(--axo-radius-md);
+}
+@container (max-width:680px) {
+  .status {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .toggle {
+    justify-content: space-between;
+  }
+  .line {
+    gap: 7px;
+  }
+}
+@container (max-width:410px) {
+  .toggle {
+    width: 100%;
+  }
+  .name h2 {
+    font-size: 16px;
+  }
+  .status {
+    font-size: 13px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch span {
+    transition: none;
+  }
+}
