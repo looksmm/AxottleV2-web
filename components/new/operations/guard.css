@@ -1,0 +1,204 @@
+/* Security → Egress Guard and Infrastructure */
+.sg-root {
+  container: sg-root / inline-size;
+  color: var(--axo-text);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sg-root :where(div, section, article, header, dl, dt, dd, span, h2, h3, ul, li, code, button, details, summary) {
+  min-width: 0;
+}
+.sg-root,
+.sg-card,
+.sg-stack,
+.eg-rules,
+.eg-rule,
+.eg-sides dd,
+.if-records {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+}
+.sg-card {
+  container: sg-card / inline-size;
+  padding: var(--axo-section-gap);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  background: var(--axo-surface);
+  box-shadow: var(--axo-shadow-sm);
+}
+.sg-stack,
+.eg-rules,
+.eg-rule {
+  gap: 12px;
+}
+.sg-line,
+.sg-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.sg-line {
+  justify-content: space-between;
+}
+.sg-root :is(h2, h3) {
+  font-size: 18px;
+  font-weight: 620;
+  line-height: 1.3;
+}
+.sg-root .if-record h3 {
+  font-size: 16px;
+}
+.sg-note,
+.sg-root dt,
+.sg-root time {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+}
+.sg-root :is(button, summary, a) {
+  max-width: 100%;
+  height: auto;
+  min-height: 40px;
+  padding-block: 9px;
+  white-space: normal;
+}
+.sg-root :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+.sg-root :is(a, summary) {
+  color: var(--axo-accent);
+  font-weight: 570;
+  cursor: pointer;
+}
+.sg-root :is(a, summary):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.sg-root :is(.sg-line, .sg-group) > span {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 24px;
+  padding-block: 3px;
+}
+.sg-panel,
+.sg-warning,
+.sg-stats > div,
+.eg-rule {
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-sm);
+  padding: 14px;
+}
+.sg-warning,
+.sg-root .sg-line[role="alert"] {
+  padding: 12px 14px;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-status-warn-soft);
+}
+.sg-stats,
+.eg-sides,
+.if-facts,
+.if-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.sg-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.sg-stats > div {
+  display: grid;
+  align-content: space-between;
+  gap: 6px;
+}
+.sg-stats dd {
+  font-size: 22px;
+  font-weight: 600;
+}
+.eg-rule {
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+}
+.eg-rule[data-diff="missing"],
+.eg-rule[data-diff="extra"],
+.eg-rule[data-diff="changed"] {
+  border-inline-start: 3px solid var(--axo-status-warn);
+}
+.eg-rule code {
+  white-space: normal;
+  font-size: 13px;
+}
+.eg-rule .sg-line code {
+  font-weight: 600;
+}
+.eg-sides > :only-child {
+  grid-column: 1 / -1;
+}
+.eg-sides dd {
+  gap: 4px;
+  margin-top: 6px;
+}
+.eg-node summary {
+  margin-bottom: 12px;
+  width: fit-content;
+}
+.if-pair {
+  gap: 16px;
+  align-items: start;
+}
+.if-node .if-facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.if-facts dd {
+  margin-top: 4px;
+  font-weight: 550;
+}
+.if-facts [data-threshold="true"] span {
+  display: block;
+  margin-top: 4px;
+  color: var(--axo-status-warn);
+  font-size: 13px;
+}
+.if-record {
+  border-top: 1px solid var(--axo-border);
+  padding-top: 16px;
+}
+@container sg-root (max-width: 810px) {
+  .if-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container sg-card (max-width: 650px) {
+  .sg-stats,
+  .if-node .if-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container sg-card (max-width: 440px) {
+  .sg-stats,
+  .if-facts,
+  .if-node .if-facts,
+  .eg-sides {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sg-stats > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    gap: 12px;
+  }
+  .sg-stats dd {
+    font-size: 17px;
+    flex-shrink: 0;
+  }
+  .sg-line > button,
+  .sg-group > button {
+    width: 100%;
+  }
+}

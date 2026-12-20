@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { SecurityCenter } = require('../components/new/operations/security.cjs');
+const { SecurityEvents } = require('../components/new/operations/events.cjs');
+const { currentRuntime, SecurityCenter } = require('../components/new/operations/security.cjs');
 
 const checked = '2026-12-19T13:40:00Z';
 const compared = '2026-12-19T13:42:00Z';
@@ -546,7 +547,7 @@ test('manual refresh during a pending poll loads fresh Anti-abuse data once and 
     const result = await get(path);
     if (path.endsWith('/overview')) await promise;
     if (path.endsWith('/summary')) return { open_incidents: items.length, signals_24h: 3 };
-    if (path.endsWith('/incidents')) return { total: items.length, items: [...items] };
+    if (path.endsWith('/incidents?view=items')) return { total: items.length, items: [...items] };
     return result;
   };
   const initial = await render();
@@ -557,16 +558,16 @@ test('manual refresh during a pending poll loads fresh Anti-abuse data once and 
   const refresh = button(actions(await render()), 'Обновить');
   assert.equal(refresh.props.disabled, false);
   refresh.props.onClick();
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 5);
   resolve();
   const refreshed = await pending;
   assert.match(text(stats(refreshed).at(-1)), /Открытые инциденты 2 /);
-  assert.deepEqual(calls.slice(8), calls.slice(0, 8));
+  assert.deepEqual(calls.slice(4), calls.slice(0, 4));
   assert.deepEqual(selected(editor(refreshed)), ['60 мин']);
   byType(refreshed, 'Tabs')[0].props.onChange('cases');
   const cases = await tick(3500);
-  assert.deepEqual(byType(cases, 'Title').map((el) => el.props.title), items.map((item) => item.title));
-  assert.equal(calls.length, 17);
+  assert.deepEqual(byType(cases, SecurityEvents)[0].props.group.items, items);
+  assert.equal(calls.length, 10);
 });
 
 test('a cadence change in a hidden tab refreshes permissions immediately on return', async (t) => {
@@ -593,7 +594,7 @@ test('a cadence change in a hidden tab refreshes permissions immediately on retu
 });
 
 for (const tab of ['nodes', 'policy']) {
-  test(tab + ': revoked node access takes effect before a slow incident response', async (t) => {
+  test(tab + ': revoked node access takes effect before a slow summary response', async (t) => {
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
     location.searchParams.set('tab', tab);
@@ -606,7 +607,7 @@ for (const tab of ['nodes', 'policy']) {
     else button(editor(initial), '60 мин').props.onClick();
     const slow = Promise.withResolvers();
     const get = api.get;
-    api.get = path => path.endsWith('/signals') ? slow.promise : get(path);
+    api.get = path => path.endsWith('/summary') ? slow.promise : get(path);
     data.can_view = data.can_check = false;
     delete data.nodes;
     delete data.schedule;
@@ -628,6 +629,7 @@ for (const tab of ['nodes', 'policy']) {
 }
 
 test('the last fast poll refreshes incidents before switching to a 30 second delay', async (t) => {
+  location.searchParams.set('tab', 'cases');
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { calls, render, tick, data } = pollingScreen(t, [node('a', { check_status: 'pending' })], { abuse: true });
@@ -636,15 +638,16 @@ test('the last fast poll refreshes incidents before switching to a 30 second del
     now += 3500;
     if (i === 8) data.nodes = [node('a')];
     await tick(3500);
-    assert.equal(calls.filter(([, path]) => path.endsWith('/incidents')).length, i === 8 ? 2 : 1);
+    assert.equal(calls.filter(([, path]) => path.endsWith('/incidents?view=items')).length, i === 8 ? 2 : 1);
   }
 });
 
 test('a long node check keeps incident updates on the regular cadence', async (t) => {
+  location.searchParams.set('tab', 'cases');
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { calls, render, tick } = pollingScreen(t, [node('a', { check_status: 'pending' })], { abuse: true });
-  const incidents = () => calls.filter(([, path]) => path.endsWith('/incidents')).length;
+  const incidents = () => calls.filter(([, path]) => path.endsWith('/incidents?view=items')).length;
   await render();
   assert.equal(incidents(), 1);
   for (let i = 0; i < 10; i++) {
@@ -652,7 +655,7 @@ test('a long node check keeps incident updates on the regular cadence', async (t
     await tick(3500);
     assert.equal(incidents(), i < 8 ? 1 : 2);
   }
-  assert.equal(calls.length, 11 + 2 * 7); // 11 overviews and two full Anti-abuse updates.
+  assert.equal(calls.length, 11 + 2 * 2); // 11 overviews and two full Anti-abuse updates.
 });
 
 test('polling changes cadence without duplicate overview or abuse requests and keeps drafts across retries', async (t) => {
@@ -661,28 +664,28 @@ test('polling changes cadence without duplicate overview or abuse requests and k
   const overview = () => calls.filter(([, path]) => path.endsWith('/overview')).length;
   const initial = await render();
   assert.equal(overview(), 1);
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 4);
   button(editor(initial), '60 мин').props.onClick();
   data.nodes = [node('a', { check_status: 'pending', retry_status: 'queued' })];
   const pending = await tick(30000);
   assert.deepEqual(selected(editor(pending)), ['60 мин']);
   assert.equal(overview(), 2);
-  assert.equal(calls.length, 16);
+  assert.equal(calls.length, 8);
   const retry = await tick(3500);
   assert.equal(button(editor(retry), 'Сохранить').props.disabled, false);
-  assert.equal(calls.length, 17);
+  assert.equal(calls.length, 9);
   data.nodes = [node('a', { check_status: 'timeout', retry_status: 'exhausted' })];
   const done = await tick(3500);
   assert.deepEqual(selected(editor(done)), ['60 мин']);
   assert.equal(overview(), 4);
-  assert.equal(calls.length, 25); // Refresh incidents when the last fast check finishes.
+  assert.equal(calls.length, 13); // Refresh incidents when the last fast check finishes.
   data.schedule = { minutes: 180, revision: 'r3' };
   const changed = await tick(30000);
   assert.match(text(editor(changed)), /Действует Каждые 180 мин Не сохранено Каждые 60 мин/);
   assert.equal(button(editor(changed), 'Сохранить').props.disabled, true);
   assert.equal(byClass(changed, 'sc-schedule-conflict').length, 1);
   assert.equal(overview(), 5);
-  assert.equal(calls.length, 33);
+  assert.equal(calls.length, 17);
   assert.ok(calls.every(([method]) => method === 'GET'));
 });
 
@@ -773,4 +776,141 @@ test('node service state distinguishes a missing tool, an inactive service, and 
   assert.doesNotMatch(text(cards[1]), /утилита/);
   const english = screen([node('en', { ...caution, fail2ban_present: false })], {}, 'en');
   assert.match(text(english.cards[0]), /Inactive · tool not found/);
+});
+
+test('the overview clock can invalidate a previously fresh runtime while the next response is pending', () => {
+  const policy = { revision: 'r', monitor: { enabled: true, detector_interval_sec: 60 } };
+  const runtime = { revision: 'r', now: checked, at: checked };
+  assert.equal(currentRuntime(policy, runtime, compared), 'current');
+  assert.equal(currentRuntime(policy, runtime, '2026-12-19T13:42:01Z'), 'stale');
+  assert.equal(currentRuntime(policy, { ...runtime, now: '2026-12-19T13:38:00Z' }, checked), 'stale');
+  assert.equal(currentRuntime(policy, { ...runtime, now: null }, checked), 'stale');
+});
+
+const eventProps = (tree) => byType(tree, SecurityEvents)[0]?.props;
+const casesPage = (project = 'p', can_manage = true) => ({
+  project, items: [{ id: 'case-1', status: 'open' }], can_manage, total: 1,
+});
+
+test('read only the selected Anti-abuse section and discard a response for a previous tab', async (t) => {
+  const { calls, render, api } = pollingScreen(t, [node('n')], { abuse: true });
+  const slow = Promise.withResolvers();
+  let view = await render();
+  assert.deepEqual(calls.map(c => c[1]), ['/api/v1/security/overview', '/api/v1/abuse/summary']);
+  const get = api.get;
+  api.get = async path => {
+    await get(path);
+    if (path.endsWith('/incidents?view=items')) return slow.promise;
+    if (path.endsWith('/signals?view=items')) return { project: 'p', items: [], total: 0 };
+    return {};
+  };
+  const change = name => byType(view, 'Tabs')[0].props.onChange(name);
+  change('cases');
+  view = await render();
+  assert.equal(eventProps(view).group, undefined);
+  change('signals');
+  view = await render();
+  slow.resolve(casesPage());
+  view = await render();
+  assert.ok(eventProps(view).signal);
+  assert.deepEqual(eventProps(view).group.items, []);
+  assert.equal(calls.length, 4);
+  change('infra');
+  await render();
+  assert.deepEqual(calls.slice(4).map(c => c[1].split('/').at(-1)),
+    ['policy', 'runtime', 'service-identities', 'qos-overrides']);
+});
+
+test('the same unresolved list is reused and can revoke permissions across refreshes', async (t) => {
+  location.searchParams.set('tab', 'cases');
+  const { calls, render, api, tick } = pollingScreen(t, [node('n')], { abuse: true });
+  const get = api.get;
+  let reply = casesPage();
+  api.get = async path => path.includes('/incidents?') ? (await get(path), reply) : get(path);
+  const initial = await render();
+  assert.equal(eventProps(initial).group.can_manage, true);
+  const pending = Promise.withResolvers();
+  reply = pending.promise;
+  await tick(30000);
+  await tick(30000);
+  assert.equal(calls.filter(c => c[1].includes('/incidents?')).length, 2);
+  pending.resolve(casesPage('p', false));
+  const readOnly = eventProps(await render());
+  assert.equal(readOnly.group.can_manage, false);
+  assert.equal(await readOnly.onClose('case-1', { reason: 'checked', status: 'resolved' }), false);
+  assert.equal(calls.filter(c => c[0] === 'POST').length, 0);
+  reply = casesPage('other', true);
+  const other = eventProps(await tick(30000));
+  assert.equal(other.group, null);
+  assert.notEqual(other.key, readOnly.key);
+});
+
+test('decision is project scoped, survives a temporary outage and drops the editor on lost access', async (t) => {
+  location.searchParams.set('tab', 'cases');
+  const { api, render, calls, tick } = pollingScreen(t, [node('n')], { abuse: true });
+  const get = api.get;
+  let err = 0;
+  api.get = async path => {
+    if (path.includes('/incidents?')) return casesPage();
+    if (err && path.endsWith('/overview')) throw Object.assign(Error(), { status: err });
+    return get(path);
+  };
+  const editor = eventProps(await render());
+  assert.ok(editor.group.can_manage);
+  const body = { reason: 'checked', status: 'resolved' };
+  const post = api.post;
+  api.post = async (...args) => { await post(...args); throw Object.assign(Error(), { status: 503 }); };
+  err = 503;
+  assert.equal(await editor.onClose('case-1', body), false);
+  const outage = eventProps(await render());
+  assert.equal(outage.key, editor.key);
+  assert.equal(outage.group, null);
+  assert.equal(await outage.onClose('case-1', body), false);
+  err = 0;
+  const again = eventProps(await tick(30000));
+  assert.equal(again.key, editor.key);
+  api.post = async (...args) => {
+    await post(...args);
+    return { ok: true, id: 'case-1', status: 'resolved' };
+  };
+  assert.equal(await again.onClose('case-1', body), true);
+  assert.deepEqual(calls.filter(c => c[0] === 'POST'),
+    Array(2).fill(['POST', '/api/v1/abuse/incidents/case-1/close', body]));
+  err = 403;
+  assert.equal(eventProps(await tick(30000)), undefined);
+});
+
+test('the response must confirm the same incident and resolution before reporting success', async (t) => {
+  location.searchParams.set('tab', 'cases');
+  const { api, render } = pollingScreen(t, [node('n')], { abuse: true });
+  const get = api.get;
+  api.get = path => path.includes('/incidents?') ? Promise.resolve(casesPage()) : get(path);
+  const valid = { ok: true, id: 'case-1', status: 'resolved' };
+  for (const mismatch of [{ ok: false }, { id: 'other' }, { status: 'false_positive' }]) {
+    api.post = async () => ({ ...valid, ...mismatch });
+    const props = eventProps(await render());
+    assert.equal(await props.onClose('case-1', { status: 'resolved', reason: 'checked' }), false);
+    assert.match(text(await render()), /Сервер не подтвердил/);
+  }
+});
+
+test('a fast overview revokes incident management before the slow list arrives', async (t) => {
+  location.searchParams.set('tab', 'cases');
+  const { api, data, render, tick } = pollingScreen(t, [node('n', { check_status: 'pending' })],
+    { abuse: true, can_manage_incidents: true });
+  const slow = Promise.withResolvers();
+  let reply = casesPage();
+  const get = api.get;
+  api.get = path => path.includes('/incidents?') ? Promise.resolve(reply) : get(path);
+  const initial = await render();
+  assert.equal(eventProps(initial).group.can_manage, true);
+  reply = slow.promise;
+  button(actions(initial), 'Обновить').props.onClick();
+  await render();
+  data.can_manage_incidents = false;
+  const revoked = eventProps(await tick(3500));
+  assert.equal(revoked.group.can_manage, false);
+  assert.notEqual(revoked.key, eventProps(initial).key);
+  slow.resolve(casesPage());
+  assert.equal(eventProps(await render()).group.can_manage, false);
 });

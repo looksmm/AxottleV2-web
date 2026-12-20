@@ -32,13 +32,17 @@ export function useProjectAPI(project) {
     return () => ctrl.abort();
   }, [project]);
   return useMemo(() => {
-    const send = (path, body, method) => {
+    const send = (path, body, method, timeout) => {
       if (!project || sessionStorage.getItem('axo.workspace') !== project)
         return Promise.reject(Error('Проект изменился'));
-      return request(path.replace(/^\/api\/v1\//, ''), { method, body, project, signal: life.ctrl?.signal });
+      const scope = life.ctrl?.signal;
+      const signal = timeout && AbortSignal.timeout && AbortSignal.any
+        ? AbortSignal.any([scope, AbortSignal.timeout(timeout)].filter(Boolean))
+        : scope;
+      return request(path.replace(/^\/api\/v1\//, ''), { method, body, project, signal });
     };
     return {
-      get: (p) => send(p, undefined, 'GET'),
+      get: (p, options) => send(p, undefined, 'GET', options?.timeout),
       post: (p, b) => send(p, b, 'POST'),
       patch: (p, b) => send(p, b, 'PATCH'),
       put: (p, b) => send(p, b, 'PUT'),

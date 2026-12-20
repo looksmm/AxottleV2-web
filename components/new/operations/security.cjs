@@ -1,15 +1,20 @@
 'use strict';
 const { pollVisible } = require('./poll.cjs');
-function currentRuntime(policy, runtime) {
+function currentRuntime(policy, runtime, overviewNow) {
   if (!policy?.monitor?.enabled) return 'paused';
-  const age = Date.parse(runtime?.now) - Date.parse(runtime?.at);
-  return policy.revision === runtime?.revision &&
-    age >= -30000 &&
-    age <= (policy.monitor.detector_interval_sec + 60) * 1000
-    ? 'current'
-    : 'stale';
+  const measured = Date.parse(runtime?.at);
+  const reported = Date.parse(runtime?.now);
+  const latest = Date.parse(overviewNow);
+  const interval = policy.monitor.detector_interval_sec;
+  const age = Math.max(reported, Number.isFinite(latest) ? latest : reported) - measured;
+  return policy.revision != null && policy.revision === runtime?.revision &&
+    Number.isFinite(interval) && interval > 0 && reported - measured >= -30000 &&
+    age <= (interval + 60) * 1000 ? 'current' : 'stale';
 }
 
+const { SecurityEvents } = require('./events.cjs');
+const { Guard } = require('./guard.cjs');
+const { Infrastructure } = require('./infrastructure.cjs');
 const { ServiceRepair } = require('./repair.cjs');
 const { Readiness } = require('./readiness.cjs');
 
@@ -346,10 +351,9 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     [busy, lock] = React.useState(false),
     [failed, fail] = React.useState(false),
     [message, notify] = React.useState(''),
-    [edit, choose] = React.useState(null),
-    [query, search] = React.useState(''),
-    [action, select] = React.useState(null),
-    [why, reason] = React.useState('');
+    [edit, choose] = React.useState(null);
+  const target = React.useRef(tab);
+  const requests = React.useRef(new Map());
   const order = React.useRef(0);
   const inFlight = React.useRef(null);
   const lastFull = React.useRef(null);
@@ -359,6 +363,48 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   );
   const base = '/api/v1/security/',
     ab = '/api/v1/abuse/';
+  // The summary is shared by the tab badge and overview. Other lists are
+  // fetched only for their own tab. A slow list must not block node polling.
+  function sections(view) {
+    if (!view.abuse) return [];
+    const key = target.current;
+    if (key === 'infra') return ['summary', 'policy', 'runtime', 'service-identities', 'qos-overrides'];
+    if (key === 'policy') return ['summary', 'policy', 'runtime'];
+    if (key === 'signals') return ['summary', 'signals'];
+    if (key === 'cases' || (!view.can_view && !Defense && !Traffic)) return ['summary', 'incidents'];
+    return ['summary'];
+  }
+  function restrictIncidents(view) {
+    if (view.can_manage_incidents === false && view.incidents?.can_manage)
+      return { ...view, incidents: { ...view.incidents, can_manage: false } };
+    return view;
+  }
+  function loadDetails(view, names) {
+    const project = view.project;
+    for (const name of names) {
+      // Preserve a pending permission response across refreshes on the same tab.
+      // Auth, project, tab and write transitions invalidate outstanding reads.
+      if (requests.current.has(name)) continue;
+      const token = {};
+      requests.current.set(name, token);
+      const events = name === 'signals' || name === 'incidents';
+      const apply = (value, denied = false) => {
+        if (requests.current.get(name) !== token) return;
+        requests.current.delete(name);
+        set(prev => {
+          if (!prev?.abuse || prev.project !== project) return prev;
+          const next = { ...prev, [name]: value };
+          if (denied && events) next.eventsAccess = (prev.eventsAccess || 0) + 1;
+          return restrictIncidents(next);
+        });
+      };
+      // Older servers omit project and still return the legacy list shape.
+      api.get(ab + name + (events ? '?view=items' : ''), { timeout: 20000 }).then(result => {
+        if (events && result?.project != null && result.project !== project) apply(null, true);
+        else apply(result ?? null);
+      }, err => apply(null, [401, 403].includes(err?.status)));
+    }
+  }
   async function load(quick = false) {
     if (inFlight.current) {
       // A manual refresh can reuse the pending overview and still reload Anti-abuse.
@@ -368,7 +414,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     inFlight.current = quick === true ? 'quick' : 'full';
     const seq = ++order.current;
     try {
-      const view = { ...await api.get(base + 'overview') };
+      const view = { ...await api.get(base + 'overview', { timeout: 20000 }) };
       if (seq !== order.current) return;
       if (!view?.project) throw Error();
       if (!view.can_view) {
@@ -377,53 +423,34 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         view.can_check = false;
       }
       if (!view.can_check || (data && view.project !== data.project)) choose(null);
-      if (!view.abuse || (data && view.project !== data.project)) {
-        select(null);
-        reason('');
-      }
-      if (view.abuse) {
-        const names = [
-          'summary',
-          'policy',
-          'runtime',
-          'incidents',
-          'signals',
-          'service-identities',
-          'qos-overrides',
-        ];
-        const sameProject = data?.abuse && view.project === data.project;
-        if (data) {
-          // Apply the permission boundary before waiting for optional tabs.
-          // Never copy node details or a schedule from the previous overview.
-          set((previous) => ({
-            ...Object.fromEntries(names.map((key) => [key, sameProject ? previous?.[key] : null])),
-            ...view,
-          }));
-        }
-        // Refresh incidents on the final fast poll before the timer slows down.
-        if (inFlight.current === 'quick' && sameProject &&
-            Array.isArray(view.nodes) && view.nodes.some(isPending)) return;
-        const sections = {};
-        await Promise.all(
-          names.map(async (name) => {
-            try {
-              sections[name] = await api.get(ab + name);
-            } catch {
-              sections[name] = null;
-            }
-          }),
-        );
-        Object.assign(view, sections);
-      }
+      const names = sections(view);
+      const sameProject = data?.abuse && view.abuse && data.project === view.project;
+      if (!sameProject) requests.current.clear();
+      // Apply rights and the current node list before optional requests return.
+      set(previous => {
+        if (!sameProject || !previous?.abuse || previous.project !== view.project) return view;
+        const keep = Object.fromEntries(names.map(name => [name, previous[name]]));
+        const lost = view.can_manage_incidents === false && previous.can_manage_incidents !== false;
+        const eventsAccess = (previous.eventsAccess || 0) + (lost ? 1 : 0);
+        return restrictIncidents({ ...view, ...keep, eventsAccess });
+      });
+      fail(false);
+      if (inFlight.current === 'quick' && sameProject &&
+          Array.isArray(view.nodes) && view.nodes.some(isPending)) return;
+      lastFull.current = Date.now();
+      loadDetails(view, names);
+    } catch (error) {
       if (seq === order.current) {
-        lastFull.current = Date.now();
-        set(view);
-        fail(false);
-      }
-    } catch {
-      if (seq === order.current) {
+        requests.current.clear();
+        lastFull.current = null;
         fail(true);
-        set(null);
+        // Keep only the component identity on a temporary outage. Hide all
+        // protected data, and unmount the decision form on revoked access.
+        set(previous => previous?.abuse && target.current === 'cases' &&
+          (error?.status >= 500 || error?.name === 'TimeoutError' || error instanceof TypeError)
+          ? { project: previous.project, abuse: true, eventsAccess: previous.eventsAccess,
+              incidents: null, outage: true }
+          : null);
       }
     } finally {
       if (seq === order.current) inFlight.current = null;
@@ -463,11 +490,22 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     const url = new URL(location.href);
     url.searchParams.set('tab', k);
     history.replaceState(history.state, '', url);
+    if (target.current === k && tab === k) return;
+    target.current = k;
     go(k);
     notify('');
-    search('');
-    select(null);
-    reason('');
+    if (!data?.abuse || inFlight.current === 'write') return;
+    for (const name of requests.current.keys()) if (name !== 'summary') requests.current.delete(name);
+    // Discard the previous tab's lists. The shared summary remains visible.
+    const names = sections(data);
+    set(prev => {
+      if (!prev || prev.project !== data.project) return prev;
+      const next = { ...prev };
+      for (const name of ['policy', 'runtime', 'service-identities', 'qos-overrides', 'incidents', 'signals'])
+        delete next[name];
+      return next;
+    });
+    loadDetails(data, data.summary == null ? names : names.slice(1));
   };
   // The owner view moves between sibling positions when the project overview fails.
   const ownerView = (key) => {
@@ -490,32 +528,15 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       failed && btn(t('Повторить', 'Retry'), load),
     );
   const { schedule, summary, policy, runtime, can_view, can_check, abuse, project } = data;
-  const runtimeState = policy ? currentRuntime(policy, runtime) : 'stale';
+  const runtimeState = policy ? currentRuntime(policy, runtime, data.now) : 'stale';
   const draft = can_check && edit?.project === project ? edit : null;
   const conflict = !!draft && (draft.conflict || draft.revision !== schedule?.revision);
-  const labels = {
-    ok: t('Без замечаний', 'No findings'),
-    applied: t('Совпадает', 'Matches'),
-    review: t('Есть замечания', 'Review'),
-    offline: t('Нет связи', 'Offline'),
-    pending: t('В очереди', 'Pending'),
-    missing: t('Нет проверки', 'Not checked'),
-    unsupported: t('Недоступно', 'Unsupported'),
-    no_reference: t('Нет эталона', 'No reference'),
-    stale: t('Устарело', 'Stale'),
-    invalid: t('Неполный ответ', 'Invalid report'),
-    failed: t('Ошибка', 'Failed'),
-    timeout: t('Нет ответа', 'Timed out'),
-    drift: t('Расхождение', 'Mismatch'),
-  };
-  const status = (v) =>
-    badge(
-      labels[v] || '—',
-      ['ok', 'applied'].includes(v) ? 'ok' : ['drift', 'failed', 'invalid'].includes(v) ? 'crit' : 'warn',
-    );
-  async function write(type, args) {
+  async function write(type, args, incidentID) {
     if (busy || inFlight.current === 'write') return false;
+    if (type === 'close' && (!data.incidents?.can_manage || current !== 'cases' || target.current !== tab ||
+        !data.incidents.items?.some(i => i.id === incidentID && i.status === 'open'))) return false;
     ++order.current;
+    requests.current.clear();
     inFlight.current = 'write';
     lock(true);
     notify('');
@@ -533,10 +554,14 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         choose(null);
         notify(t('Расписание сохранено', 'Schedule saved'));
       } else if (type === 'close') {
-        await api.post(ab + 'incidents/' + encodeURIComponent(action.id) + '/close', args);
-        select(null);
-        reason('');
+        const saved = await api.post(ab + 'incidents/' + encodeURIComponent(incidentID) + '/close', args);
+        if (saved?.ok !== true || saved.id !== incidentID || saved.status !== args.status) {
+          notify(t('Сервер не подтвердил решение. Проверьте статус инцидента.',
+            'Decision unconfirmed. Check the incident status.'));
+          return false;
+        }
         notify(t('Решение записано в журнал', 'Decision logged'));
+        return true;
       } else {
         const result = await api.post(base + 'check', request);
         notify(
@@ -556,6 +581,15 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
               'Service state or authorization changed. Check the latest report.')
           : t('Не удалось изменить разрешение. Проверьте права владельца и связь.',
               'Could not change authorization. Check owner access and connectivity.'));
+        return false;
+      }
+      if (type === 'close') {
+        if ([401, 403].includes(e.status)) {
+          set(prev => prev && { ...prev, incidents: null, eventsAccess: (prev.eventsAccess || 0) + 1 });
+        }
+        notify(e.status === 404 || changed
+          ? t('Инцидент изменился или больше недоступен.', 'Incident changed or no longer available.')
+          : t('Решение не сохранено. Проверьте права и связь.', 'Decision not saved. Check access and connectivity.'));
         return false;
       }
       if (type === 'schedule' && changed) choose({ ...draft, conflict: true });
@@ -667,19 +701,11 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         stat(
           t('Открытые инциденты', 'Open incidents'),
           summary?.open_incidents ?? '—',
-          summary ? t('Сигналов за сутки · ', 'Signals over 24h · ') + summary.signals_24h : missing,
+          summary === undefined ? t('Загрузка…', 'Loading…') : Number.isSafeInteger(summary?.signals_24h)
+            ? t('Сигналов за сутки · ', 'Signals over 24h · ') + summary.signals_24h : missing,
         ),
     ),
   );
-  const rules = (items) =>
-    items.map((r) =>
-      row(
-        h('strong', null, r.id),
-        badge(r.protocol.toUpperCase()),
-        note(r.ports.join(', ')),
-        badge(r.action),
-      ),
-    );
   function checkAction(n, index) {
     const name = n.node_name || n.node_id || t('Нода без имени', 'Unnamed node');
     if (!can_check) return { name };
@@ -699,72 +725,6 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         t('Проверить сейчас нельзя. ', 'Check unavailable. ') + blocked,
       ),
     };
-  }
-  function host(n, index) {
-    const { name, button, reason } = checkAction(n, index);
-    return h(
-      'div',
-      { className: 'sc-host', key: n.node_id || index },
-      h(
-        'div',
-        { className: 'sc-between' },
-        row(
-          h('strong', null, name),
-          n.online == null ? badge(t('Нет данных о связи', 'Agent status unknown'))
-            : badge(n.online ? t('На связи', 'Online') : t('Нет связи', 'Offline'), n.online ? 'ok' : 'warn'),
-        ),
-        button,
-      ),
-      reason,
-      stack(
-        row(status(n.egress), note(time(n.egress_at))),
-        n.rules?.length > 0 && note(t('Ожидаемые правила', 'Expected rules')),
-        ...rules(n.rules || []),
-        !n.rules?.length &&
-          note(
-            t(
-              'Нет валидного задания для сравнения. Проверка не создаёт правила.',
-              'No valid reference. Checks never create rules.',
-            ),
-          ),
-        n.egress === 'drift' &&
-          stack(
-            note(t('На ноде обнаружены другие правила', 'Live rules differ')),
-            n.observed?.length
-              ? rules(n.observed)
-              : note(
-                  t(
-                    'Совпадающий набор правил на ноде не подтверждён.',
-                    'The expected rule set was not confirmed.',
-                  ),
-                ),
-          ),
-      ),
-    );
-  }
-  function hosts() {
-    if (current === 'nodes')
-      return nodeStatus(
-        {
-          React, nodes, hasInventory, schedule, canCheck: can_check, busy, checkAction, change,
-          canAuthorize: !!(can_check && data.can_authorize_recovery),
-          save: args => write('recovery', args),
-        },
-        { h, t, note, time, Button, StatusLabel, Card, states },
-      );
-    return card(
-      'Egress Guard',
-      t(
-        'Агент читает цепочку OUTPUT в nftables. Core сверяет правила с последним заданием этой ноды. Транзит через FORWARD проверка не охватывает.',
-        'The agent reads the nftables OUTPUT chain. Core compares it to this node’s last request. Forwarded traffic is outside the check.',
-      ),
-      row(
-        badge(t('Расписание · ', 'Schedule · ') + (hasSchedule(schedule) ? mins(schedule.minutes) : states.unknown[0])),
-        btn(t('Настроить', 'Configure'), () => change('policy')),
-      ),
-      !can_check && note(readOnlyChecks(t)),
-      nodes.length ? nodes.map(host) : note(emptyNodes(hasInventory, t)),
-    );
   }
   function scheduleEditor() {
     const ready = hasSchedule(schedule);
@@ -840,7 +800,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
                 'Пороговые значения создают инциденты для оператора. Автоматических санкций нет.',
                 'Thresholds create incidents for review. No automatic sanctions.',
               )
-            : missing,
+            : policy === undefined ? t('Загрузка…', 'Loading…') : missing,
           policy &&
             row(
               badge(
@@ -867,176 +827,34 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         ),
     );
   }
-  function infra() {
-    const users = data['service-identities']?.items,
-      limits = data['qos-overrides']?.overrides;
-    return stack(
-      card(
-        t('Покрытие Anti-abuse', 'Anti-abuse coverage'),
-        t('Источники данных по нодам', 'Node data sources'),
-        runtimeState === 'current' && Array.isArray(runtime.nodes)
-          ? runtime.nodes.map((n) =>
-              row(
-                h('strong', null, n.name),
-                note(
-                  n.paused
-                    ? t('На паузе', 'Paused')
-                    : !n.online
-                      ? t('Нет связи', 'Offline')
-                      : n.rates
-                        ? t('Скорость измеряется', 'Rates available')
-                        : t('Нет скорости', 'No rates'),
-                ),
-                badge(
-                  {
-                    ok: t('Соединения', 'Connections'),
-                    udp_only: t('Только UDP', 'UDP only'),
-                    unsupported: t('Нет conntrack', 'No conntrack'),
-                    off: t('Выключено', 'Off'),
-                    waiting: t('Ожидание', 'Waiting'),
-                    incomplete: t('Неполный отчёт', 'Partial'),
-                  }[n.snapshot] || n.snapshot,
-                ),
-              ),
-            )
-          : note(runtimeState === 'paused' ? t('Наблюдение выключено', 'Monitoring disabled') : missing),
-      ),
-      card(
-        t('Служебные аккаунты', 'Service accounts'),
-        t('Записи проекта в реестре панели', 'Project registry entries'),
-        users?.length
-          ? users.map((u) =>
-              row(
-                h('strong', null, u.username),
-                note(u.service_role),
-                badge(u.status),
-                note(u.internal_squad_name),
-              ),
-            )
-          : note(users ? t('Записей нет', 'No entries') : missing),
-      ),
-      card(
-        t('Ограничения скорости', 'Rate limits'),
-        t(
-          'Активные записи QoS в панели. Проверка на агенте не выполняется.',
-          'Active panel QoS records. Enforcement is not verified.',
-        ),
-        limits?.length
-          ? limits.map((l) =>
-              row(
-                h('strong', null, l.user_username || '—'),
-                note(l.rate_kbps + ' Kbps'),
-                note(time(l.expires_at)),
-              ),
-            )
-          : note(limits ? t('Записей нет', 'No entries') : missing),
-      ),
-    );
+  const ui = { h, t, badge, btn, card, time, note, row, stack, Title, Card, Button, missing };
+  function content() {
+    if (ownerTab) return ownerTab;
+    switch (current) {
+      case 'nodes':
+        return nodeStatus({
+          React, nodes, hasInventory, schedule, canCheck: can_check, busy, checkAction, change,
+          canAuthorize: !!(can_check && data.can_authorize_recovery),
+          save: args => write('recovery', args),
+        }, { h, t, note, time, Button, StatusLabel, Card, states });
+      case 'readiness':
+        return h(Readiness, { key: project, React, api, manage: can_check, project, ui });
+      case 'policy':
+        return config();
+      case 'infra':
+        return Infrastructure({ React, data, runtimeState, reload: refreshed, ui });
+      case 'egress':
+        return Guard({ React, nodes, hasInventory, checkAction, schedule, canCheck: can_check, change, ui });
+      case 'signals':
+      case 'cases':
+        return h(SecurityEvents, {
+          key: JSON.stringify([project, current, data.eventsAccess || 0]),
+          React, busy, signal: current === 'signals', group: current === 'signals' ? data.signals : data.incidents,
+          onClose: (id, args) => write('close', args, id), reload: refreshed, ui,
+        });
+    }
   }
-  function events() {
-    const signal = current === 'signals',
-      group = signal ? data.signals : data.incidents;
-    if (!Array.isArray(group?.items)) return card(missing, '', btn(t('Повторить', 'Retry'), load));
-    const list = group.items.filter((i) =>
-      [i.title, i.node_name, i.user_username, i.signal_type, i.summary, i.status]
-        .join(' ')
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-    );
-    const decisions = {
-      resolved: t('Решён', 'Resolved'),
-      false_positive: t('Ложное срабатывание', 'False positive'),
-      open: t('Открыт', 'Open'),
-    };
-    const pick = (v) => {
-      select(v);
-      reason('');
-    };
-    return stack(
-      row(
-        h('input', {
-          className: 'axo-input',
-          placeholder: t('Поиск по событиям', 'Search events'),
-          value: query,
-          onChange: (e) => search(e.target.value),
-        }),
-        note(t('Показано · ', 'Showing · ') + list.length + ' / ' + group.total),
-      ),
-      !list.length && card(t('Событий нет', 'No events'), ''),
-      ...list.map((i) => {
-        const title =
-          i.title ||
-          {
-            bandwidth_spike: t('Пик скорости', 'Peak rate'),
-            bandwidth_sustained: t('Средняя скорость', 'Sustained rate'),
-            udp_fanout: t('Назначения UDP', 'UDP destinations'),
-            connection_count: t('Число соединений', 'Connections'),
-            destination_ports: t('Порты назначения', 'Destination ports'),
-            smtp_count: 'SMTP',
-          }[i.signal_type] ||
-          i.signal_type;
-        return h(
-          Card,
-          { key: i.id, padding: 'md' },
-          stack(
-            h(Title, {
-              title,
-              description: [i.node_name, i.user_username, time(i.detected_at || i.opened_at)]
-                .filter(Boolean)
-                .join(' · '),
-            }),
-            signal
-              ? note(
-                  i.metric?.value != null
-                    ? t('Значение · ', 'Value · ') +
-                        Number(i.metric.value).toFixed(1) +
-                        t('  ·  Порог · ', '  ·  Threshold · ') +
-                        (i.threshold?.threshold ?? '—')
-                    : i.source,
-                )
-              : stack(
-                  row(
-                    badge(decisions[i.status] || i.status, i.status === 'open' ? 'warn' : 'neutral'),
-                    i.summary && note(i.summary),
-                  ),
-                  i.closed_reason && note(i.closed_reason),
-                  i.evidence?.value != null &&
-                    note(
-                      t('Значение · ', 'Value · ') +
-                        Number(i.evidence.value).toFixed(1) +
-                        t('  ·  Порог · ', '  ·  Threshold · ') +
-                        (i.evidence?.threshold ?? '—'),
-                    ),
-                  i.status === 'open' &&
-                    group.can_manage &&
-                    (action?.id === i.id
-                      ? row(
-                          h('input', {
-                            className: 'axo-input',
-                            placeholder: t('Причина решения', 'Reason'),
-                            maxLength: 500,
-                            value: why,
-                            onChange: (e) => reason(e.target.value),
-                          }),
-                          btn(t('Отменить', 'Cancel'), () => pick(null)),
-                          btn(
-                            t('Подтвердить · ', 'Confirm · ') + decisions[action.status],
-                            () => write('close', { reason: why.trim(), status: action.status }),
-                            !why.trim(),
-                            'primary',
-                          ),
-                        )
-                      : row(
-                          ...['resolved', 'false_positive'].map((k) =>
-                            btn(decisions[k], () => pick({ id: i.id, status: k })),
-                          ),
-                        )),
-                ),
-          ),
-        );
-      }),
-    );
-  }
+  if (data.outage) return h('div', { className: 'mx-auto sc-stack' }, content());
   return h(
     'div',
     { className: 'mx-auto sc-stack' },
@@ -1049,22 +867,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       h(Tabs, { items: menu, value: current, onChange: change }),
     ),
     message && h('div', { role: 'status' }, message),
-    ownerTab || (current === 'readiness'
-      ? h(Readiness, {
-          key: project,
-          React,
-          api,
-          manage: can_check,
-          project,
-          ui: { h, t, row, stack, btn, note, badge, time, card },
-        })
-      : current === 'policy'
-        ? config()
-        : current === 'infra'
-          ? infra()
-          : current === 'nodes' || current === 'egress'
-            ? hosts()
-            : events()),
+    content(),
   );
 }
 module.exports = { currentRuntime, Readiness, SecurityCenter };
