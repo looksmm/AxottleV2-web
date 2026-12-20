@@ -213,7 +213,7 @@ export function Events({ items, sections, go, all = false, loading, error }) {
     </Panel>
   );
 }
-export function Overview({ api, row, node: n, active, go, canView, items, refresh }) {
+export function Overview({ api, row, node: n, active, go, canView, readAvailability, items, refresh }) {
   const [hours, setHours] = useState(1),
     [series, setSeries] = useState('network');
   const base = '/nodes/' + encodeURIComponent(n.id);
@@ -226,9 +226,7 @@ export function Overview({ api, row, node: n, active, go, canView, items, refres
   );
   const journal = useReport(api, base + '/events?limit=100', refresh);
   const canHealth =
-    items.some(([k]) => k === 'monitoring') &&
-    row.status === 'active' &&
-    row.management_mode === 'axottle_managed';
+    readAvailability && row.status === 'active' && (row.management_mode === 'axottle_managed' || n.agentless);
   const health = useReport(
     api,
     canHealth ? '/health/availability?node_id=' + encodeURIComponent(n.id) : '',
@@ -277,7 +275,7 @@ export function Overview({ api, row, node: n, active, go, canView, items, refres
           <Checks
             rows={rows}
             health={health}
-            canHealth={canHealth}
+            canHealth={canHealth && items.some(([k]) => k === 'monitoring')}
             canRelay={items.some(([k]) => k === 'relay')}
             go={go}
           />

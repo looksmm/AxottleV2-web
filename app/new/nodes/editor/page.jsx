@@ -10,6 +10,7 @@ import { Select } from '@/components/new/select';
 import { Services, Warp } from '@/components/new/operations/services';
 import { createRelayService } from '@/components/new/relay-service';
 import { Operations, useProjectAPI } from '@/components/new/operations/host';
+import { canReadAvailability } from '@/components/new/operations/availability.cjs';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { nodeRow, percent } from '@/components/new/workspace/node-model.mjs';
 import { NodeHeader, Host, sections } from './node-header';
@@ -209,6 +210,7 @@ function NodePage({ project, id, can }) {
         {dashboard ? (
           <Overview
             api={api}
+            readAvailability={canReadAvailability(can)}
             node={current}
             row={node}
             active={active}
