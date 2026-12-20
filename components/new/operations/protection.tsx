@@ -9,7 +9,7 @@ import { pollVisible } from './poll.cjs';
 import s from './protection.module.css';
 
 type State = {
-  settings: { revision: number; protection_paused: boolean; telegram: boolean };
+  settings: { revision: number; protection_paused: boolean; telegram: boolean; fail2ban_enabled?: boolean };
   ssh_guard: string;
   ssh: { at: number } | null;
   notification: string;
@@ -25,6 +25,7 @@ export function Protection() {
   const [data, set] = useState<State>();
   const [error, fail] = useState(false);
   const [confirm, ask] = useState<number>();
+  const [sshChange, askSSH] = useState<{ revision: number; enable: boolean }>();
   const [busy, lock] = useState(false);
   const [note, say] = useState('');
   const [revision, refresh] = useState(0);
@@ -46,6 +47,7 @@ export function Protection() {
           set(undefined);
           fail(true);
           ask(undefined);
+          askSSH(undefined);
         }
       }
     }, 15000);
@@ -55,11 +57,12 @@ export function Protection() {
       stop();
     };
   }, [revision]);
-  async function change(enabled: boolean, expected: number) {
+  async function change(enabled: boolean, expected: number, ssh = false) {
     if (writing.current) return;
     writing.current = true;
     const id = ++seq.current;
     ask(undefined);
+    askSSH(undefined);
     lock(true);
     say('');
     try {
@@ -67,7 +70,7 @@ export function Protection() {
         await request<State>('panel/security', {
           method: 'PATCH',
           project: '',
-          body: { revision: expected, enabled },
+          body: ssh ? { revision: expected, fail2ban_enabled: enabled } : { revision: expected, enabled },
         }),
       );
       if (id !== seq.current) return;
@@ -111,7 +114,11 @@ export function Protection() {
     );
   const { settings, ssh_guard, notification } = data;
   const on = !settings.protection_paused;
-  const pending = (on && ssh_guard === 'paused') || (!on && ssh_guard === 'active');
+  const separate = ssh_guard?.startsWith('optin_') || settings.fail2ban_enabled === true;
+  const sshOn = settings.fail2ban_enabled === true;
+  const pending = separate
+    ? (sshOn && ssh_guard === 'optin_off') || (!sshOn && ssh_guard === 'optin_on')
+    : (on && ssh_guard === 'paused') || (!on && ssh_guard === 'active');
   const GuardIcon = on ? ShieldCheck : ShieldAlert;
   const guard: Record<string, string> = {
     active: t('Правило включено', 'Rule enabled'),
@@ -119,6 +126,9 @@ export function Protection() {
     external: t('Управляет сервер', 'Managed by host'),
     unavailable: t('Правило недоступно', 'Rule unavailable'),
     unknown: t('Нет подтверждения', 'Unconfirmed'),
+    optin_on: t('Правило включено', 'Rule enabled'),
+    optin_off: t('Выключен', 'Off'),
+    optin_error: t('Ошибка службы', 'Service error'),
   };
   const tg =
     notification === 'unconfigured'
@@ -148,7 +158,7 @@ export function Protection() {
             aria-label={title}
             aria-checked={on}
             aria-describedby="protection-help"
-            disabled={busy || confirm !== undefined}
+            disabled={busy || confirm !== undefined || !!sshChange}
             onClick={() => (on ? ask(settings.revision) : void change(true, settings.revision))}
           >
             <span />
@@ -156,7 +166,10 @@ export function Protection() {
         </div>
       </div>
       <p id="protection-help">
-        {t(
+        {separate ? t(
+          'Лимиты на источник и оповещения владельца. Защита SSH включается отдельно.',
+          'Per-source limits and owner alerts. SSH protection has its own switch.',
+        ) : t(
           'Лимиты на источник, правило SSH от AxottleV2 и оповещения владельца. Выбор сохраняется после перезапуска.',
           'Per-source limits, the AxottleV2 SSH rule and owner alerts. Your choice persists after restart.',
         )}
@@ -179,6 +192,50 @@ export function Protection() {
             </Button>
           </div>
         </div>
+      )}
+      {separate && (
+        <>
+          <div className={s.heading}>
+            <b>Fail2Ban · SSH</b>
+            <div className={s.toggle}>
+              <span>{sshOn ? t('Включён', 'Enabled') : t('Выключен', 'Off')}</span>
+              <button
+                type="button"
+                className={s.switch}
+                role="switch"
+                aria-label="Fail2Ban · SSH"
+                aria-checked={sshOn}
+                aria-describedby="ssh-protection-help"
+                disabled={busy || confirm !== undefined || !!sshChange || (!sshOn && ssh_guard !== 'optin_off')}
+                onClick={() => askSSH({ revision: settings.revision, enable: !sshOn })}
+              >
+                <span />
+              </button>
+            </div>
+          </div>
+          <p id="ssh-protection-help">
+            {t(
+              'После 5 ошибок входа по SSH за 10 минут IP-адрес блокируется на 15 минут. Правило действует только на сервере панели.',
+              'Five failed SSH logins in 10 minutes block that IP for 15 minutes on the panel host only.',
+            )}
+          </p>
+          {sshChange && (
+            <div className={s.confirm} role="group" aria-label="Fail2Ban">
+              <b>{sshChange.enable ? t('Включить Fail2Ban?', 'Enable Fail2Ban?') : t('Выключить Fail2Ban?', 'Disable Fail2Ban?')}</b>
+              <p>{sshChange.enable
+                ? t('Проверьте доступ к консоли хостера на случай блокировки своего IP.', 'Check that you have console access in case your own IP is blocked.')
+                : t('Блокировка IP через это правило прекратится. Сбор статистики продолжится.', 'This rule will stop blocking IPs. Monitoring will continue.')}</p>
+              <div className={s.line}>
+                <Button size="sm" variant="outline" onClick={() => askSSH(undefined)}>
+                  {t('Отмена', 'Cancel')}
+                </Button>
+                <Button size="sm" onClick={() => change(sshChange.enable, sshChange.revision, true)}>
+                  {sshChange.enable ? t('Включить Fail2Ban', 'Enable Fail2Ban') : t('Выключить Fail2Ban', 'Disable Fail2Ban')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
       )}
       <div className={s.status}>
         {[
