@@ -38,6 +38,7 @@ import {
   screenNames,
   actions,
 } from "./model";
+import { Payouts } from "./payouts";
 import { Finance, Registers, Rules, Stat, Tariff } from "./business";
 import s from "./panel.module.css";
 import { Artwork, artDraft, materializeArt } from "./artwork";
@@ -523,6 +524,7 @@ function Workspace({ pid }: { pid: string }) {
             панели.
           </p>
         )}
+        {list.canBill && <Payouts pid={pid} list={list} refresh={() => refresh()} />}
         <Input
           placeholder="Поиск по франшизам"
           value={query}
@@ -1691,7 +1693,7 @@ function Workspace({ pid }: { pid: string }) {
                   )}
                 </div>
                 <p>
-                  Назначьте Telegram ID в тарифах и включите личный кабинет.
+                  Укажите Telegram ID партнёра в тарифах. Откройте /partner в личном чате с ботом.
                   После публикации партнёр сможет создавать промокоды в ваших
                   пределах и запрашивать вывод. Только вы отмечаете перевод оплаченным.
                 </p>

@@ -292,7 +292,7 @@ export function fresh(defaults?: Defaults): Config {
       Hold: 7,
       Floor: 0,
       Budget: 0,
-      MaxDiscount: 0,
+      MaxDiscount: 30,
       PromoPercent: 0,
       PromoUses: 0,
       Promo: "",
