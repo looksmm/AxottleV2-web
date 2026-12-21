@@ -129,6 +129,19 @@ function releases(result, inventory, project, edit) {
     return {
       ...n,
       agent_version: info?.version || n.agent_version,
+      agent_status: info?.agent_status || n.agent_status,
+      heartbeat: date(info?.last_heartbeat_at) ? info.last_heartbeat_at : '',
+      automatic: typeof info?.auto_update === 'boolean' ? info.auto_update : null,
+      migration:
+        !live &&
+        !!version &&
+        info?.reason === 'migration_required' &&
+        info.agent_status === 'online' &&
+        !info.eligible &&
+        text(info.migration) &&
+        info.version !== version
+          ? info.migration
+          : '',
       reason: info?.reason || (!info ? 'unchecked' : ''),
       eligible,
     };

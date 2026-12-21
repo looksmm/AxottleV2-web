@@ -1,4 +1,5 @@
 'use client';
+import { useState } from 'react';
 import { CloudDownload, History, Server, ArrowLeft } from 'lucide-react';
 import { SectionIntro } from '@/components/new/section-intro';
 import { StatusLabel } from '@/components/new/section-nav';
@@ -35,6 +36,11 @@ function labels(t) {
     already_current: t('Актуальная версия', 'Up to date'),
     registration: t('Проверьте регистрацию', 'Check registration'),
     auto_update: t('Включено автообновление', 'Auto-update enabled'),
+    policy_error: t(
+      'Не удалось прочитать настройки. Повторите проверку.',
+      'Could not read the policy. Retry the check.',
+    ),
+    migration_required: t('Первый переход на V2', 'First V2 upgrade'),
     scheduled: t('Уже назначено', 'Already scheduled'),
     unchecked: t('Нет проверки', 'Not checked'),
     waiting: t('Ожидает', 'Waiting'),
@@ -58,6 +64,63 @@ function labels(t) {
     ),
   };
 }
+function Transition({ node, target, close }) {
+  const t = useText();
+  const [state, set] = useState('');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(node.migration);
+      set(t('Команда скопирована', 'Command copied'));
+    } catch {
+      set(t('Выделите команду и скопируйте вручную.', 'Select the command and copy it manually.'));
+    }
+  }
+  return (
+    <section className={s.confirm} data-agent-transition={node.id}>
+      <h3 className={s.heading}>{node.name}</h3>
+      <p>
+        {node.agent_version} → {target}
+      </p>
+      <ol>
+        <li>
+          {t(
+            'Откройте консоль выбранной ноды от root. Убедитесь, что у вас есть резервный доступ.',
+            'Open the selected node’s root console. Verify that you have backup access.',
+          )}
+        </li>
+        <li>
+          {t(
+            'Выполните команду целиком. Она сверит ноду, регистрацию, версию и подпись пакета. Агент перезапустится.',
+            'Run the entire command. It checks the node, enrollment, version and package signature, then restarts the agent.',
+          )}
+        </li>
+        <li>
+          {t(
+            'Дождитесь статуса «Актуальная версия». Если запуск не подтвердится, установщик попробует вернуть предыдущую версию. При ошибке остановитесь и проверьте службу.',
+            'Wait for “Up to date”. If startup fails, the installer attempts to restore the previous version. Stop and check the service on failure.',
+          )}
+        </li>
+      </ol>
+      <textarea
+        readOnly
+        value={node.migration}
+        className={s.command}
+        rows={7}
+        aria-label={t('Команда для консоли', 'Console command')}
+        onFocus={(e) => e.target.select()}
+      />
+      <div className={s.line}>
+        <Button type="button" onClick={copy}>
+          {t('Скопировать команду', 'Copy command')}
+        </Button>
+        <Button type="button" variant="outline" onClick={close}>
+          {t('Закрыть', 'Close')}
+        </Button>
+      </div>
+      {state && <p role="status">{state}</p>}
+    </section>
+  );
+}
 function Updates({ project, name, edit }) {
   const t = useText();
   const { data, ids, choose, busy, toggle, feedback, controls, review, ask, submit } = useProvision(
@@ -65,6 +128,9 @@ function Updates({ project, name, edit }) {
     'updates',
     edit,
   );
+  const [picked, pick] = useState('');
+  const transition = data?.ready && data.nodes.find((n) => n.id === picked && n.migration);
+  const transfers = data?.nodes.filter((n) => n.reason === 'migration_required').length || 0;
   const format = labels(t);
   const label = (k) => (Object.hasOwn(format, k) ? format[k] : t('Нет данных', 'Unknown'));
   const eligible = data?.nodes.filter((n) => n.eligible) || [];
@@ -111,6 +177,33 @@ function Updates({ project, name, edit }) {
                 {t('Подписанная версия агента недоступна', 'No signed agent build available')}
               </div>
             )}
+            {edit && !!data.version && data.nodes.length > 0 && !data.live && (
+              <div className={s.group} data-update-availability="">
+                <strong>
+                  {eligible.length
+                    ? t('Доступно для очереди', 'Eligible for rollout') + ' · ' + eligible.length
+                    : t('Нет нод для обновления через очередь', 'No nodes available for queued updates')}
+                </strong>
+                {transfers > 0 ? (
+                  <p>
+                    {t('Переход на V2', 'V2 migration')} · {transfers}.{' '}
+                    {t(
+                      'Старый установщик использует другой ключ. Владелец один раз запускает команду в консоли каждой ноды. Настройка автообновления сохранится.',
+                      'The old installer uses a different key. The owner runs a command once in each node’s console. Auto-update preferences are preserved.',
+                    )}
+                  </p>
+                ) : (
+                  !eligible.length && (
+                    <p>
+                      {t(
+                        'Посмотрите причину в карточке каждой ноды. Автообновления идут отдельно от ручной очереди.',
+                        'See each card for details. Automatic upgrades run separately from the manual queue.',
+                      )}
+                    </p>
+                  )
+                )}
+              </div>
+            )}
             {data.live && (
               <div className={s.note} role="status">
                 {t(
@@ -135,23 +228,59 @@ function Updates({ project, name, edit }) {
                       : label(n.reason)
                     : label(n.agent_status === 'not_installed' ? 'missing' : n.agent_status);
                   return (
-                    <label className={s.select} key={n.id} data-agent-id={n.id}>
-                      {edit && (
-                        <input
-                          type="checkbox"
-                          checked={ids.includes(n.id)}
-                          disabled={busy || !!review || !data.ready || !n.eligible}
-                          onChange={(e) => toggle(n.id, e.target.checked)}
-                        />
-                      )}
-                      <span>
-                        <strong>{n.name}</strong>
-                        <small>{n.agent_version || t('Версия неизвестна', 'Unknown version')}</small>
-                        <span className={n.eligible || n.reason === 'already_current' ? s.ok : s.detail}>
-                          {state}
+                    <article className={s.updateCard} key={n.id} data-agent-id={n.id}>
+                      <label className={s.select}>
+                        {edit && n.eligible && (
+                          <input
+                            type="checkbox"
+                            checked={ids.includes(n.id)}
+                            disabled={busy || !!review || !data.ready || !n.eligible}
+                            onChange={(e) => toggle(n.id, e.target.checked)}
+                          />
+                        )}
+                        <span>
+                          <strong>{n.name}</strong>
+                          <small>{n.agent_version || t('Версия неизвестна', 'Unknown version')}</small>
+                          <span className={n.eligible || n.reason === 'already_current' ? s.ok : s.detail}>
+                            {state}
+                          </span>
+                          {n.heartbeat && (
+                            <small>
+                              {t('Связь', 'Contact')} · {local(n.heartbeat, t)}
+                            </small>
+                          )}
+                          {n.automatic !== null && (
+                            <small>
+                              {n.automatic
+                                ? t('Автообновление включено', 'Auto-update on')
+                                : t('Автообновление выключено', 'Auto-update off')}
+                            </small>
+                          )}
+                          {n.reason === 'migration_required' && !n.migration && !data.live && (
+                            <small>
+                              {t(
+                                'Обратитесь к владельцу панели. Проверьте публичный адрес Core.',
+                                'Contact the panel owner. Check the Core public URL.',
+                              )}
+                            </small>
+                          )}
                         </span>
-                      </span>
-                    </label>
+                      </label>
+                      {n.migration && !review && (
+                        <Button
+                          type="button"
+                          disabled={busy}
+                          variant="outline"
+                          aria-expanded={transition?.id === n.id}
+                          onClick={() => pick(picked === n.id ? '' : n.id)}
+                        >
+                          {t('Перейти на V2', 'Upgrade to V2')}
+                        </Button>
+                      )}
+                      {transition?.id === n.id && !review && (
+                        <Transition key={n.migration} node={n} target={data.version} close={() => pick('')} />
+                      )}
+                    </article>
                   );
                 })}
               </div>

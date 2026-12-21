@@ -1,0 +1,92 @@
+.launch,
+.list label,
+.check {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.launch {
+  justify-content: space-between;
+  padding: 14px 16px;
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-sm);
+}
+.content,
+.list,
+.content > label:not(.check) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.content {
+  line-height: 1.55;
+  font-size: 14px;
+  color: var(--axo-text);
+  overflow-wrap: anywhere;
+}
+.content :is(code, button, input, label, span, strong) {
+  min-width: 0;
+  max-width: 100%;
+}
+.content code,
+.list label {
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+  padding: 12px;
+}
+.content code {
+  white-space: pre-wrap;
+  user-select: all;
+  word-break: break-all;
+}
+.content h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.content small,
+.list span {
+  font-size: 13px;
+  color: var(--axo-text-muted);
+}
+.list label strong {
+  flex: 1 1 152px;
+}
+.list {
+  max-height: min(32dvh, 260px);
+  overflow: auto;
+  padding: 3px;
+  gap: 8px;
+}
+.content input[type='text'] {
+  min-height: 42px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--axo-border-strong);
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface);
+}
+.content input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--axo-accent);
+  flex-shrink: 0;
+}
+.content button {
+  white-space: normal;
+  height: auto;
+  min-height: 42px;
+  padding-block: 10px;
+}
+.content [data-state='confirmed'] span {
+  color: var(--axo-status-ok);
+}
+.content [role='alert'],
+.content [data-state='unknown'] span {
+  color: var(--axo-status-warn);
+}
+.content .check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}

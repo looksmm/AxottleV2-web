@@ -400,3 +400,40 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.updateCard {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  align-items: start;
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+  padding: 14px;
+}
+.updateCard:has([data-agent-transition]) {
+  grid-column: 1 / -1;
+}
+.updateCard .select {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.updateCard .select:not(:has(input)) {
+  cursor: default;
+}
+.updateCard .select:has(input:checked) {
+  color: var(--axo-accent);
+}
+.command {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  font: 13px/1.5 monospace;
+  color: var(--axo-text);
+  padding: 12px;
+  background: var(--axo-surface-1);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-sm);
+}

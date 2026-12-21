@@ -33,7 +33,19 @@ type SSH = {
   fail2ban: boolean | null;
   crowdsec: boolean | null;
 };
+type Backup = {
+  checked_at: number;
+  state: 'fresh' | 'stale' | 'empty' | 'missing' | 'invalid' | 'unavailable';
+  backup_at: string;
+  interval_hours: number;
+  duration_seconds: number;
+  restore_at?: string;
+  restore_ok?: boolean;
+  encrypted: boolean;
+  offsite: boolean;
+};
 type Report = {
+  backup?: Backup;
   at: number;
   storage_ok: boolean;
   notification: string;
@@ -409,6 +421,184 @@ function Logins({ data }: { data: Readings }) {
           </div>
         )}
       </div>
+    </Card>
+  );
+}
+
+function receiptTime(value?: string) {
+  return typeof value === 'string' && /(?:Z|\+00:00)$/.test(value)
+    ? Math.floor(Date.parse(value) / 1000)
+    : NaN;
+}
+
+function backupView(receipt: Backup | undefined, now: number) {
+  if (!receipt || !timestamp(receipt.checked_at)) return { state: 'invalid' as const };
+  if (Math.abs(receipt.checked_at - now) > 90) return { state: 'outdated' as const };
+  switch (receipt.state) {
+    case 'empty':
+    case 'missing':
+    case 'unavailable':
+      return { state: receipt.state };
+    case 'fresh':
+    case 'stale':
+      break;
+    default:
+      return { state: 'invalid' as const };
+  }
+  const created = receiptTime(receipt.backup_at);
+  const tested = receiptTime(receipt.restore_at);
+  if (
+    !timestamp(created) ||
+    created > receipt.checked_at ||
+    !countValue(receipt.interval_hours) ||
+    receipt.interval_hours < 1 ||
+    receipt.interval_hours > 0xffffffff ||
+    !countValue(receipt.duration_seconds) ||
+    typeof receipt.offsite !== 'boolean' ||
+    typeof receipt.encrypted !== 'boolean' ||
+    (receipt.restore_at
+      ? !timestamp(tested) || tested > receipt.checked_at || typeof receipt.restore_ok !== 'boolean'
+      : receipt.restore_ok !== undefined && receipt.restore_ok !== false)
+  )
+    return { state: 'invalid' as const };
+  const due = created + receipt.interval_hours * 3600;
+  return {
+    state:
+      receipt.state === 'stale' || Math.max(now, receipt.checked_at) > due
+        ? ('stale' as const)
+        : ('fresh' as const),
+    receipt,
+    created,
+    tested,
+    due,
+  };
+}
+
+function Recovery({ data, now, view }: { data: Readings; now: number; view: ReturnType<typeof backupView> }) {
+  const t = useText();
+  const { state, receipt } = view;
+  const { date, number } = format(t);
+  const disk = data.at && !data.stale ? data.metrics?.disk_percent : null;
+  const space = typeof disk === 'number' && disk >= 0 && disk <= 100 ? 100 - disk : null;
+  const titles = {
+    fresh: t('Копия по расписанию', 'Backup on time'),
+    stale: t('Копия просрочена', 'Backup overdue'),
+    empty: t('Пустой отчёт', 'Empty report'),
+    missing: t('Отчёта пока нет', 'No report yet'),
+    invalid: t('Неверный отчёт', 'Invalid report'),
+    unavailable: t('Отчёт недоступен', 'Report unavailable'),
+    outdated: t('Состояние устарело', 'Status out of date'),
+  };
+  const hints = {
+    empty: t(
+      'Проверьте, завершилась ли запись отчёта.',
+      'Check whether the job finished writing its report.',
+    ),
+    missing: t(
+      'Проверьте расписание копирования и создание отчёта на сервере.',
+      'Check the backup schedule and report generation on the host.',
+    ),
+    invalid: t('Проверьте даты, формат и поля отчёта.', 'Check the report dates, format and fields.'),
+    unavailable: t('Проверьте доступ Core к файлу отчёта.', 'Check Core’s access to the report file.'),
+    outdated: t(
+      'Обновите сводку и проверьте часы сервера и устройства.',
+      'Refresh the overview and check the server and device clocks.',
+    ),
+  };
+  const age = receipt ? Math.max(now, receipt.checked_at) - view.created : 0;
+  const relative = new Intl.RelativeTimeFormat(t('ru', 'en'));
+  const elapsed =
+    age < 60
+      ? t('Меньше минуты назад', 'Less than a minute ago')
+      : age < 3600
+        ? relative.format(-Math.floor(age / 60), 'minute')
+        : age < 86400
+          ? relative.format(-Math.floor(age / 3600), 'hour')
+          : relative.format(-Math.floor(age / 86400), 'day');
+  const restore = !receipt?.restore_at
+    ? 'missing'
+    : !receipt.restore_ok
+      ? 'failed'
+      : view.tested < view.created
+        ? 'previous'
+        : 'passed';
+  const restoreText = {
+    missing: t('Нет проверки', 'Not tested'),
+    failed: t('Ошибка', 'Failed'),
+    previous: t('Успех до этой копии', 'Passed before this backup'),
+    passed: t('Успешно', 'Passed'),
+  };
+  return (
+    <Card className={s.stack}>
+      <div className={s.line} data-backup-state={state}>
+        <h3>{t('Резервные копии и восстановление', 'Backups and recovery')}</h3>
+        <span className={s.status}>{titles[state]}</span>
+      </div>
+      <dl className={s.backup}>
+        {receipt ? (
+          <>
+            <div>
+              <dt>{t('Последняя копия', 'Latest backup')}</dt>
+              <dd>{elapsed}</dd>
+              <dd>
+                <time dateTime={receipt.backup_at}>{date(view.created)}</time> ·{' '}
+                {number(receipt.duration_seconds)} {t('с', 's')}
+              </dd>
+            </div>
+            <div data-restore-state={restore}>
+              <dt>{t('Пробное восстановление', 'Test restore')}</dt>
+              <dd>{restoreText[restore]}</dd>
+              <dd>
+                {receipt.restore_at ? (
+                  <time dateTime={receipt.restore_at}>{date(view.tested)}</time>
+                ) : (
+                  t('Проверьте копию на отдельном стенде.', 'Test the backup in isolation.')
+                )}
+              </dd>
+            </div>
+            <div data-protected={receipt.offsite && receipt.encrypted}>
+              <dt>{t('Хранение копии', 'Backup storage')}</dt>
+              <dd>{receipt.offsite ? t('Вне сервера', 'Offsite') : t('На сервере', 'On host')}</dd>
+              <dd>
+                {receipt.encrypted ? t('Зашифровано', 'Encrypted') : t('Без шифрования', 'Unencrypted')}
+              </dd>
+            </div>
+          </>
+        ) : (
+          <div className={s.noReceipt}>
+            <dt>
+              {t(
+                'Возраст копии и проверка восстановления неизвестны',
+                'Backup age and restore status are unknown',
+              )}
+            </dt>
+            <dd>{hints[state]}</dd>
+          </div>
+        )}
+        <div data-core-space={space === null ? 'unknown' : 'measured'}>
+          <dt>{t('Свободно на диске Core', 'Free on Core disk')}</dt>
+          <dd>{space === null ? t('Нет замера', 'No sample') : number(space) + '%'}</dd>
+          {space !== null && (
+            <dd>
+              {t('Замер', 'Sampled')} · {date(data.at)}
+            </dd>
+          )}
+        </div>
+      </dl>
+      {receipt && (
+        <div className={s.line}>
+          <small>
+            {t('Интервал', 'Interval')} · {number(receipt.interval_hours)} {t('ч', 'h')}
+          </small>
+          {state === 'stale' ? (
+            <b>{t('Проверьте последний запуск копирования.', 'Check the last backup run.')}</b>
+          ) : (
+            <small>
+              {t('Следующая копия до', 'Next backup due')} · {date(view.due)}
+            </small>
+          )}
+        </div>
+      )}
     </Card>
   );
 }
@@ -1056,6 +1246,17 @@ export function Defense() {
 
   const data = snapshot?.data;
   const current = !failure && data ? readings(data, now) : undefined;
+  const backup = backupView(current?.backup, now);
+  // A restore report can expire before Core's next sample, or during a delayed GET.
+  const [, recheck] = useState(0);
+  const expires = current?.backup?.checked_at;
+  const due = backup.state === 'fresh' ? backup.due : Infinity;
+  useEffect(() => {
+    if (!expires || !timestamp(expires) || Math.abs(expires - now) > 90) return;
+    const next = Math.min(due, expires + 90) + 1;
+    const timer = setTimeout(() => recheck((n) => n + 1), Math.max(0, next * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [due, expires, now]);
   const periods = [
     [1, t('24 часа', '24 hours')],
     [7, t('7 дней', '7 days')],
@@ -1100,6 +1301,7 @@ export function Defense() {
         !data && <p role="status">{t('Загружаем сводку…', 'Loading overview…')}</p>
       )}
       {current && <Monitoring data={current} />}
+      {current && current.backup !== undefined && <Recovery data={current} now={now} view={backup} />}
       {current && (
         <div className={s.pair}>
           <Logins data={current} />

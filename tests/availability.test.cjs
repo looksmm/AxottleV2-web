@@ -424,9 +424,17 @@ test('polling preserves filters through visibility and transport error, merges s
   const error = await ui.tick();
   assert.equal(area(error, 'error').length, 1);
   assert.doesNotMatch(text(error), /internal|Search refresh/);
-  ui.loader.get = () =>
-    report(node({ name: 'Search next', signal: incident }), node({ id: 'other', name: 'Search' }));
-  const again = await ui.click('Повторить');
+  const retry = Promise.withResolvers();
+  ui.loader.get = () => retry.promise;
+  const retrying = ui.click('Повторить');
+  const waiting = ui.render();
+  assert.match(text(waiting), /Получаем результаты/);
+  assert.equal(area(waiting, 'error').length, 0);
+  assert.equal(button(waiting, 'Повторить'), undefined);
+  retry.resolve(
+    report(node({ name: 'Search next', signal: incident }), node({ id: 'other', name: 'Search' })),
+  );
+  const again = await retrying;
   assert.equal(elements(again, 'input')[0].props.value, 'SeaRCH');
   assert.equal(area(again, 'node').length, 1);
   assert.equal(elements(area(again, 'stats')[0], 'button')[1].props['aria-pressed'], true);

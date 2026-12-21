@@ -98,7 +98,7 @@ function accessActions({ node: n, settings: d }, info) {
     rules, peers,
     api: active && rules.includes(d.api_port + '/tcp') && peers.length > 0 && peers.length <= 16 &&
       peers.length === info.api_peers.length && peers.every(validAddress),
-    ssh: active && rules.includes(d.ssh_port + '/tcp'),
+    ssh: active && !info.ssh_guarded && rules.includes(d.ssh_port + '/tcp'),
     cleanup: active && d.used && d.api_port !== 1234 && d.ssh_port !== 1234 && info.free_1234 === true &&
       rules.some(rule => rule === '1234/tcp' || rule === '1234/udp'),
   };
@@ -453,6 +453,11 @@ function Readiness({ React, api, project, manage, ui }) {
         'Local rules for the API, SSH and port 1234 were checked. Internet reachability was not tested.')),
       editable && targets.rules.includes(d.api_port + '/tcp') && !targets.api && muted(
         t('Для ограничения API нужны от 1 до 16 подтверждённых подключений.', 'Limiting API access requires 1 to 16 verified connections.')),
+      editable && info.ssh_guarded && targets.rules.includes(d.ssh_port + '/tcp') &&
+        h('div', { className: 'sr-next' },
+          muted(t('В карточке ноды проверьте резервный вход и настройте разрешённые IP с таймером отката.',
+            'Verify backup access and restrict IPs with timed rollback in the node details.')),
+          h('a', { href: '/new/nodes/' + encodeURIComponent(n.id), target: '_blank', rel: 'noopener noreferrer' }, labels.ssh)),
       editable && (editing ? confirmation() : (targets.api || targets.ssh || targets.cleanup) &&
         actions(propose('api'), propose('ssh'), propose('cleanup'))),
     );

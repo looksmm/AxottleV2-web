@@ -504,8 +504,44 @@
   padding: 12px 14px;
   background: var(--axo-status-warn-soft);
 }
-.tunnel p {
-  margin-top: 5px;
+.probe {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 12px;
+  padding: 14px;
+  gap: 12px;
+  border-radius: var(--axo-radius-md);
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-divider);
+}
+.probe > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--axo-divider);
+}
+.probe > div > strong {
+  flex: 0 1 152px;
+}
+.probe > div > small {
+  flex-basis: 100%;
+}
+.probeNode a {
+  display: inline-block;
+  color: var(--axo-accent);
+  padding: 8px 12px;
+  background: var(--axo-accent-soft);
+  border-radius: var(--axo-radius-sm);
+  font-weight: 500;
+}
+.probeNode a:hover {
+  text-decoration: underline;
+}
+.timings .probeNode {
+  display: block;
+  margin-top: 8px;
 }
 .timings {
   margin-top: 8px;

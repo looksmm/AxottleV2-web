@@ -524,3 +524,15 @@ test('project • limited storage is supported, mismatched response scopes never
   assert.equal(ui.render().files, null);
   assert.equal(ui.render().data, null);
 });
+test('rollout • first V2 transition is local, scoped to live enrollment and never part of a rollout', () => {
+  const item = { ...candidate, reason: 'migration_required', eligible: false, migration: 'local-action', auto_update: true };
+  const page = (extra, edit = true, items = []) => model.releases({
+    ...available, items, candidates: { n: { ...item, ...extra } },
+  }, inventory, 'p', edit);
+  assert.equal(page({}).nodes[0].migration, 'local-action');
+  assert.equal(page({}).nodes[0].automatic, true);
+  assert.deepEqual(model.selected(page({}), ['n']), []);
+  for (const data of [page({}, false), page({agent_status:'offline'}),page({version}),page({},true,[rollout]),page({reason:'scheduled'})]) {
+    assert.equal(data.nodes[0].migration, '');
+  }
+});

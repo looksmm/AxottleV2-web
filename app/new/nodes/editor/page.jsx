@@ -18,6 +18,7 @@ import { canReadAvailability } from '@/components/new/operations/availability.cj
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { clockSample, useNodeClock } from '@/components/new/workspace/node-clock.mjs';
 import { nodeRow, percent } from '@/components/new/workspace/node-model.mjs';
+import { NodeSSHAccess } from '@/components/new/workspace/node-ssh';
 import { NodeHeader, Host, sections, Pair } from './node-header';
 import { Tasks, TaskLink, InstallStatus } from './tasks';
 import { CDNCheck } from './cdn-check';
@@ -356,6 +357,9 @@ function NodePage({ project, id, can }) {
                 {t('К параметрам', 'View settings')}
               </Button>
             </div>
+          )}
+          {active === 'overview' && !error && (
+            <NodeSSHAccess node={node} project={project} disabled={waiting} />
           )}
           {active === 'settings' && (
             <Settings

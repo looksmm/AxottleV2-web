@@ -67,7 +67,7 @@ function scenario(p = pool, c = capacity, extras = {}, stale = false) {
   return directory('p', [flow], [], [ready], [analytics], Date.now(), stale).flows[0];
 }
 
-function render(row, lang = 'ru', view = true) {
+function render(row, lang = 'ru', view = true, check) {
   const fileName = require.resolve('../components/new/workspace/config-details.jsx');
   const { outputText, diagnostics } = ts.transpileModule(fs.readFileSync(fileName, 'utf8'), {
     fileName,
@@ -93,8 +93,49 @@ function render(row, lang = 'ru', view = true) {
   };
   const mod = {};
   new Function('exports', 'require', outputText)(mod, (key) => imports[key]);
-  return renderToStaticMarkup(React.createElement(mod.FlowEvidence, { row }));
+  return renderToStaticMarkup(
+    React.createElement(check ? mod.ProbeReading : mod.FlowEvidence, { row, check }),
+  );
 }
+
+test('site response, tunnel and agent are independent checks for the same entry', () => {
+  const member = { ...managed, role: 'entry', online: false };
+  const row = { ...scenario(), members: [member], entries: [member] };
+  const check = { name: 'entry', status: 'failed', code: 'ws_tunnel', site_http: 200 };
+  const html = render(row, 'ru', true, check);
+  assert.match(html, /data-probe-part="tunnel".*запрос через туннель не прошёл/);
+  assert.match(html, /data-probe-part="site".*HTTP 200/);
+  assert.match(html, /data-probe-part="agent".*Агент не в сети.*href="\/new\/nodes\/live"/);
+  const other = render({ ...row, entries: [independent] }, 'en', true, { ...check, site_http: -1 });
+  assert.match(other, /Home page did not respond over HTTPS/);
+  assert.match(other, /Agentless/);
+  assert.doesNotMatch(other, /Agent offline|[а-яА-Я]/);
+  assert.doesNotMatch(render(row, 'en', false, check), /href=/);
+  assert.doesNotMatch(render(row, 'ru', true, { ...check, site_http: 0 }), /data-probe-part="site"/);
+  assert.match(render(row, 'ru', true, { ...check, site_http: 503 }), /ошибку сервера/);
+  assert.match(render(row, 'en', true, { ...check, site_http: 405 }), /rejected the HEAD method/);
+  assert.doesNotMatch(
+    render(row, 'en', true, { name: 'template', code: 'template_missing', status: 'unknown' }),
+    /HTTPS through Xray|href=/,
+  );
+});
+
+test('ambiguous routes and unrelated history never link an arbitrary node', () => {
+  const row = scenario();
+  row.entries = [managed, independent];
+  assert.equal(model.probeMember(row, { name: 'entry' }), null);
+  const details = { path: 'r_exit', node_source: 'route_binding', active_revision: 'v' };
+  const probe = { details, node_id: 'down' };
+  assert.equal(model.probeMember(row, probe)?.node_name, 'Exit');
+  for (const other of [
+    { ...probe, node_id: 'another-project' },
+    { ...probe, details: { ...details, active_revision: 'old' } },
+    { ...probe, details: { ...details, path: 'template' } },
+    { ...probe, details: { ...details, node_source: 'entry_fallback' } },
+  ])
+    assert.equal(model.probeMember(row, other), null);
+  assert.equal(model.probeMember({ ...row, ready: { pending: true } }, probe), null);
+});
 
 test('one managed reading completes a mixed pool and WL-2 does not create an outage', () => {
   const healthy = scenario();

@@ -34,6 +34,7 @@ import { Card } from '../card';
 import { Dialog } from '../dialog';
 import { StudioPanels } from './panels';
 import { Properties } from './properties';
+import { EntryReview } from './entry-review';
 import { request } from '@/lib/api';
 import { editorId, catalogUrl, ownsDiagram, paletteLabel } from './studio-model.mjs';
 import styles from './studio.module.css';
@@ -184,6 +185,7 @@ function Workspace({ project, id, pool, can }) {
     [tab, show] = useState(''),
     [plan, review] = useState(null);
   const [xhttpDraft, setXHTTPDraft] = useState(null);
+  const [receipt, setReceipt] = useState(null);
   const [configSaving, setConfigSaving] = useState(false);
   const confirming = useRef(false);
   const view = useRef(null),
@@ -223,6 +225,7 @@ function Workspace({ project, id, pool, can }) {
       if (signal?.aborted) return;
       if ([401, 403].includes(e.status)) {
         load(null);
+        setReceipt(null);
         edit(null);
         show('');
         review(null);
@@ -248,6 +251,7 @@ function Workspace({ project, id, pool, can }) {
     }
   }
   async function start() {
+    setReceipt(null);
     const canEdit = can('connection_units.edit');
     const signal = controller.current?.signal;
     const missing = {};
@@ -476,19 +480,47 @@ function Workspace({ project, id, pool, can }) {
   }
   async function publish() {
     if (!plan?.id || !plan.revision || dirty || unknown || unavailable || plan.bundle_id !== id) return;
-    const r = await api('/' + path + '/apply', {
-      expected_compile_plan_id: plan.id,
-      expected_compile_revision: plan.revision,
-    });
-    if (r.status !== 'applied' || !r.apply_version_id)
+    let r;
+    try {
+      r = await api('/' + path + '/apply', {
+        expected_compile_plan_id: plan.id,
+        expected_compile_revision: plan.revision,
+      });
+    } catch (e) {
+      // The write may already have reached Remnawave. Keep the plan for
+      // inspection, but require a new check before submitting again.
+      review({ ...plan, status: 'failed' });
+      if (e.code === 'flow.entry_port_conflict') {
+        fail(
+          t(
+            'Входной порт занят или несовместим с действующим профилем. Измените вход, сохраните и снова проверьте план.',
+            'The entry port is occupied or incompatible. Edit the entry, save and check the plan again.',
+          ),
+        );
+        return;
+      }
+      throw e;
+    }
+    if (r?.status !== 'applied' || !r.apply_version_id) {
+      review({ ...plan, status: 'failed' });
       throw Error(
         t(
           'Применение не подтверждено. Проверьте состояние Flow.',
           'The panel did not confirm the changes. Check the flow status.',
         ),
       );
+    }
+    review(null);
     show('');
     await start();
+    if (r.entry_endpoints?.length)
+      setReceipt({
+        id,
+        project,
+        before: plan.entry_endpoints,
+        after: r.entry_endpoints,
+        verified: r.verified_hosts,
+      });
     report(
       [t('Опубликована версия №', 'Published version #') + r.version_number, ...(r.cleanup_notes || [])].join(
         ' ',
@@ -690,6 +722,16 @@ function Workspace({ project, id, pool, can }) {
       )}
       {warning}
       {note && <p role="status">{note}</p>}
+      {receipt?.id === id && receipt.project === project && (
+        <details className="grid gap-3 rounded-xl border border-[var(--axo-border)] p-3">
+          <summary className="cursor-pointer">
+            {t('Результат применения', 'Deployment result')}
+            {Number.isSafeInteger(receipt.verified) &&
+              ' · ' + t('Проверено Host', 'Hosts verified') + ' ' + receipt.verified}
+          </summary>
+          <EntryReview before={receipt.before} after={receipt.after} published />
+        </details>
+      )}
       <div className={'grid gap-3 ' + (!readOnly ? 'lg:grid-cols-[218px_minmax(0,1fr)]' : '')}>
         {!readOnly && (
           <aside className="max-lg:max-h-44 overflow-auto">
@@ -900,6 +942,11 @@ function Workspace({ project, id, pool, can }) {
                     ? t('План собран', 'Plan compiled')
                     : t('Требуется проверка', 'Review required')}
                 </strong>
+                <EntryReview
+                  after={plan.entry_endpoints}
+                  before={plan.applied_entries}
+                  edit={readOnly || busy ? undefined : navigate}
+                />
                 {Object.entries(plan.palette?.yandex_cdn || {}).map(([id, y]) => (
                   <Card key={id}>
                     <div className="space-y-2 break-words">

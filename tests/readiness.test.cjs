@@ -693,3 +693,14 @@ test('after correcting a device clock, only advancing Core time may reinstate th
   assert.equal(state(cards(await ui.click('Обновить данные'))[0]), 'observed');
   ui.stop();
 });
+
+test('guarded agents point to SSH in node details while legacy inspection keeps its old action', async () => {
+  const ui = screen();
+  await ui.settle();
+  ui.handlers.post = () => ({ ...inspect, ssh_guarded: true });
+  const guarded = await ui.click('Проверить доступы');
+  assert.equal(button(guarded, 'Ограничить SSH'), undefined);
+  assert.equal(elements(guarded, 'a').find(n => text(n) === 'Ограничить SSH').props.href, '/new/nodes/a');
+  ui.handlers.post = () => inspect;
+  assert.ok(button(await ui.click('Проверить доступы'), 'Ограничить SSH'));
+});

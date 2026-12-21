@@ -503,6 +503,10 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
       ),
     );
   const refresh = button(error ? t('Повторить', 'Retry') : t('Обновить', 'Refresh'), reload, busy);
+  if (!view && (!error || busy))
+    return root(
+      h('div', { className: 'av-card', role: 'status' }, t('Получаем результаты…', 'Loading results…')),
+    );
   if (error) {
     const reasons = {
       access: t(
@@ -525,10 +529,6 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
       ),
     );
   }
-  if (!view)
-    return root(
-      h('div', { className: 'av-card', role: 'status' }, t('Получаем результаты…', 'Loading results…')),
-    );
 
   const stamp = (at) => {
     const ms = typeof at === 'string' ? Date.parse(at) : seconds(at) ? at * 1000 : NaN;

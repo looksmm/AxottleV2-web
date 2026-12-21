@@ -11,6 +11,8 @@ import {
   coverage,
   flowEvidence,
   memberState,
+  agentReading,
+  probeMember,
   poolMemberState,
   result,
   visiblePools,
@@ -151,7 +153,7 @@ function Member({ m }) {
     </div>
   );
 }
-function History({ id, stamp }) {
+function History({ id, stamp, row }) {
   const t = useText();
   const [open, toggle] = React.useState(false);
   const { data, error, loading, refresh } = useResource(
@@ -180,20 +182,28 @@ function History({ id, stamp }) {
         t('Загрузка…', 'Loading…')
       ) : probes?.length ? (
         <ul>
-          {probes.map((p) => (
-            <li key={p.id}>
-              <span>
-                {when(p.checked_at, t)} · {configText(tunnelLabel(p.details.path), t)}
-                {traceLabel(p.details) && (
-                  <small className="block">{configText(traceLabel(p.details), t)}</small>
-                )}
-                {siteLabel(p.details.site_http) && (
-                  <small className="block">{configText(siteLabel(p.details.site_http), t)}</small>
-                )}
-              </span>
-              <span>{p.status === 'ok' ? t('Прошёл', 'Passed') : failure(p.error_code, p.status, t)}</span>
-            </li>
-          ))}
+          {probes.map((p) => {
+            const member = probeMember(row, p);
+            return (
+              <li key={p.id}>
+                <span>
+                  {when(p.checked_at, t)} · {configText(tunnelLabel(p.details.path), t)}
+                  {member && (
+                    <span className={s.probeNode} data-probe-node={member.node_id}>
+                      <NodeName member={member} />
+                    </span>
+                  )}
+                  {traceLabel(p.details) && (
+                    <small className="block">{configText(traceLabel(p.details), t)}</small>
+                  )}
+                  {siteLabel(p.details.site_http) && (
+                    <small className="block">{configText(siteLabel(p.details.site_http), t)}</small>
+                  )}
+                </span>
+                <span>{p.status === 'ok' ? t('Прошёл', 'Passed') : failure(p.error_code, p.status, t)}</span>
+              </li>
+            );
+          })}
         </ul>
       ) : (
         t('Нет записей', 'No records')
@@ -201,7 +211,80 @@ function History({ id, stamp }) {
     </details>
   );
 }
-function Tunnel({ tunnel, id }) {
+function siteExplanation(status, t) {
+  if (status === -1)
+    return t('Проверьте HTTPS и сертификат входа.', 'Check HTTPS and the entry certificate.');
+  if (status >= 500)
+    return t(
+      'Сайт вернул ошибку сервера. Проверьте веб-сервер и его источник.',
+      'The site returned a server error. Check the web server and its upstream.',
+    );
+  if (status === 405)
+    return t(
+      'Веб-сервер ответил, но отклонил метод HEAD.',
+      'The web server responded but rejected the HEAD method.',
+    );
+  if (status >= 400)
+    return t(
+      'Сайт отклонил запрос к главной странице. Проверьте путь и права доступа.',
+      'The site rejected the home page request. Check the path and access settings.',
+    );
+  return t(
+    'Ответ сайта проверяется отдельно от запроса через туннель.',
+    'The website response is checked separately from the tunnel request.',
+  );
+}
+export function ProbeReading({ row, check }) {
+  const t = useText();
+  const member = probeMember(row, check);
+  const agent = member && agentReading(member);
+  const site = siteLabel(check.site_http);
+  const failed = check.status === 'failed';
+  const ready = check.status === 'ok' && check.latency_ms > 0;
+  return (
+    <section className={s.probe} data-flow-probe={check.name}>
+      <h3>{configText(tunnelLabel(check.name), t)}</h3>
+      <div data-probe-part="tunnel">
+        <strong>
+          {['template', 'connection'].includes(check.check_kind || check.name)
+            ? t('Подготовка проверки', 'Check setup')
+            : t('HTTPS через Xray', 'HTTPS through Xray')}
+        </strong>
+        <span data-tone={failed ? 'crit' : ready ? 'ok' : 'muted'}>
+          {ready ? t('Запрос прошёл', 'Request succeeded') : failure(check.code, check.status, t)}
+        </span>
+      </div>
+      {site && (
+        <div data-probe-part="site">
+          <strong>{t('Сайт входа', 'Entry website')}</strong>
+          <span data-tone={check.site_http === -1 || check.site_http >= 500 ? 'warn' : 'muted'}>
+            {configText(site, t)}
+          </span>
+          <small>{siteExplanation(check.site_http, t)}</small>
+        </div>
+      )}
+      {member && (
+        <div data-probe-part="agent">
+          <strong>{t('Связь с агентом', 'Agent connection')}</strong>
+          <Indicator info={agent} />
+          <span className={s.probeNode} data-probe-node={member.node_id}>
+            <NodeName member={member} />
+          </span>
+          {agent[0] === 'warn' && (
+            <small>
+              {t(
+                'Нет свежего отчёта. Проверьте службу агента и связь с панелью.',
+                'No recent report. Check the agent service and its connection to the panel.',
+              )}
+            </small>
+          )}
+        </div>
+      )}
+      {traceLabel(check) && <small>{configText(traceLabel(check), t)}</small>}
+    </section>
+  );
+}
+function Tunnel({ tunnel, id, row }) {
   const t = useText();
   const passed = tunnel?.checks?.filter((c) => c.status === 'ok' && c.latency_ms > 0) || [];
   return (
@@ -225,15 +308,9 @@ function Tunnel({ tunnel, id }) {
             <small>{when(tunnel.observed_at, t)}</small>
           </h3>
           {tunnel.checks
-            ?.filter((c) => c.status !== 'ok')
+            ?.filter((c) => c.status !== 'ok' || c.site_http === -1 || c.site_http >= 500)
             .map((c, i) => (
-              <p key={i} data-tone={c.status === 'failed' ? 'crit' : 'muted'}>
-                <strong>{configText(tunnelLabel(c.name), t)}</strong> · {failure(c.code, c.status, t)}
-                {traceLabel(c) && <small className="block">{configText(traceLabel(c), t)}</small>}
-                {siteLabel(c.site_http) && (
-                  <small className="block">{configText(siteLabel(c.site_http), t)}</small>
-                )}
-              </p>
+              <ProbeReading key={i} row={row} check={c} />
             ))}
           {passed.length > 0 && (
             <details className={s.timings}>
@@ -252,7 +329,7 @@ function Tunnel({ tunnel, id }) {
           )}
         </div>
       )}
-      <History id={id} stamp={tunnel?.observed_at} />
+      <History id={id} stamp={tunnel?.observed_at} row={row} />
     </>
   );
 }
@@ -415,7 +492,7 @@ export function FlowDetails({ row, health }) {
         </div>
       )}
       {health && applied && <FlowEvidence row={row} />}
-      {health && applied && <Tunnel id={row.id} tunnel={row.cells?.tunnel} />}
+      {health && applied && <Tunnel id={row.id} tunnel={row.cells?.tunnel} row={row} />}
       {extra.length > 0 && <Links pool items={extra} describe />}
       {applied && (
         <>

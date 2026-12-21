@@ -83,10 +83,15 @@ export function result(cell) {
   return [level, cellLabels[code] || (metric(cell) !== '—' ? metric(cell) : 'Норма')];
 }
 const agentless = (m) => m.management_mode === 'agentless' || m.agent_status === 'agentless';
+const validNodeId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(id);
+export function agentReading(member) {
+  if (agentless(member)) return ['muted', 'Без агента'];
+  if (member.online === true) return ['ok', 'Агент в сети'];
+  return member.online === false ? ['warn', 'Агент не в сети'] : ['muted', 'Нет замера'];
+}
 export function memberState(m) {
-  if (agentless(m)) return ['muted', 'Без агента'];
-  if (m.online == null) return ['muted', 'Нет замера'];
-  if (!m.online) return ['warn', 'Агент не в сети'];
+  const agent = agentReading(m);
+  if (agent[0] !== 'ok') return agent;
   if (m.service === 'inactive') return ['crit', 'Служба остановлена'];
   const ports = m.inlets || [];
   if (ports.some((p) => p.status === 'missing')) return ['crit', 'Порт не слушает'];
@@ -116,7 +121,7 @@ export function flowEvidence({ cells, members }) {
   const nodes = new Map(members.map((member) => [member.node_id, member]));
   const targets = (ids, name) =>
     [...new Set(ids)].flatMap((node_id) => {
-      if (typeof node_id !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(node_id)) return [];
+      if (!validNodeId(node_id)) return [];
       const member = nodes.get(node_id);
       if (member && agentless(member)) return [];
       const label = member?.node_name || name;
@@ -328,6 +333,23 @@ export function siteLabel(status) {
   if (status === -1) return 'Главная страница не ответила по HTTPS';
   if (!Number.isInteger(status) || status < 100 || status > 599) return '';
   return 'Главная страница · HEAD / · HTTP ' + status;
+}
+
+// Never infer a node from a route nickname. The current snapshot lacks
+// node IDs, so only a single main entry is unambiguous in that view.
+export function probeMember(row, check) {
+  if (!row.active_version_id || row.ready?.pending || !check) return null;
+  const details = check.details || check;
+  const path = details.path || details.name;
+  if (['template', 'connection'].includes(path) || ['template', 'connection'].includes(details.check_kind))
+    return null;
+  if (check.details && details.active_revision !== row.active_version_id) return null;
+  if (details.node_source === 'route_binding' && validNodeId(check.node_id))
+    return row.members.find((member) => member.node_id === check.node_id) || null;
+  if (path !== 'entry' || row.entries.length !== 1) return null;
+  const member = row.entries[0];
+  if (!validNodeId(member.node_id) || (check.node_id && check.node_id !== member.node_id)) return null;
+  return member;
 }
 
 const optionalRows = (items, valid = () => true) =>

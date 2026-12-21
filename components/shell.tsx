@@ -168,7 +168,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           ? [
               {
                 href: "/new/subscription-page",
-                label: text("Страница подписок", "Subscription page"),
+                label: text("Выдача подписок", "Subscription delivery"),
                 icon: QrCode,
               },
             ]

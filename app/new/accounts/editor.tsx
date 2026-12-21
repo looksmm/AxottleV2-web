@@ -58,7 +58,7 @@ export const permissions = (t: T): Record<string, string> => ({
   eagent: "E-Agent",
   audit: t("Аудит", "Audit"),
   statuspage: t("Страница статуса", "Status page"),
-  subscription_page: t("Страница подписки", "Subscription page"),
+  subscription_page: t("Выдача подписок", "Subscription delivery"),
   settings: t("Настройки", "Settings"),
   accounts: t("Пользователи", "Users"),
   view: t("Просмотр", "View"),

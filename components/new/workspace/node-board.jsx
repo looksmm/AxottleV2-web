@@ -449,7 +449,9 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
       {error ? (
         <ErrorState message={error} onRetry={refresh} />
       ) : !data ? (
-        <InlineLoader />
+        <div role="status">
+          <InlineLoader />
+        </div>
       ) : (
         <>
           {rows.length > 0 && (

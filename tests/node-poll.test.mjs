@@ -260,6 +260,31 @@ test('directory waits for visibility, expires under a slow request, and stops af
   assert.equal(denied.data, undefined);
 });
 
+test('a slow retry after a list failure clears the error and cannot trigger another GET', async () => {
+  for (const status of [503, 403]) {
+    const ui = screen({ list: true });
+    const failed = await ui.answer({ status });
+    assert.ok(failed.error);
+    failed.refresh();
+    const pending = ui.render();
+    assert.equal(pending.loading, true);
+    assert.equal(pending.denied, status === 403);
+    assert.equal(pending.error, null);
+    failed.refresh();
+    ui.render();
+    assert.equal(ui.calls.length, 2);
+    const unavailable = await ui.answer({ status: 503 });
+    assert.equal(unavailable.denied, status === 403);
+    unavailable.refresh();
+    ui.render();
+    assert.equal(ui.calls.length, 3);
+    const result = await ui.answer({ items: [report()] });
+    assert.equal(result.loading, false);
+    assert.ok(!result.denied);
+    assert.equal(result.data.items.length, 1);
+  }
+});
+
 test('one shared dashboard request survives section changes, errors, a late reply and recovery', async () => {
   const ui = screen();
   let header = await ui.answer(report());

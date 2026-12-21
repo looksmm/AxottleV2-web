@@ -6,6 +6,7 @@ import { Select } from '../select';
 import { changeXHTTPField, checkedEntryExtra, localizedXHTTPFields, XMUXLimits } from './settings';
 import { Dialog } from '../dialog';
 import { entryCaption, blockTitle, label, cdnEntry, cascadeFamilies } from './graph.mjs';
+import { bindEntryDomain, entryDomain, manualReality } from './entry-domain.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
 function Choice({ title, items, value, onChange, disabled }) {
   const t = useText();
@@ -94,7 +95,8 @@ function EntryExtra({ settings, onChange, locked, scope }) {
 export function Properties({ item, inventory, save, close, locked, pool, linked, xmuxScope }) {
   const t = useText();
   const type = item.data?.blockType;
-  const [payload, update] = useState(item.data?.payload || item.data?.condition || {});
+  const resolveEntry = (data) => (type === 'entry_node' ? bindEntryDomain(data, inventory.nodes) : data);
+  const [payload, update] = useState(() => resolveEntry(item.data?.payload || item.data?.condition || {}));
   const [priority, rank] = useState(item.data?.priority ?? 100);
   const [raw, setRaw] = useState(null);
   const [problem, fail] = useState('');
@@ -104,7 +106,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
   const ws = type === 'entry_node' && payload.transport === 'ws';
   const set = (fields) => {
     fail('');
-    update((old) => ({ ...old, ...fields }));
+    update((old) => resolveEntry({ ...old, ...fields }));
   };
   const text = (key, title, kind = 'text') => (
     <Field label={title}>
@@ -119,6 +121,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
     <Choice title={title} items={items} value={payload[key]} onChange={(v) => set({ [key]: v })} />
   );
   const ids = payload.assigned_node_ids || [];
+  const domain = type === 'entry_node' && entryDomain(payload, inventory.nodes);
   const directTLS = type === 'entry_node' && payload.transport === 'xhttp' && payload.security === 'tls';
   const tlsDomain = ids.length === 1 && inventory.nodes.find((n) => n.id === ids[0])?.domain;
   const cdn = type === 'entry_node' && payload.cdn_provider === 'yandex';
@@ -133,6 +136,18 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
       let next = raw === null ? payload : JSON.parse(raw);
       if (!next || Array.isArray(next) || typeof next !== 'object')
         throw Error(t('Ожидается объект JSON.', 'Enter a JSON object.'));
+      if (type === 'entry_node' && !next.cdn_provider) {
+        if (typeof next.advanced?.port === 'string' && /^\d+$/.test(next.advanced.port))
+          next = { ...next, advanced: { ...next.advanced, port: Number(next.advanced.port) } };
+        if (
+          next.advanced?.port != null &&
+          (!Number.isInteger(next.advanced.port) || next.advanced.port < 1 || next.advanced.port > 65535)
+        )
+          throw Error(t('Порт входа должен быть от 1 до 65535.', 'Use an entry port from 1 to 65535.'));
+        next = resolveEntry(next);
+        if (next.protocol === 'hysteria2')
+          next = { ...next, node_domain: undefined, reality: undefined, manual_reality: undefined };
+      }
       if (
         type === 'entry_node' &&
         next.transport === 'xhttp' &&
@@ -214,6 +229,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
             flow: '',
             protocol_template: undefined,
             reality: undefined,
+            manual_reality: undefined,
             tls: next.tls?.minVersion === '1.3' ? { minVersion: '1.3' } : undefined,
             node_domain: undefined,
             transport_settings: {
@@ -236,6 +252,8 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
             tls: { serverName: sni },
             flow: '',
             reality: undefined,
+            node_domain: undefined,
+            manual_reality: undefined,
             protocol_template: undefined,
             transport_settings: { host, path },
           };
@@ -406,12 +424,17 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                             }
                             onChange={(e) => {
                               if (type === 'entry_node' && (cdn || n.domain_config?.yandex_cdn)) {
-                                set(cdnEntry(e.target.checked ? n.id : null));
+                                transports.current.clear();
+                                set({
+                                  ...cdnEntry(e.target.checked ? n.id : null),
+                                  manual_reality: undefined,
+                                });
                                 return;
                               }
                               const list = e.target.checked ? [...ids, n.id] : ids.filter((k) => k !== n.id);
                               const next = { assigned_node_ids: list };
                               if (
+                                type !== 'entry_node' &&
                                 !ws &&
                                 payload.security !== 'tls' &&
                                 e.target.checked &&
@@ -526,6 +549,8 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                   protocol_template,
                                 } = payload;
                                 transports.current.set(payload.transport, {
+                                  node_domain: payload.node_domain,
+                                  manual_reality: payload.manual_reality,
                                   transport_settings,
                                   security,
                                   flow,
@@ -545,6 +570,8 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                   Object.assign(next, {
                                     security: 'tls',
                                     reality: undefined,
+                                    node_domain: undefined,
+                                    manual_reality: undefined,
                                     tls: undefined,
                                     transport_settings: { path: '/' },
                                   });
@@ -617,6 +644,33 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                     'Leave Host and SNI empty to use the public domain automatically. The receiving node needs a valid certificate for its domain. Xray marks WebSocket as a deprecated transport.',
                                   )}
                                 </p>
+                                {(payload.transport_settings?.host || payload.tls?.serverName) && (
+                                  <div
+                                    className="sm:col-span-2 grid gap-3 justify-items-start"
+                                    data-entry-domain="manual"
+                                  >
+                                    <p className="text-sm text-[var(--axo-status-warn)]">
+                                      {t(
+                                        'Host или SNI заданы вручную. Сверьте их с публичным доменом.',
+                                        'Manual Host or SNI. Check the public domain.',
+                                      )}
+                                    </p>
+                                    <Button
+                                      variant="outline"
+                                      onClick={() =>
+                                        set({
+                                          transport_settings: {
+                                            ...payload.transport_settings,
+                                            host: undefined,
+                                          },
+                                          tls: { ...payload.tls, serverName: undefined },
+                                        })
+                                      }
+                                    >
+                                      {t('Взять из ноды', 'Use node domain')}
+                                    </Button>
+                                  </div>
+                                )}
                               </>
                             ) : (
                               choose('security', t('Защита', 'Security'), ['reality', 'tls'])
@@ -694,13 +748,58 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                 )}
                               </>
                             )}
-                            {!ws && payload.security === 'reality' && (
+                            {!ws && (payload.security || 'reality') === 'reality' && (
                               <>
+                                {type === 'entry_node' && (
+                                  <div
+                                    className="sm:col-span-2 grid gap-3 justify-items-start rounded-xl border border-[var(--axo-border)] p-3 text-sm [overflow-wrap:anywhere]"
+                                    data-entry-domain={manualReality(payload) ? 'manual' : 'auto'}
+                                  >
+                                    <strong>
+                                      {t('Домен ноды', 'Node domain')} · {domain || t('Не указан', 'Not set')}
+                                    </strong>
+                                    {manualReality(payload) ? (
+                                      <>
+                                        <p className="text-[var(--axo-status-warn)]">
+                                          {t(
+                                            'Цель и SNI заданы вручную. При смене ноды они сохранятся.',
+                                            'The manual target and SNI will stay unchanged when you switch nodes.',
+                                          )}
+                                        </p>
+                                        <Button
+                                          disabled={!domain}
+                                          variant="outline"
+                                          onClick={() => set(bindEntryDomain(payload, inventory.nodes, true))}
+                                        >
+                                          {t('Взять из ноды', 'Use node domain')}
+                                        </Button>
+                                      </>
+                                    ) : (
+                                      <p>
+                                        {!domain
+                                          ? t(
+                                              'Выберите ноду с доменом или задайте цель и SNI вручную.',
+                                              'Select a node with a domain or set a target and SNI manually.',
+                                            )
+                                          : ids.length > 1
+                                            ? t(
+                                                'Для всего блока используется домен первой выбранной ноды.',
+                                                'This block uses the first selected node’s domain.',
+                                              )
+                                            : t(
+                                                'Цель и SNI обновятся при смене ноды.',
+                                                'Target and SNI follow the selected node.',
+                                              )}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
                                 <Field label={t('Цель REALITY', 'REALITY target')}>
                                   <Input
                                     value={payload.reality?.dest || ''}
                                     onChange={(e) =>
                                       set({
+                                        ...(type === 'entry_node' && { manual_reality: true }),
                                         reality: {
                                           ...payload.reality,
                                           dest: e.target.value,
@@ -714,6 +813,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                     value={payload.reality?.serverNames?.join(',') || ''}
                                     onChange={(e) =>
                                       set({
+                                        ...(type === 'entry_node' && { manual_reality: true }),
                                         reality: {
                                           ...payload.reality,
                                           serverNames: e.target.value.split(',').map((s) => s.trim()),

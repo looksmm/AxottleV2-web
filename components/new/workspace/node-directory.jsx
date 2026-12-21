@@ -7,6 +7,7 @@ import { Installation } from '../operations/install';
 import { FleetPanel } from './embedded';
 import { clockSample, useNodeClock } from './node-clock.mjs';
 import { NodeBoard } from './node-board';
+import { NodeSSHAccess } from './node-ssh';
 import { NodeCountry } from './node-country';
 import { Dialog } from '../dialog';
 import { Input, FormField } from '../input';
@@ -44,12 +45,19 @@ function NodeDirectory({ project }) {
     [saved, mark] = useState(0),
     [uncertain, check] = useState(false);
   const pending = useRef(null);
+  const retrying = useRef(false);
   const [now, observe] = useNodeClock();
   const refresh = useCallback(() => {
     // Disarm the board's visibility listener before the next read starts.
-    set((old) => ({ ...old, loading: true }));
+    set((old) => ({ ...old, loading: true, error: null }));
     bump((n) => n + 1);
   }, []);
+  const retry = useCallback(() => {
+    // Merge repeated retries without suppressing a refresh after a successful mutation.
+    if (retrying.current) return;
+    retrying.current = true;
+    refresh();
+  }, [refresh]);
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
     const controller = new AbortController();
@@ -67,13 +75,16 @@ function NodeDirectory({ project }) {
       } catch (e) {
         if (controller.signal.aborted) return;
         const denied = [401, 403].includes(e.status);
-        set({ loading: false, error: e, denied });
+        // A temporary retry failure cannot restore actions after an explicit denial.
+        set((previous) => ({ loading: false, error: e, denied: denied || !!previous.denied }));
         if (denied) {
           edit(null);
           report('');
           pending.current?.abort();
           lock(false);
         }
+      } finally {
+        if (!controller.signal.aborted) retrying.current = false;
       }
     }
     if (document.hidden) document.addEventListener('visibilitychange', read);
@@ -152,7 +163,12 @@ function NodeDirectory({ project }) {
     <PanelEditor tag="axo-node-directory" project={project} hasChanges={dirty} saving={busy}>
       <NodeBoard
         project={project}
-        listing={{ ...state, now, refresh, error: state.error && unavailable(state.error, t) }}
+        listing={{
+          ...state,
+          now,
+          refresh: state.error ? retry : refresh,
+          error: state.error && unavailable(state.error, t),
+        }}
         saved={saved}
         busy={busy || !!draft}
         create={
@@ -184,6 +200,11 @@ function NodeDirectory({ project }) {
               </Button>
               <Installation project={project} />
               <FleetPanel />
+              <NodeSSHAccess
+                project={project}
+                rows={state.error ? [] : state.data?.items}
+                disabled={busy || state.loading}
+              />
             </>
           )
         }

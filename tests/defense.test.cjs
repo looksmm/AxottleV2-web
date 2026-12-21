@@ -1006,3 +1006,107 @@ test('alerts · absent and unknown owner channels cannot be switched on', async 
     ui.stop();
   }
 });
+
+const backupStamp = (seconds) => new Date(seconds * 1000).toISOString();
+const backup = {
+  checked_at: at,
+  state: 'fresh',
+  backup_at: backupStamp(at - 7200),
+  restore_at: backupStamp(at - 3600),
+  restore_ok: true,
+  offsite: true,
+  encrypted: true,
+  interval_hours: 24,
+  duration_seconds: 12,
+};
+const backupPart = (ui, part) => ui.all('div').find((el) => el.props[part] !== undefined);
+const backupState = (ui) => backupPart(ui, 'data-backup-state')?.props['data-backup-state'];
+const restoreState = (ui) => backupPart(ui, 'data-restore-state')?.props['data-restore-state'];
+
+for (const lang of ['ru', 'en']) {
+  test(lang + ' · разделяет возраст копии, пробное восстановление и диск Core', async () => {
+    const ui = screen(lang);
+    await ui.answer({ ...report, backup });
+    assert.equal(backupState(ui), 'fresh');
+    assert.equal(restoreState(ui), 'passed');
+    assert.match(ui.text(), lang === 'ru' ? /2 часа назад/ : /2 hours ago/);
+    assert.match(backupPart(ui, 'data-core-space').text, /10%/);
+    assert.deepEqual(
+      ui
+        .all('time')
+        .map((el) => el.props.dateTime)
+        .filter((v) => v === backup.backup_at || v === backup.restore_at),
+      [backup.backup_at, backup.restore_at],
+    );
+    ui.tick();
+    await ui.answer({
+      ...report,
+      at: 0,
+      backup: { ...backup, restore_at: backupStamp(at - 7201), offsite: false, encrypted: false },
+    });
+    assert.equal(restoreState(ui), 'previous');
+    assert.match(ui.text(), lang === 'ru' ? /Без шифрования/ : /Unencrypted/);
+    assert.equal(backupPart(ui, 'data-core-space').props['data-core-space'], 'unknown');
+    ui.tick();
+    await ui.answer({ ...report, backup: { ...backup, restore_ok: false } });
+    assert.equal(restoreState(ui), 'failed');
+    ui.tick();
+    await ui.answer({ ...report, backup: { ...backup, restore_at: undefined, restore_ok: undefined } });
+    assert.equal(restoreState(ui), 'missing');
+    ui.tick();
+    await ui.answer(new APIError(403));
+    assert.equal(backupState(ui), undefined);
+    assert.equal(restoreState(ui), undefined);
+    assert.equal(backupPart(ui, 'data-core-space'), undefined);
+    ui.stop();
+  });
+}
+
+test('Срок копии и возраст отчёта истекают независимо от замера Core и задержанного GET', async () => {
+  const ui = screen();
+  await ui.answer({ ...report, at: at - 5, backup: { ...backup, backup_at: backupStamp(at - 86400 + 30) } });
+  ui.tick();
+  ui.render();
+  assert.equal(backupState(ui), 'fresh');
+  ui.expire(1);
+  assert.equal(backupState(ui), 'stale');
+  ui.expire(55);
+  assert.equal(backupPart(ui, 'data-core-space').props['data-core-space'], 'unknown');
+  assert.equal(restoreState(ui), 'passed');
+  ui.expire(5);
+  assert.equal(backupState(ui), 'outdated');
+  assert.equal(restoreState(ui), undefined);
+  await ui.answer({ ...report, at: at + 91, backup });
+  assert.equal(backupState(ui), 'outdated');
+  assert.equal(backupPart(ui, 'data-core-space').props['data-core-space'], 'measured');
+  ui.tick();
+  await ui.answer({ ...report, at: at + 121, backup: { ...backup, checked_at: at + 121 } });
+  assert.equal(backupState(ui), 'fresh');
+  ui.stop();
+});
+
+test('Ошибки отчёта не скрывают другие данные и не выводят содержимое файла', async () => {
+  for (const [expected, patch] of [
+    ['empty', { state: 'empty' }],
+    ['missing', { state: 'missing' }],
+    ['unavailable', { state: 'unavailable' }],
+    ['invalid', { state: 'invalid' }],
+    ['invalid', { state: 'not_known' }],
+    ['invalid', { restore_ok: undefined }],
+    ['invalid', { restore_at: null }],
+    ['invalid', { backup_at: backupStamp(at + 1) }],
+    ['invalid', { interval_hours: 0 }],
+    ['invalid', { encrypted: 'true' }],
+    ['invalid', { duration_seconds: -1 }],
+    ['invalid', { checked_at: null }],
+    ['invalid', { restore_at: 'private-name' }],
+  ]) {
+    const ui = screen();
+    await ui.answer({ ...report, backup: { ...backup, ...patch, location: 'private-name' } });
+    assert.equal(backupState(ui), expected, JSON.stringify(patch));
+    assert.equal(restoreState(ui), undefined);
+    assert.doesNotMatch(ui.text(), /private-name/);
+    assert.match(backupPart(ui, 'data-core-space').text, /10%/);
+    ui.stop();
+  }
+});

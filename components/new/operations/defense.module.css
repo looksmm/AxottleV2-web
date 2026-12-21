@@ -460,3 +460,47 @@
 .fields label:has([aria-invalid='true']) small {
   color: var(--axo-status-warn);
 }
+
+.backup {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.backup > div {
+  padding: 14px;
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-md);
+}
+.backup dd + dd {
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--axo-text-muted);
+}
+.noReceipt {
+  grid-column: span 3;
+}
+.root [data-backup-state='fresh'] .status {
+  color: var(--axo-status-ok);
+  background: var(--axo-status-ok-soft);
+}
+.root [data-backup-state]:not([data-backup-state='fresh']) .status {
+  color: var(--axo-status-warn);
+  background: var(--axo-status-warn-soft);
+}
+.backup [data-restore-state]:not([data-restore-state='passed']) dt + dd,
+.backup [data-protected='false'] dd {
+  color: var(--axo-status-warn);
+}
+@container (max-width: 860px) {
+  .backup {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .noReceipt {
+    grid-column: auto;
+  }
+}
+@container (max-width: 510px) {
+  .backup {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
