@@ -87,9 +87,11 @@ export function Dialog({
     const focusableSelector =
       "button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
     const frame = requestAnimationFrame(() => {
-      const first =
-        panelRef.current?.querySelector<HTMLElement>(focusableSelector);
-      first?.focus();
+      const panel = panelRef.current;
+      // Initial focus is only a fallback. The user or a password manager
+      // may have selected an input before the first animation frame.
+      if (!panel || panel.contains(document.activeElement)) return;
+      panel.querySelector<HTMLElement>(focusableSelector)?.focus();
     });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onCloseRef.current();
