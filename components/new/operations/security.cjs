@@ -15,7 +15,7 @@ function currentRuntime(policy, runtime, overviewNow) {
 const { SecurityEvents } = require('./events.cjs');
 const { Guard } = require('./guard.cjs');
 const { Infrastructure } = require('./infrastructure.cjs');
-const { ServiceRepair } = require('./repair.cjs');
+const { ServiceRepair, readingExpires, reportClock } = require('./repair.cjs');
 const { Readiness } = require('./readiness.cjs');
 
 // securityNode.issues contains codes only. Priority is for the operator's review.
@@ -115,6 +115,9 @@ function checkBlock(n, t) {
   if (!n.node_id) return t('Нет идентификатора ноды.', 'Node ID unavailable.');
   if (n.online == null) return t('Связь с агентом не подтверждена.', 'Agent connectivity is unknown.');
   if (!n.online) return t('Дождитесь подключения агента.', 'Wait for the agent to reconnect.');
+  if (['queued', 'verifying'].includes(n.recovery?.state) &&
+      (!n.egress || ['unsupported', 'no_reference'].includes(n.egress)))
+    return t('Дождитесь результата восстановления службы.', 'Wait for the service recovery result.');
   if (n.check_status === 'pending' || (previousStates.includes(n.check_status) && n.retry_status === 'queued'))
     return t('Дождитесь результата проверки ноды.', 'Wait for the node check to finish.');
   if (n.egress === 'pending') return t('Дождитесь сверки Egress Guard.', 'Wait for Egress Guard to finish.');
@@ -148,7 +151,32 @@ function securityStates(t) {
   };
 }
 
-function nodeStatus({ React, canAuthorize, save, nodes, hasInventory, schedule, canCheck, busy, checkAction, change }, ui) {
+const initialFilter = { query: '', scope: 'all', limit: 24 };
+function isPending(n) {
+  return managedNode(n) && ([n.check_status, n.egress].includes('pending') ||
+    ['queued', 'verifying'].includes(n.recovery?.state));
+}
+
+function filterNodes(nodes, filter, t) {
+  const search = filter.query.trim().toLowerCase();
+  const selected = search ? nodes.filter(n =>
+    [n.node_name, n.node_id].some(value => String(value || '').toLowerCase().includes(search))) : nodes;
+  const scopes = [
+    ['all', t('Все ноды', 'All nodes'), () => true],
+    ['review', t('Замечания', 'Findings'), n => n.check_status === 'review'],
+    ['ssh', t('Вход по SSH', 'SSH access'), n => n.check_status === 'review' && Array.isArray(n.issues) &&
+      n.issues.some(code => ['password', 'root', 'ssh_unknown', 'root_unknown'].includes(code))],
+    ['blocked', t('Восстановление приостановлено', 'Recovery suspended'), n => n.recovery?.state === 'blocked'],
+    ['pending', t('В работе', 'In progress'), isPending],
+    ['missing', t('Нет актуального отчёта', 'No current report'), n =>
+      !n.online || !['review', 'ok', 'pending'].includes(n.check_status)],
+    ['egress', t('Расхождения Egress Guard', 'Egress Guard drift'), n => n.egress === 'drift'],
+  ];
+  const match = scopes.find(([id]) => id === filter.scope);
+  return { scopes, selected, matches: match && filter.scope !== 'all' ? selected.filter(match[2]) : selected };
+}
+
+function nodeStatus({ React, canAuthorize, save, nodes, hasInventory, schedule, canCheck, busy, checkAction, change, filter, update, clock }, ui) {
   const { h, t, note, time, Button, StatusLabel, Card, states } = ui;
   const label = (text, tone) => h(StatusLabel, { tone }, text);
   const unknown = states.unknown[0];
@@ -301,6 +329,9 @@ function nodeStatus({ React, canAuthorize, save, nodes, hasInventory, schedule, 
         result('Egress Guard', n.egress, n.egress_at),
       ),
       history,
+      n.recovery && h(ServiceRepair, {
+        key: n.node_id, React, n, schedule, canAuthorize, busy, save, t, Button, clock,
+      }),
       issues.length > 0 && h(
         'ul',
         { className: 'sc-findings', role: 'list', 'aria-label': t('Замечания', 'Findings') },
@@ -308,12 +339,11 @@ function nodeStatus({ React, canAuthorize, save, nodes, hasInventory, schedule, 
       ),
       n.check_status === 'review' && !issues.length &&
         note(t('В отчёте нет списка замечаний. Нужна повторная проверка.', 'Findings missing from the report. Run a new check.')),
-      n.recovery && h(ServiceRepair, {
-        key: n.node_id, React, n, schedule, canAuthorize, busy, save, t, Button,
-      }),
       ['ok', 'review'].includes(n.check_status) && details(n),
     );
   }
+  const { scopes, selected, matches } = filterNodes(nodes, filter, t);
+  const active = filter.scope !== 'all' || filter.query !== '';
   return h(
     'section',
     { className: 'sc-nodes', 'aria-labelledby': 'sc-nodes-title' },
@@ -323,8 +353,8 @@ function nodeStatus({ React, canAuthorize, save, nodes, hasInventory, schedule, 
       h('div', { className: 'sc-nodes-copy' },
         h('h2', { id: 'sc-nodes-title' }, t('Состояние нод', 'Node status')),
         note(t(
-          'Агент проверяет SSH, службы и локальные сокеты. Egress Guard сверяет исходящие правила. Проверки не меняют настройки и не оценивают доступ из интернета.',
-          'The agent checks SSH, services and local sockets. Egress Guard compares outbound rules. Checks do not change settings or test internet reachability.',
+          'Здесь видны настройки SSH, службы и локальные порты. Агент не меняет способ входа.',
+          'Review SSH settings, services and local ports. The agent leaves login methods unchanged.',
         )),
         !canCheck && note(readOnlyChecks(t)),
         !hasSchedule(schedule) && note(noSchedule(t)),
@@ -336,13 +366,29 @@ function nodeStatus({ React, canAuthorize, save, nodes, hasInventory, schedule, 
         }, canCheck ? t('Настроить', 'Configure') : t('О расписании', 'View schedule')),
       ),
     ),
-    nodes.length
-      ? h('div', { className: 'sc-node-grid' }, nodes.map(node))
+    hasInventory && (nodes.length >= 3 || active) && h('div', { className: 'sc-filters' },
+      h('input', { type: 'search', value: filter.query,
+        'aria-label': t('Поиск ноды', 'Find node'), placeholder: t('Название или ID ноды', 'Node name or ID'),
+        onChange: e => update({ ...filter, query: e.target.value, limit: initialFilter.limit }) }),
+      h('select', { value: filter.scope, 'aria-label': t('Состояние проверки', 'Check status'),
+        onChange: e => update({ ...filter, scope: e.target.value, limit: initialFilter.limit }) },
+        scopes.map(([id, title, match]) => h('option', { key: id, value: id },
+          title + ' · ' + selected.filter(match).length))),
+      active && h(Button, { type: 'button', variant: 'outline', onClick: () => update(initialFilter) },
+        t('Сбросить фильтры', 'Clear filters')),
+    ),
+    matches.length
+      ? h('div', { className: 'sc-node-grid' }, matches.slice(0, filter.limit).map(node))
+      : hasInventory && nodes.length ? h('div', { role: 'status' }, t('Подходящих нод нет.', 'No matching nodes.'))
       : note(emptyNodes(hasInventory, t)),
+    matches.length > filter.limit && h(Button, {
+      variant: 'outline', type: 'button', onClick: () => update({ ...filter, limit: filter.limit + initialFilter.limit }),
+    }, t('Показать ещё · ', 'Show more · ') + (matches.length - filter.limit)),
   );
 }
 
-function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Button, Card, Title, Traffic, Defense, lang }) {
+function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Button, Card, Title, Traffic, Defense, lang,
+  project: expectedProject, sessionCanCheck, sessionOwner }) {
   const h = React.createElement,
     ru = (lang || document.documentElement.lang).toLowerCase().startsWith('ru'),
     t = (r, e) => (ru ? r : e);
@@ -351,16 +397,14 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     [busy, lock] = React.useState(false),
     [failed, fail] = React.useState(false),
     [message, notify] = React.useState(''),
-    [edit, choose] = React.useState(null);
+    [edit, choose] = React.useState(null),
+    [selection, select] = React.useState(null);
   const target = React.useRef(tab);
   const requests = React.useRef(new Map());
   const order = React.useRef(0);
   const inFlight = React.useRef(null);
   const lastFull = React.useRef(null);
   const fullInterval = 30000;
-  const isPending = n => managedNode(n) && (
-    [n.check_status, n.egress].includes('pending') || ['queued', 'verifying'].includes(n.recovery?.state)
-  );
   const base = '/api/v1/security/',
     ab = '/api/v1/abuse/';
   // The summary is shared by the tab badge and overview. Other lists are
@@ -413,11 +457,15 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     }
     inFlight.current = quick === true ? 'quick' : 'full';
     const seq = ++order.current;
+    const started = Date.now();
+    const monotonic = performance.now();
     try {
       const view = { ...await api.get(base + 'overview', { timeout: 20000 }) };
       if (seq !== order.current) return;
-      if (!view?.project) throw Error();
+      if (!view?.project || view.project !== expectedProject) throw Error();
+      view.clock = reportClock(view.now, started, monotonic);
       if (!view.can_view) {
+        select(null);
         delete view.nodes;
         delete view.schedule;
         view.can_check = false;
@@ -441,6 +489,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       loadDetails(view, names);
     } catch (error) {
       if (seq === order.current) {
+        if ([401, 403].includes(error?.status)) { choose(null); select(null); }
         requests.current.clear();
         lastFull.current = null;
         fail(true);
@@ -473,6 +522,31 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     // still pending. Keep this read alive until completion or a write.
     return stop;
   }, [pending, data?.project, data?.abuse]);
+  // One timer for the page. A pending GET must not extend consent when
+  // the tab has been suspended longer than the report's validity window.
+  const [, expire] = React.useState(0);
+  React.useEffect(() => {
+    if (!data?.clock || !Array.isArray(data.nodes) || (tab && tab !== 'nodes')) return;
+    const deadlines = data.nodes.filter(n => n.recovery && managedNode(n))
+      .flatMap(n => [readingExpires(n), Date.parse(n.recovery.cooldown_until)])
+      .filter(Number.isFinite).sort((a, b) => a - b);
+    if (!deadlines.length) return;
+    let timer;
+    function scheduleExpiry() {
+      clearTimeout(timer);
+      const now = data.clock();
+      const next = deadlines.find(at => at > now);
+      if (next) timer = setTimeout(tick, Math.min(86400000, next - now + 1));
+    }
+    function tick() {
+      if (document.hidden) return;
+      expire(v => v + 1);
+      scheduleExpiry();
+    }
+    scheduleExpiry();
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', tick); };
+  }, [data?.clock, tab]);
   const row = (...children) => h('div', { className: 'sc-row' }, ...children);
   const stack = (...children) => h('div', { className: 'sc-stack' }, ...children);
   const note = (...children) => h('div', { className: 'sc-note' }, ...children);
@@ -527,12 +601,15 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         : t('Загрузка…', 'Loading…'),
       failed && btn(t('Повторить', 'Retry'), load),
     );
-  const { schedule, summary, policy, runtime, can_view, can_check, abuse, project } = data;
+  const { schedule, summary, policy, runtime, can_view, abuse, project } = data;
+  const can_check = sessionCanCheck === true && can_view === true && data.can_check === true;
+  const canAuthorize = sessionOwner === true && can_check && data.can_authorize_recovery === true;
   const runtimeState = policy ? currentRuntime(policy, runtime, data.now) : 'stale';
   const draft = can_check && edit?.project === project ? edit : null;
   const conflict = !!draft && (draft.conflict || draft.revision !== schedule?.revision);
   async function write(type, args, incidentID) {
     if (busy || inFlight.current === 'write') return false;
+    if (type !== 'close' && (!can_check || (type === 'recovery' && !canAuthorize))) return false;
     if (type === 'close' && (!data.incidents?.can_manage || current !== 'cases' || target.current !== tab ||
         !data.incidents.items?.some(i => i.id === incidentID && i.status === 'open'))) return false;
     ++order.current;
@@ -542,19 +619,31 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     notify('');
     try {
       const request = { project, revision: schedule?.revision, ...args };
+      const options = { timeout: 20000 };
+      const changedRevision = value => typeof value === 'string' && value.trim() && value !== request.revision;
       if (type === 'recovery') {
-        await api.patch(base + 'recovery', request);
+        const saved = await api.patch(base + 'recovery', request, options);
+        if (saved?.ok !== true || !changedRevision(saved.revision)) {
+          notify(t('Сервер не подтвердил разрешение. Сверьте состояние службы.',
+            'Authorization unconfirmed. Check the service status.'));
+          return false;
+        }
         notify(args.service
           ? t('Восстановление разрешено', 'Recovery authorized')
           : t('Разрешение отозвано', 'Permission revoked'));
         return true;
       }
       if (type === 'schedule') {
-        await api.patch(base + 'schedule', request);
+        const saved = await api.patch(base + 'schedule', request, options);
+        if (saved?.schedule?.minutes !== request.minutes || !changedRevision(saved.schedule.revision)) {
+          notify(t('Сервер не подтвердил расписание. Сверьте действующий интервал.',
+            'Schedule unconfirmed. Check the active interval.'));
+          return false;
+        }
         choose(null);
         notify(t('Расписание сохранено', 'Schedule saved'));
       } else if (type === 'close') {
-        const saved = await api.post(ab + 'incidents/' + encodeURIComponent(incidentID) + '/close', args);
+        const saved = await api.post(ab + 'incidents/' + encodeURIComponent(incidentID) + '/close', args, options);
         if (saved?.ok !== true || saved.id !== incidentID || saved.status !== args.status) {
           notify(t('Сервер не подтвердил решение. Проверьте статус инцидента.',
             'Decision unconfirmed. Check the incident status.'));
@@ -563,7 +652,12 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         notify(t('Решение записано в журнал', 'Decision logged'));
         return true;
       } else {
-        const result = await api.post(base + 'check', request);
+        const result = await api.post(base + 'check', request, options);
+        if (!Number.isSafeInteger(result?.queued) || result.queued < 0 ||
+            result.schedule?.revision !== request.revision || result.schedule.minutes !== schedule.minutes) {
+          notify(t('Запуск не подтверждён. Сверьте состояние проверок.', 'Request unconfirmed. Check the task status.'));
+          return false;
+        }
         notify(
           result.queued
             ? t('Заданий отправлено · ', 'Tasks queued · ') + result.queued
@@ -574,7 +668,11 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         );
       }
     } catch (e) {
-      const changed = e.status === 409 || /409|changed/.test(e.message);
+      const changed = e.status === 409;
+      if ([401, 403].includes(e.status) && type !== 'close') {
+        choose(null);
+        set(prev => prev && { ...prev, can_check: false, can_authorize_recovery: false });
+      }
       if (type === 'recovery') {
         notify(changed
           ? t('Состояние службы или разрешение изменилось. Проверьте свежий отчёт.',
@@ -802,7 +900,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
               )
             : policy === undefined ? t('Загрузка…', 'Loading…') : missing,
           policy &&
-            row(
+            h('div', { className: 'sc-schedule-summary' },
               badge(
                 runtimeState === 'current'
                   ? t('Наблюдение работает', 'Monitoring active')
@@ -834,7 +932,9 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       case 'nodes':
         return nodeStatus({
           React, nodes, hasInventory, schedule, canCheck: can_check, busy, checkAction, change,
-          canAuthorize: !!(can_check && data.can_authorize_recovery),
+          filter: selection?.project === project ? selection : initialFilter,
+          update: filter => select({ ...filter, project }),
+          canAuthorize, clock: data.clock,
           save: args => write('recovery', args),
         }, { h, t, note, time, Button, StatusLabel, Card, states });
       case 'readiness':
@@ -842,9 +942,9 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       case 'policy':
         return config();
       case 'infra':
-        return Infrastructure({ React, data, runtimeState, reload: refreshed, ui });
+        return h(Infrastructure, { key: project, React, data, runtimeState, reload: refreshed, ui });
       case 'egress':
-        return Guard({ React, nodes, hasInventory, checkAction, schedule, canCheck: can_check, change, ui });
+        return h(Guard, { key: project, React, now: data.now, nodes, hasInventory, checkAction, schedule, canCheck: can_check, change, ui });
       case 'signals':
       case 'cases':
         return h(SecurityEvents, {
@@ -860,11 +960,16 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     { className: 'mx-auto sc-stack' },
 
     head,
-    !ownerTab && metrics,
     h(
       'div',
-      { style: { maxWidth: '100%', overflowX: 'auto' } },
-      h(Tabs, { items: menu, value: current, onChange: change }),
+      { className: 'sc-tabs' },
+      h(Tabs, { items: menu, value: current, onChange: change, label: t('Безопасность', 'Security') }),
+    ),
+    !ownerTab && metrics && h('details', { className: 'sc-summary' },
+      h('summary', null, t('Сводка проекта', 'Project overview'),
+        showNodeMetrics && h('span', null, t('Замечания · ', 'Review · ') + checks.review),
+        abuse && h('span', null, t('Инциденты · ', 'Incidents · ') + (summary?.open_incidents ?? '—'))),
+      metrics,
     ),
     message && h('div', { role: 'status' }, message),
     content(),

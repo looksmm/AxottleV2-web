@@ -3,6 +3,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Guard } = require('../components/new/operations/guard.cjs');
 
+function hooks() {
+  const slots = [];
+  let i;
+  return {
+    reset() { i = 0; return this; },
+    useRef(current) { return slots[i++] ??= { current }; },
+    useState(initial) { const j = i++; return [slots[j] ??= initial, value => { slots[j] = value; }]; },
+    useEffect() {},
+  };
+}
+
 const h = (tag, props, ...children) => ({ tag, ...props, children: children.flat().filter(c => c != null && c !== false) });
 const all = tree => tree?.tag ? [tree, ...tree.children.flatMap(all)] : [];
 const text = tree => tree?.tag ? tree.children.map(text).join('') : String(tree);
@@ -20,6 +31,7 @@ function screen(nodes, lang = 'ru', options = {}) {
     time: v => v,
   };
   const root = Guard({
+    React: hooks().reset(),
     nodes, ui, change: tab => calls.push(tab), canCheck: true, hasInventory: Array.isArray(nodes),
     schedule: { revision: 'r1', minutes: 30 },
     checkAction: (n, index) => {
@@ -120,4 +132,40 @@ test('applied results require a usable reference and a timestamp, and never over
   ]) assert.equal(screen([node(fields)]).nodes[0]['data-state'], 'invalid');
   assert.equal(screen([node({ online: false })]).nodes[0]['data-state'], 'offline');
   assert.equal(screen([node({ online: null })]).nodes[0]['data-state'], 'unknown');
+});
+
+test('only the current observations count, including after a long pause with a repeated response', t => {
+  const ui = hooks();
+  let elapsed = 0;
+  t.mock.method(Date, 'now', () => elapsed);
+  const render = (now, row = node()) => screen([row], 'en', { now, React: ui.reset() }).nodes[0];
+  assert.equal(render(stamp)['data-state'], 'applied');
+  elapsed += 35 * 60000 + 100;
+  const old = render(stamp);
+  assert.equal(old['data-state'], 'stale');
+  assert.equal(rules(old)[0]['data-diff'], 'unknown');
+  const current = new Date(Date.parse(stamp) + elapsed).toISOString();
+  assert.equal(render(current, node({egress_at:current}))['data-state'], 'applied');
+  const later = new Date(Date.parse(current) + 62000).toISOString();
+  assert.equal(render(current, node({egress_at:later}))['data-state'], 'invalid');
+});
+
+test('filtering by drift preserves the original control ID and counts verified differences only', () => {
+  const ui = hooks();
+  const members = [
+    node({node_id:'one'}), node({node_id:'two', egress:'offline', online:false}),
+    node({node_id:'three', node_name:'North', egress:'drift',
+      rules:[rule('old'), rule('change')], observed:[rule('new'), rule('change',{action:'drop'})]}),
+  ];
+  const render = () => screen(members, 'en', { React:ui.reset() });
+  const control = render().items.find(item => item['aria-pressed'] === false);
+  control.onClick();
+  const filtered = render();
+  assert.deepEqual(filtered.nodes.map(row => row['data-node-id']), ['three']);
+  assert.ok(filtered.items.some(item => item['aria-describedby']==='reason-2'));
+  assert.deepEqual(filtered.items.filter(item => item['data-difference']).map(text),
+    ['Changed · 1', 'Missing on node · 1', 'Only on node · 1']);
+  filtered.items.find(item => item.tag === 'input').onChange({target:{value:'no match'}});
+  assert.equal(render().nodes.length, 0);
+  assert.match(text(render().root), /No matching nodes/);
 });

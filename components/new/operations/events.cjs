@@ -3,7 +3,7 @@
 const text = value => typeof value === 'string' ? value.trim() : '';
 const normalize = value => value.toLowerCase().replaceAll('ё', 'е');
 const label = (labels, key) => Object.hasOwn(labels, key) ? labels[key] : key;
-const numeric = value => Number.isFinite(value) || /^\d+(?:\.\d+)?$/.test(text(value)) && Number.isFinite(Number(value));
+const numeric = value => (Number.isFinite(value) && value >= 0) || /^\d+(?:\.\d+)?$/.test(text(value)) && Number.isFinite(Number(value));
 const formats = {
   ru: new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 10 }),
   en: new Intl.NumberFormat('en-GB', { maximumSignificantDigits: 10 }),
@@ -16,6 +16,7 @@ function validPage(group) {
   const ids = new Set();
   for (const item of group.items) {
     if (!text(item?.id) && !Number.isSafeInteger(item?.id)) return false;
+    if (item.project_id && group.project && item.project_id !== group.project) return false;
     const id = String(item.id);
     if (ids.has(id)) return false;
     ids.add(id);
@@ -27,6 +28,7 @@ function SecurityEvents({ React, group, signal, busy, onClose, reload, ui }) {
   const { h, t, btn, time } = ui;
   const [query, search] = React.useState('');
   const [status, filter] = React.useState('');
+  const [important, prioritize] = React.useState(false);
   const [drafts, setDrafts] = React.useState(() => new Map());
   const writing = React.useRef(false);
   const focus = React.useRef(null);
@@ -38,7 +40,8 @@ function SecurityEvents({ React, group, signal, busy, onClose, reload, ui }) {
 
   // An absent case on a partial page may simply have moved beyond the first 100.
   React.useEffect(() => {
-    if (!loaded) return;
+    // Explicit loss of write permission wins even if the page itself is malformed.
+    if (!loaded && group?.can_manage !== false) return;
     setDrafts(old => {
       if (!old.size) return old;
       if (!manage) return new Map();
@@ -78,6 +81,9 @@ function SecurityEvents({ React, group, signal, busy, onClose, reload, ui }) {
     : t('Нода, логин или причина', 'Node, user or reason');
   const number = formats[t('ru', 'en')];
   const needle = normalize(query.trim());
+  const high = item => ['high', 'critical'].includes(item.severity);
+  const urgent = group.items.filter(high).length;
+  const openCount = group.items.filter(item => item.status === 'open' && !(manage && drafts.get(item.id)?.sent)).length;
 
   function edit(id, draft, previous) {
     setDrafts(old => {
@@ -148,7 +154,7 @@ function SecurityEvents({ React, group, signal, busy, onClose, reload, ui }) {
   function eventCard(i) {
     const sent = manage && i.status === 'open' && drafts.get(i.id)?.sent;
     const state = sent || text(i.status);
-    if (status && state !== status) return null;
+    if ((status && state !== status) || (important && !high(i))) return null;
     const type = text(signal ? i.signal_type : i.trigger_type);
     const source = text(signal ? i.source : i.detected_by);
     const automatic = type !== 'manual' && source === 'axottle-abuse' && Object.hasOwn(types, type);
@@ -159,6 +165,12 @@ function SecurityEvents({ React, group, signal, busy, onClose, reload, ui }) {
     const unit = type === 'bandwidth_spike' || type === 'bandwidth_sustained' ? t(' Мбит/с', ' Mbps') : '';
     const format = v => numeric(v) ? number.format(Number(v)) + unit : '—';
     const measured = format(value), limit = format(threshold);
+    const reached = automatic && numeric(value) && numeric(threshold) && Number(threshold) > 0 &&
+      Number(value) >= Number(threshold);
+    const excess = reached ? Math.round((Number(value) / Number(threshold) - 1) * 1000) / 10 : null;
+    const comparison = !Number.isFinite(excess) ? null :
+      Number(value) === Number(threshold) ? t('Порог достигнут', 'Threshold reached') :
+        t('Выше порога на ', 'Above threshold by ') + (excess ? number.format(excess) : t('<0,1', '<0.1')) + '%';
     const summary = text(i.summary);
     const node = text(i.node_name) || text(i.node_id);
     const user = text(i.user_username) || text(i.user_uuid);
@@ -167,13 +179,14 @@ function SecurityEvents({ React, group, signal, busy, onClose, reload, ui }) {
     if (needle) {
       const fields = [i.id, i.incident_id, i.connection_unit_id, i.node_id, node, user, i.user_uuid, i.title, title,
         source, type, label(types, type), state, label(decisions, state), priority, label(severity, priority), summary,
-        i.closed_reason, i.closed_by, measured, limit, when];
+        i.closed_reason, i.closed_by, measured, limit, when, comparison];
       if (!normalize(fields.join(' ')).includes(needle)) return null;
     }
     const measure = (key, name, value) => h('div', { 'data-measure': key }, h('dt', null, name), h('dd', null, value));
     const generated = automatic && summary.endsWith('Общий показатель ноды. Требуется проверка.');
-    const closed = !signal && (i.resolved_at || i.closed_reason || i.closed_by);
-    return h('article', { key: i.id, className: 'se-event', 'data-event-id': i.id },
+    const closed = !signal && (i.resolved_at || text(i.closed_reason) || text(i.closed_by));
+    return h('article', { key: i.id, className: 'se-event', 'data-event-id': i.id,
+      'data-priority': priority, 'data-status': state || undefined },
       h('header', { className: 'se-line' },
         h('div', { className: 'se-tags' },
           !signal && h('span', { className: 'se-status', 'data-state': state },
@@ -187,33 +200,40 @@ function SecurityEvents({ React, group, signal, busy, onClose, reload, ui }) {
           h('div', { className: 'se-identities' },
             node && h('span', null, t('Нода · ', 'Node · '), h('strong', null, node)),
             user && h('span', null, t('Пользователь · ', 'User · '), h('strong', null, user)),
-            i.connection_unit_id && h('span', null, 'Flow · ', i.connection_unit_id)),
+            text(i.connection_unit_id) && h('span', null, 'Flow · ', i.connection_unit_id)),
           summary && h('p', { className: 'se-summary' }, generated
             ? t('Показатель всей ноды. Сверьте замер с порогом.', 'Node-wide measurement. Compare it with the threshold.')
             : summary)),
         (signal || measured !== '—' || limit !== '—') && h('dl', { className: 'se-measures' },
-          measure('value', t('Значение', 'Value'), measured), measure('threshold', t('Порог', 'Threshold'), limit))),
+          measure('value', t('Значение', 'Value'), measured), measure('threshold', t('Порог', 'Threshold'), limit),
+          comparison && h('div', { 'data-delta': Number(value) > Number(threshold) ? 'above' : 'equal' },
+            h('dt', null, t('На момент события', 'At detection')), h('dd', null, comparison)))),
       h('div', { className: 'se-meta se-muted' },
         source && h('span', null, t('Источник · ', 'Source · '), source),
         h('span', null, 'ID · ', i.id),
-        signal && i.incident_id && h('span', null, t('Инцидент · ', 'Incident · '), i.incident_id)),
+        signal && text(i.incident_id) && h('span', null, t('Инцидент · ', 'Incident · '), i.incident_id)),
       closed && h('div', { className: 'se-closed' },
         h('div', { className: 'se-line' },
           h('strong', null, t('Решение', 'Decision')),
           i.resolved_at && h('span', { className: 'se-muted' }, stamp(i.resolved_at))),
-        i.closed_by && h('span', null, t('Оператор · ', 'Operator · '), i.closed_by),
-        i.closed_reason && h('p', null, i.closed_reason)),
+        text(i.closed_by) && h('span', null, t('Оператор · ', 'Operator · '), i.closed_by),
+        text(i.closed_reason) && h('p', null, i.closed_reason)),
       manage && i.status === 'open' && actions(i.id));
   }
 
   const results = group.items.map(eventCard).filter(Boolean);
   const total = group.total;
-  const clear = () => { search(''); filter(''); };
+  const clear = () => { search(''); filter(''); prioritize(false); };
   return root(
     h('div', { className: 'se-toolbar' },
       h('div', { className: 'se-line' },
         h('h2', null, heading),
         !signal && !manage && h('span', { className: 'se-status' }, t('Только просмотр', 'Read-only'))),
+      total > 0 && h('div', { className: 'se-overview' },
+        !signal && h('span', null, t('Открыто', 'Open'), h('strong', null, openCount)),
+        h('span', { 'data-urgent': urgent > 0 },
+          t('Высокая или критическая важность', 'High or critical severity'), h('strong', null, urgent)),
+        partial && h('span', { className: 'se-muted' }, t('Среди загруженных', 'In the loaded list'))),
       total > 0 && h('div', { className: 'se-controls' },
         h('label', null, t('Поиск по событиям', 'Search events'),
           h('input', { type: 'search', placeholder, value: query, onChange: e => search(e.target.value) })),
@@ -224,6 +244,9 @@ function SecurityEvents({ React, group, signal, busy, onClose, reload, ui }) {
       h('div', { className: 'se-line se-muted' },
         h('span', { className: 'se-count', role: 'status' },
           t('Показано ', 'Showing ') + results.length + t(' из ', ' of ') + total),
+        (group.items.length >= 3 || important) && h('label', { className: 'se-priority' },
+          h('input', { type: 'checkbox', checked: important, onChange: e => prioritize(e.target.checked) }),
+          t('Только высокой и критической важности', 'High and critical only')),
         partial && h('span', null, t('Поиск только среди загруженных записей · ', 'Search covers loaded entries only · ') + group.items.length))),
     !total && message('empty', signal ? t('Сигналов пока нет', 'No signals yet') : t('Инцидентов пока нет', 'No incidents yet')),
     total > 0 && !results.length && message('filtered',

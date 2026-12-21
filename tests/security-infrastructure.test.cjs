@@ -3,6 +3,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Infrastructure } = require('../components/new/operations/infrastructure.cjs');
 
+function hooks() {
+  const slots = [];
+  let i;
+  return {
+    reset() { i = 0; return this; },
+    useRef(current) { return slots[i++] ??= { current }; },
+    useState(initial) { const j = i++; return [slots[j] ??= initial, value => { slots[j] = value; }]; },
+    useEffect() {},
+  };
+}
+
 const h = (tag, props, ...children) => ({ tag, ...props, children: children.flat().filter(c => c != null && c !== false) });
 const all = tree => tree?.tag ? [tree, ...tree.children.flatMap(all)] : [];
 const text = tree => tree?.tag ? tree.children.map(text).join('') : String(tree);
@@ -21,7 +32,7 @@ const node = (id, fields) => ({
   ...fields,
 });
 const runtime = { revision: 'r1', at: stamp, now: stamp, telegram_ready: true, nodes: [node('one')] };
-function screen(options = {}, lang = 'ru', runtimeState = 'current') {
+function screen(options = {}, lang = 'ru', runtimeState = 'current', react = hooks()) {
   const calls = [];
   const ui = {
     h, t: (ru, en) => lang === 'ru' ? ru : en,
@@ -30,6 +41,7 @@ function screen(options = {}, lang = 'ru', runtimeState = 'current') {
     time: v => v,
   };
   const root = Infrastructure({
+    React: react.reset(),
     data: { project: 'p', policy, runtime, 'service-identities': { items: [] }, 'qos-overrides': { overrides: [] }, ...options },
     ui, runtimeState, reload: () => calls.push('refresh'),
   });
@@ -150,4 +162,46 @@ test('QoS expiry follows the latest valid Core time, regardless of which request
     }, 'en');
     assert.match(text(limits), /Expired/);
   }
+});
+
+test('the same runtime response ages without new GETs, including its QoS expiry', t => {
+  const react = hooks();
+  let elapsed = 0;
+  t.mock.method(Date,'now', () => elapsed);
+  const expires = new Date(Date.parse(stamp) + 60000).toISOString();
+  const view = (run = runtime) => screen({runtime:run,'qos-overrides':{overrides:[{id:'one', expires_at:expires}]}}, 'en', 'current', react);
+  assert.equal(view().nodes[0]['data-alerts'], 6);
+  elapsed = 125000;
+  const old = view();
+  assert.equal(old.coverage['data-coverage'], 'stale');
+  assert.equal(old.nodes.length, 0);
+  assert.match(text(old.limits), /Expired/);
+  const late = view({...runtime,now:new Date(Date.parse(stamp) + 1000).toISOString()});
+  assert.equal(late.coverage['data-coverage'], 'stale');
+  assert.match(text(late.limits), /Expired/);
+  const now = new Date(Date.parse(stamp) + elapsed).toISOString();
+  assert.equal(view({...runtime,now,at:now}).nodes.length, 1);
+});
+
+test('node and registry failures never masquerade as an empty scope', () => {
+  for (const nodes of [[null],[node('a'),node('a')],[node('b',{project:'other'})]]) {
+    assert.equal(screen({ runtime: {...runtime,nodes} }).coverage['data-coverage'],'error');
+  }
+  const view = screen({
+    runtime:{...runtime,nodes:[node('manual',{management_mode:'agentless',online:false})]},
+    'qos-overrides':{overrides:[{}, {id:'one'}]},
+    'service-identities':{items:[{id:'private',project_id:'other'}]}
+  },'en');
+  assert.equal(view.nodes.length,0);
+  assert.match(text(view.limits),/Registry unavailable/);
+  assert.match(text(view.accounts),/Registry unavailable/);
+  assert.doesNotMatch(text(view.accounts),/private/);
+});
+
+test('filter by reached thresholds excludes paused and disconnected nodes', () => {
+  const react = hooks();
+  const view = () => screen({runtime:{...runtime,nodes:[node('a',{paused:true}), node('b'), node('c',{online:false})]}},'en','current',react);
+  assert.deepEqual(view().nodes.map(row=>row['data-alerts']),[0,6,0]);
+  view().items.find(item=>item['aria-pressed']===false).onClick();
+  assert.deepEqual(view().nodes.map(row=>row['data-node-id']),['b']);
 });

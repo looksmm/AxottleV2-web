@@ -341,3 +341,128 @@ test('revocation removes displayed measurements and prevents the follow-up after
   assert.equal(ui.calls.at(-1).data.action, 'cleanup');
   assert.equal('sources' in ui.calls.at(-1).data, false);
 });
+
+test('refresh retains role drafts and never rebases a conflicting submission silently', async () => {
+  const ui = screen();
+  change(elements(await ui.settle(), 'select')[0], 'transit');
+  ui.render();
+  assert.equal(elements(await ui.click('Обновить данные'), 'select')[0].props.value, 'transit');
+  ui.handlers.post = () => { throw { status: 409 }; };
+  const failed = await ui.click('Сохранить роль');
+  assert.equal(button(failed, 'Сохранить роль').props.disabled, true);
+  ui.handlers.get = () => { throw { status: 503 }; };
+  assert.doesNotMatch(text(await ui.click('Обновить данные')), /Edge/);
+  ui.handlers.get = () => report(item({}, { role: 'exit' }));
+  const conflict = await ui.click('Обновить данные');
+  assert.match(text(conflict), /Роль изменилась.*Выход.*Транзит/);
+  assert.equal(elements(conflict, 'select')[0].props.value, 'exit');
+  assert.equal(elements(await ui.click('Вернуть черновик'), 'select')[0].props.value, 'transit');
+  ui.handlers.post = ({ role }) => ({ role });
+  await ui.click('Сохранить роль');
+  assert.equal(ui.calls.at(-1).data.previous, 'exit');
+  assert.equal(ui.calls.filter(call => call.method === 'post').length, 2);
+});
+
+function clock(t) {
+  let now = Date.now(), changed, tick;
+  const was = globalThis.document;
+  globalThis.document = {
+    hidden: false,
+    addEventListener(_key, listener) { changed = listener; },
+    removeEventListener() { changed = undefined; },
+  };
+  t.after(() => {
+    if (was) globalThis.document = was;
+    else delete globalThis.document;
+  });
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setInterval', fn => { tick = fn; return 7; });
+  t.mock.method(globalThis, 'clearInterval', () => { tick = undefined; });
+  return {
+    advance(ms) { now += ms; tick?.(); },
+    hide(value) { globalThis.document.hidden = value; changed?.(); },
+  };
+}
+
+test('polling resolves pending regions by GET, no duplicate POST and no expired reading on return', async t => {
+  const timer = clock(t);
+  const ui = screen();
+  await ui.settle();
+  ui.handlers.post = () => ({ state: 'pending' });
+  await ui.click('Проверить регион');
+  ui.handlers.get = () => report(item({}, {}, { region: {state: 'done', codes: { Google: 'NL' } } }));
+  timer.advance(10000);
+  assert.match(text(area(await ui.settle(), 'region')), /Совпадает/);
+  assert.deepEqual(ui.calls.map(call => call.method), ['get', 'post', 'get']);
+  timer.hide(true);
+  timer.advance(3600000);
+  assert.equal(ui.calls.length, 3);
+  const slow = Promise.withResolvers();
+  ui.handlers.get = () => slow.promise;
+  timer.hide(false);
+  assert.doesNotMatch(text(ui.render()), /Агент на связи|Доступно/);
+  timer.advance(10000);
+  assert.equal(ui.calls.length, 4);
+  slow.resolve(report(item({live:false})));
+  assert.match(text(await ui.settle()), /Агент недоступен/);
+  ui.stop();
+  timer.advance(60000);
+  assert.equal(ui.calls.length, 4);
+});
+
+for (const lang of ['ru', 'en']) {
+  test(lang + ' · search includes the address and temporary failures stay distinct from incidents', async () => {
+    const n = item({ state: { signal: { status: 'pending' }, sources: {
+      core: { ...reading, http: 403 }, xray: { ...reading, ok: 0, failed: 1, code: 'tunnel' }
+    } } });
+    const ui = screen(report(n, item({ id: 'b' }), item({ id: 'c', host: 'west.example' })), { lang });
+    const root = await ui.settle();
+    const card = elements(root, 'article')[0];
+    assert.match(text(area(card, 'core')), lang === 'ru' ? /Есть ответ.*HTTP 403/ : /Response received.*HTTP 403/);
+    assert.match(text(area(card, 'xray')), lang === 'ru' ? /Ожидает подтверждения/ : /Unconfirmed/);
+    assert.equal(card.props['data-signal'], 'pending');
+    change(elements(root, 'input')[0], 'WEST');
+    assert.deepEqual(elements(ui.render(), 'article').map(el => el.props['data-node-id']), ['c']);
+    assert.equal(ui.calls.length, 1);
+  });
+}
+
+test('only loss of access, membership or a changed project discards a hidden draft on refresh failure', async () => {
+  for (const [get, role] of [
+    [() => ({project:'p',nodes:null,edit:true}), 'transit'],
+    [() => { throw { status:200, code:'api.invalid_response' }; }, 'transit'],
+    [() => ({...report(item()), project:'q'}), 'entry'],
+    [() => { throw {status:403}; }, 'entry'],
+    [() => { throw {status:404}; }, 'entry'],
+  ]) {
+    const ui = screen();
+    change(elements(await ui.settle(), 'select')[0], 'transit');
+    ui.handlers.get = get;
+    ui.render();
+    assert.equal(elements(await ui.click('Обновить данные'), 'article').length, 0);
+    ui.handlers.get = () => report(item());
+    assert.equal(elements(await ui.click('Обновить данные'), 'select')[0].props.value, role);
+  }
+});
+
+test('inspection does not renew manual HTTPS samples and pausing suppresses a previous measurement', async t => {
+  const timer = clock(t);
+  const ui = screen();
+  ui.handlers.post = q => q.action === 'inspect' ? inspect : {code:'ok', tcp_ms:777};
+  await ui.settle();
+  await ui.click('HTTPS IPv4');
+  timer.advance(115000);
+  assert.match(text(await ui.settle()), /TCP 777 ms/);
+  await ui.click('Проверить доступы');
+  timer.advance(85000);
+  const later = text(await ui.settle());
+  assert.doesNotMatch(later, /TCP 777 ms/);
+  assert.match(later, /UFW активен/);
+  await ui.click('HTTPS IPv4');
+  ui.handlers.get = () => report(item({paused:true}));
+  timer.advance(61000);
+  const paused = text(await ui.settle());
+  assert.match(paused,/На паузе/);
+  assert.doesNotMatch(paused, /TCP 777 ms/);
+  ui.stop();
+});

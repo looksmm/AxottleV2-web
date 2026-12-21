@@ -6,6 +6,7 @@ import { useText } from '@/lib/state';
 import { Button } from '../button';
 import { Card } from '../card';
 import { Input } from '../input';
+import { guardHint, guardPending, sampleStatus, useSampleClock } from './protection';
 import { pollVisible } from './poll.cjs';
 import s from './defense.module.css';
 
@@ -65,18 +66,34 @@ const fields: [Field, number, number][] = [
 const countValue = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const timestamp = (n: number) => countValue(n) && n > 0 && Number.isFinite(new Date(n * 1000).getTime());
 const pollSeconds = 30;
-const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 function checked(v: Report) {
   const p = v?.settings;
   if (
-    !p || !Number.isSafeInteger(p.revision) || p.revision < 1 ||
-    typeof p.protection_paused !== 'boolean' || typeof p.telegram !== 'boolean' ||
+    !p ||
+    !Number.isSafeInteger(p.revision) ||
+    p.revision < 1 ||
+    typeof p.protection_paused !== 'boolean' ||
+    typeof p.telegram !== 'boolean' ||
+    (p.fail2ban_enabled !== undefined && typeof p.fail2ban_enabled !== 'boolean') ||
+    typeof v.ssh_guard !== 'string' ||
+    typeof v.storage_ok !== 'boolean' ||
     fields.some(([k, min, max]) => !Number.isInteger(p[k]) || p[k] < min || p[k] > max) ||
-    (v.at !== 0 && !timestamp(v.at)) || !Array.isArray(v.events) || !Array.isArray(v.history) ||
-    v.events.some((e) => !e || typeof e.kind !== 'string' || typeof e.active !== 'boolean' ||
-      !timestamp(e.start) || !timestamp(e.last) || !countValue(e.peak)) ||
-    v.history.some((h) => !h || !timestamp(h.at) || ![h.requests, h.limited, h.denied, h.errors].every(countValue))
+    (v.at !== 0 && !timestamp(v.at)) ||
+    !Array.isArray(v.events) ||
+    !Array.isArray(v.history) ||
+    v.events.some(
+      (e) =>
+        !e ||
+        typeof e.kind !== 'string' ||
+        typeof e.active !== 'boolean' ||
+        !timestamp(e.start) ||
+        !timestamp(e.last) ||
+        !countValue(e.peak),
+    ) ||
+    v.history.some(
+      (h) => !h || !timestamp(h.at) || ![h.requests, h.limited, h.denied, h.errors].every(countValue),
+    )
   )
     throw Error();
   return v;
@@ -85,23 +102,23 @@ function checked(v: Report) {
 // Core samples every 30 s. GET and PUT also return live settings and guard
 // status, so a successful response alone cannot confirm a new measurement.
 function readings(data: Report, now: number) {
-  const { at, ssh } = data;
-  const age = now - at;
-  const stale = at > 0 && Math.abs(age) > 3 * pollSeconds;
-  // Keep Core's inclusive 150 s SSH limit, including time since collection.
-  const validSSH = !stale && ssh && timestamp(ssh.at) && ssh.at <= at &&
-    Math.max(now, at) - ssh.at <= 150 &&
-    [ssh.failed, ssh.accepted, ssh.peak, ssh.sources].every(countValue);
-  return { ...data, stale, age, ssh: validSSH ? ssh : null };
+  const { stale, status } = sampleStatus(data, now);
+  const ssh = status === 'fresh' || status === 'partial' ? data.ssh : null;
+  return { ...data, stale, age: now - data.at, ssh, status };
 }
 type Readings = ReturnType<typeof readings>;
 
 function format(t: Text) {
   const locale = t('ru-RU', 'en-GB');
-  const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const date = new Intl.DateTimeFormat(locale, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   return {
-    date: (at: number) => at > 0 ? date.format(at * 1000) : t('Нет замера', 'No sample'),
+    date: (at: number) => (at > 0 ? date.format(at * 1000) : t('Нет замера', 'No sample')),
     number: number.format,
   };
 }
@@ -136,10 +153,13 @@ function delivery(t: Text, { settings, notification }: Report) {
   if (!settings.telegram) return t('Выключены', 'Disabled');
   if (settings.protection_paused) return t('На паузе', 'Paused');
   switch (notification) {
-    case 'failed': return t('Ошибка доставки', 'Delivery failed');
+    case 'failed':
+      return t('Ошибка доставки', 'Delivery failed');
     case 'sent':
-    case 'ready': return t('Включены', 'Enabled');
-    default: return t('Нет данных', 'No data');
+    case 'ready':
+      return t('Включены', 'Enabled');
+    default:
+      return t('Нет данных', 'No data');
   }
 }
 
@@ -152,11 +172,18 @@ function Monitoring({ data }: { data: Readings }) {
     <Card className={s.stack}>
       {stale && (
         <div className={s.warn} role="alert">
-          <strong>{data.age < 0
-            ? t('Время замера Core опережает часы устройства', 'Core sample time is ahead of your device clock')
-            : t('Замер Core устарел', 'Core sample is stale')}</strong>
-          {t('Проверьте сбор статистики в Core и синхронизацию часов.',
-             'Check Core data collection and clock synchronization.')}
+          <strong>
+            {data.age < 0
+              ? t(
+                  'Время замера Core опережает часы устройства',
+                  'Core sample time is ahead of your device clock',
+                )
+              : t('Замер Core устарел', 'Core sample is stale')}
+          </strong>
+          {t(
+            'Проверьте сбор статистики в Core и синхронизацию часов.',
+            'Check Core data collection and clock synchronization.',
+          )}
         </div>
       )}
       <dl className={s.summary}>
@@ -165,8 +192,14 @@ function Monitoring({ data }: { data: Readings }) {
           <dd>{at ? format(t).date(at) : t('Ждём первый замер', 'Awaiting first sample')}</dd>
         </div>
         <div>
-          <dt>{stale ? t('Активные события при замере', 'Events active at last sample') : t('Активные события', 'Active events')}</dt>
-          <dd className={active.length ? s.hot : undefined}>{at ? active.length : t('Нет данных', 'No data')}</dd>
+          <dt>
+            {stale
+              ? t('Активные события при замере', 'Events active at last sample')
+              : t('Активные события', 'Active events')}
+          </dt>
+          <dd className={active.length ? s.hot : undefined}>
+            {at ? active.length : t('Нет данных', 'No data')}
+          </dd>
         </div>
         <div>
           <dt>{t('Лимиты на источник', 'Per-source limits')}</dt>
@@ -208,75 +241,123 @@ function Monitoring({ data }: { data: Readings }) {
   );
 }
 
-function guardLabel(t: Text, { ssh_guard: guard, settings }: Report) {
-  const pending = t('Ожидаем подтверждения изменения', 'Waiting for change confirmation');
+function guardLabel(t: Text, guard: string, pending: boolean) {
+  if (pending) return t('Ожидаем подтверждения изменения', 'Waiting for change confirmation');
   switch (guard) {
-    case 'optin_on': return settings.fail2ban_enabled === false ? pending : t('Включено отдельно', 'Enabled separately');
-    case 'optin_off': return settings.fail2ban_enabled ? pending : t('Выключено', 'Off');
-    case 'optin_error': return t('Ошибка службы', 'Service error');
-    case 'active': return settings.protection_paused ? pending : t('Включено', 'Enabled');
-    case 'paused': return settings.protection_paused ? t('На паузе', 'Paused') : pending;
-    case 'external': return t('Управляет сервер', 'Managed by host');
-    case 'unavailable': return t('Недоступно', 'Unavailable');
-    default: return t('Нет подтверждения', 'Unconfirmed');
+    case 'optin_on':
+      return t('Включено отдельно', 'Enabled separately');
+    case 'optin_off':
+      return t('Выключено', 'Off');
+    case 'optin_error':
+      return t('Ошибка службы', 'Service error');
+    case 'active':
+      return t('Включено', 'Enabled');
+    case 'paused':
+      return t('На паузе', 'Paused');
+    case 'external':
+      return t('Управляет сервер', 'Managed by host');
+    case 'unavailable':
+      return t('Недоступно', 'Unavailable');
+    default:
+      return t('Нет подтверждения', 'Unconfirmed');
   }
 }
 
 function Logins({ data }: { data: Readings }) {
   const t = useText();
   const { date, number } = format(t);
-  const { at, settings, events, ssh, stale } = data;
+  const { at, settings, events, ssh, stale, status } = data;
+  const partial = status === 'partial';
+  const pending = guardPending(data);
+  const hint = guardHint(t, data.ssh_guard, pending);
   const high = ssh && ssh.failed >= settings.ssh_threshold;
   const service = (v: boolean | null) =>
-    v == null ? t('нет данных', 'unknown') : v ? t('работает', 'running') : t('неактивна', 'inactive');
+    typeof v !== 'boolean'
+      ? t('нет данных', 'unknown')
+      : v
+        ? t('работает', 'running')
+        : t('неактивна', 'inactive');
   return (
-    <Card className={s.stack}>
+    <Card className={s.stack} data-ssh-sample={status}>
       <div className={s.line}>
         <h3>{t('Входы по SSH', 'SSH authentication')}</h3>
-        {ssh && <p>{t('За 5 минут', '5-minute sample')} · {date(ssh.at)}</p>}
+        {ssh && (
+          <p>
+            {t('За 5 минут', '5-minute sample')} · {date(ssh.at)}
+          </p>
+        )}
       </div>
       {ssh ? (
         <>
-          <div className={high || ssh.partial ? s.warn : s.normal} role="status">
+          <div className={high || partial ? s.warn : s.normal} role="status">
             {high && <strong>{t('Частые отказы SSH', 'Frequent SSH denials')}</strong>}
-            {!high && !ssh.partial && <strong>{t('Отказы ниже порога', 'Denials below threshold')}</strong>}
-            {ssh.partial && <strong>{t('Неполная выборка. Значения могут быть выше.', 'Partial sample. Counts may be higher.')}</strong>}
+            {!high && !partial && <strong>{t('Отказы ниже порога', 'Denials below threshold')}</strong>}
+            {partial && (
+              <strong>
+                {t('Неполная выборка. Значения могут быть выше.', 'Partial sample. Counts may be higher.')}
+              </strong>
+            )}
             <span>
               {t('Порог оповещения', 'Alert threshold')} · {settings.ssh_threshold}
-              {high && t('. Проверьте журнал входов на сервере панели.', '. Review the panel host sign-in log.')}
+              {high &&
+                t('. Проверьте журнал входов на сервере панели.', '. Review the panel host sign-in log.')}
             </span>
           </div>
-          <Stats rows={[
-            [t('Отказы', 'Denied'), number(ssh.failed)],
-            [t('Успешные входы', 'Successful logins'), number(ssh.accepted)],
-            [t('Источники отказов', 'Sources of denials'), number(ssh.sources)],
-            [t('Максимум с адреса', 'Peak per address'), number(ssh.peak)],
-          ]} />
+          <Stats
+            rows={[
+              [t('Отказы', 'Denied'), number(ssh.failed)],
+              [t('Успешные входы', 'Successful logins'), number(ssh.accepted)],
+              [t('Источники отказов', 'Sources of denials'), number(ssh.sources)],
+              [t('Максимум с адреса', 'Peak per address'), number(ssh.peak)],
+            ]}
+          />
         </>
       ) : (
         <div className={at ? s.warn : s.normal} role="status">
           <strong>{t('Нет свежих данных', 'No fresh data')}</strong>
+          {status === 'invalid' && (
+            <span>{t('Время или счётчики SSH некорректны. ', 'Invalid SSH timestamp or counters. ')}</span>
+          )}
+          {status === 'stale' && !stale && (
+            <span>{t('Сводке SSH больше 150 секунд. ', 'The SSH summary is older than 150 seconds. ')}</span>
+          )}
           {events.some((e) => e.active && e.kind === 'ssh') &&
             t('Предупреждение об отказах SSH остаётся открытым. ', 'The SSH denial alert remains open. ')}
-          {!!at && !stale && t(
-            'Частота входов неизвестна. Проверьте axottle-ssh.timer и права на чтение сводки.',
-            'Sign-in rates are unknown. Check axottle-ssh.timer and summary read permissions.',
-          )}
+          {!!at &&
+            !stale &&
+            t(
+              'Частота входов неизвестна. Проверьте axottle-ssh.timer и права на чтение сводки.',
+              'Sign-in rates are unknown. Check axottle-ssh.timer and summary read permissions.',
+            )}
         </div>
       )}
-      <div className={s.divider}>
-        <b>{t('Правило SSH в Fail2Ban', 'Fail2Ban SSH rule')} · {guardLabel(t, data)}</b>
+      <div className={s.divider} data-ssh-guard={data.ssh_guard}>
+        <div className={s.line}>
+          <b>
+            {t('Правило SSH в Fail2Ban', 'Fail2Ban SSH rule')} ·{' '}
+            <span className={pending || (hint && data.ssh_guard !== 'external') ? s.hot : undefined}>
+              {guardLabel(t, data.ssh_guard, pending)}
+            </span>
+          </b>
+          <a className={s.action} href="/new/settings?tab=general">
+            {t('Настройки защиты', 'Protection settings')}
+          </a>
+        </div>
+        {hint && <p>{hint}</p>}
         {ssh && (
           <div className={s.services}>
             <span>Fail2Ban · {service(ssh.fail2ban)}</span>
             <span>CrowdSec · {service(ssh.crowdsec)}</span>
           </div>
         )}
-        {['active', 'paused', 'external', 'optin_on', 'optin_off'].includes(data.ssh_guard)
-          ? ssh && <p>{t('Статус службы не подтверждает блокировку попыток входа.',
-                         'Service status alone does not confirm enforcement.')}</p>
-          : <p>{t('Проверьте axottlev2-guard.timer и доступ к правилу на сервере.',
-                  'Check axottlev2-guard.timer and access to the rule on the host.')}</p>}
+        {ssh && !hint && (
+          <p>
+            {t(
+              'Статус службы не подтверждает блокировку попыток входа.',
+              'Service status alone does not confirm enforcement.',
+            )}
+          </p>
+        )}
       </div>
     </Card>
   );
@@ -295,9 +376,14 @@ function Resources({ metrics }: { metrics?: Report['metrics'] }) {
   }
   const { number } = format(t);
   const missing = t('Нет данных', 'No data');
-  const rate = (v: number | null) => v == null ? missing
-    : v >= 1048576 ? number(v / 1048576) + ' MiB/s'
-    : v >= 1024 ? number(v / 1024) + ' KiB/s' : number(v) + ' B/s';
+  const rate = (v: number | null) =>
+    v == null
+      ? missing
+      : v >= 1048576
+        ? number(v / 1048576) + ' MiB/s'
+        : v >= 1024
+          ? number(v / 1024) + ' KiB/s'
+          : number(v) + ' B/s';
   const meters: [string, number | null][] = [
     ['CPU', metrics.cpu_percent],
     ['RAM', metrics.ram_percent],
@@ -312,15 +398,27 @@ function Resources({ metrics }: { metrics?: Report['metrics'] }) {
             <b>{k}</b>
             <span>{v == null ? missing : number(v) + '%'}</span>
           </div>
-          {v != null && <div className={s.meter}><div data-hot={v >= 90} style={{ width: v + '%' }} /></div>}
+          {v != null && (
+            <div className={s.meter}>
+              <div data-hot={v >= 90} style={{ width: v + '%' }} />
+            </div>
+          )}
         </div>
       ))}
       {metrics.disk_percent != null && metrics.disk_percent >= 90 && (
-        <div className={s.warn}>{t('Проверьте свободное место на диске Core.', 'Check free space on the Core disk.')}</div>
+        <div className={s.warn}>
+          {t('Проверьте свободное место на диске Core.', 'Check free space on the Core disk.')}
+        </div>
       )}
       <div className={s.divider}>
-        <div className={s.line}><b>{t('Приём', 'Receive')}</b>{rate(metrics.rx_bytes_sec)}</div>
-        <div className={s.line}><b>{t('Передача', 'Transmit')}</b>{rate(metrics.tx_bytes_sec)}</div>
+        <div className={s.line}>
+          <b>{t('Приём', 'Receive')}</b>
+          {rate(metrics.rx_bytes_sec)}
+        </div>
+        <div className={s.line}>
+          <b>{t('Передача', 'Transmit')}</b>
+          {rate(metrics.tx_bytes_sec)}
+        </div>
         <p>{t('Linux · все интерфейсы, кроме loopback', 'Linux · all network interfaces except loopback')}</p>
       </div>
     </Card>
@@ -352,10 +450,15 @@ function Trend({ at, days, history }: { at: number; days: number; history: Repor
     date(b.at) +
     ' · ' +
     (b.hours
-      ? t('Запросы', 'Requests') + ' · ' + number(b.requests) + ' · HTTP 429 · ' + number(b.limited) +
+      ? t('Запросы', 'Requests') +
+        ' · ' +
+        number(b.requests) +
+        ' · HTTP 429 · ' +
+        number(b.limited) +
         (step > 1 ? ' · ' + b.hours + '/24 ' + t('ч', 'h') : '')
       : t('Нет записей', 'No records'));
-  const focus = buckets.find((b) => b.at === selected) ?? buckets.findLast((b) => b.hours > 0) ?? buckets.at(-1)!;
+  const focus =
+    buckets.find((b) => b.at === selected) ?? buckets.findLast((b) => b.hours > 0) ?? buckets.at(-1)!;
   return (
     <div className={s.trend}>
       <div className={s.chart} role="group" aria-label={t('Динамика запросов', 'Request history')}>
@@ -396,19 +499,27 @@ function History({ data, days }: { data: Readings; days: number }) {
     <>
       {history.length ? (
         <>
-          <p>{t('Часов с данными', 'Hours with data')} · {history.length} / {days * 24}</p>
-          <Stats rows={[
-            [t('Запросы', 'Requests'), sum('requests')],
-            [t('Ограничено', 'Throttled'), sum('limited')],
-            [t('Отказы', 'Denied'), sum('denied')],
-            [t('Ошибки', 'Errors'), sum('errors')],
-          ]} />
+          <p>
+            {t('Часов с данными', 'Hours with data')} · {history.length} / {days * 24}
+          </p>
+          <Stats
+            rows={[
+              [t('Запросы', 'Requests'), sum('requests')],
+              [t('Ограничено', 'Throttled'), sum('limited')],
+              [t('Отказы', 'Denied'), sum('denied')],
+              [t('Ошибки', 'Errors'), sum('errors')],
+            ]}
+          />
           <Trend at={at} days={days} history={history} />
         </>
-      ) : <p>{t('За этот период нет записей HTTP.', 'No HTTP records in this period.')}</p>}
+      ) : (
+        <p>{t('За этот период нет записей HTTP.', 'No HTTP records in this period.')}</p>
+      )}
       <div className={s.divider}>
         <div className={s.line}>
-          <h3>{t('События безопасности', 'Security events')} · {events.length}</h3>
+          <h3>
+            {t('События безопасности', 'Security events')} · {events.length}
+          </h3>
         </div>
         {!events.length && <p>{t('За этот период событий нет.', 'No events in this period.')}</p>}
         {ordered.slice(0, Math.max(count, active.length)).map((e) => (
@@ -422,10 +533,17 @@ function History({ data, days }: { data: Readings; days: number }) {
             </div>
             <div className={s.services}>
               <b className={e.active ? s.hot : undefined}>
-                {!e.active ? t('Завершено', 'Ended') : data.stale
-                  ? t('Активно при замере', 'Active at last sample') : t('Активно', 'Active')}
+                {!e.active
+                  ? t('Завершено', 'Ended')
+                  : data.stale
+                    ? t('Активно при замере', 'Active at last sample')
+                    : t('Активно', 'Active')}
               </b>
-              {e.kind !== 'ssh_lost' && <p>{t('Пик', 'Peak')} · {number(e.peak)}</p>}
+              {e.kind !== 'ssh_lost' && (
+                <p>
+                  {t('Пик', 'Peak')} · {number(e.peak)}
+                </p>
+              )}
             </div>
           </div>
         ))}
@@ -442,17 +560,24 @@ function History({ data, days }: { data: Readings; days: number }) {
 function deliveryHint(t: Text, { notification, settings }: Report, enabled: boolean) {
   if (notification === 'unconfigured') {
     return enabled
-      ? t('Для сохранения снимите отметку или настройте канал владельца в Core.',
-          'Clear the checkbox or configure the owner channel in Core to save.')
-      : t('Для подключения укажите токен и чат владельца в настройках запуска Core.',
-          'Set the owner chat and bot token in the Core environment.');
+      ? t(
+          'Для сохранения снимите отметку или настройте канал владельца в Core.',
+          'Clear the checkbox or configure the owner channel in Core to save.',
+        )
+      : t(
+          'Для подключения укажите токен и чат владельца в настройках запуска Core.',
+          'Set the owner chat and bot token in the Core environment.',
+        );
   }
   if (!enabled) return;
   if (settings.protection_paused)
     return t('Отправка начнётся после возобновления автозащиты.', 'Delivery starts once protection resumes.');
   switch (notification) {
     case 'failed':
-      return t('При активном событии Core повторит попытку доставки.', 'Core retries delivery for active events.');
+      return t(
+        'При активном событии Core повторит попытку доставки.',
+        'Core retries delivery for active events.',
+      );
     case 'ready':
       return t('Канал настроен. Доставка ещё не проверена.', 'Channel configured. Delivery is unverified.');
     case 'sent':
@@ -462,7 +587,12 @@ function deliveryHint(t: Text, { notification, settings }: Report, enabled: bool
 
 type Result = 'conflict' | 'error' | number; // The confirmed settings revision on success.
 
-function Editor({ data, busy, offline, save }: {
+function Editor({
+  data,
+  busy,
+  offline,
+  save,
+}: {
   data: Report;
   busy: boolean;
   offline: boolean;
@@ -489,7 +619,8 @@ function Editor({ data, busy, offline, save }: {
     denied_threshold: names.denied,
   };
   function update(next?: Settings) {
-    const dirty = next && (next.telegram !== settings.telegram || fields.some(([k]) => next[k] !== settings[k]));
+    const dirty =
+      next && (next.telegram !== settings.telegram || fields.some(([k]) => next[k] !== settings[k]));
     edit(dirty ? next : undefined);
     notify(undefined);
   }
@@ -505,42 +636,68 @@ function Editor({ data, busy, offline, save }: {
             min={min}
             max={max}
             required
+            aria-invalid={!Number.isSafeInteger(policy[k]) || policy[k] < min || policy[k] > max}
             value={policy[k] || ''}
             onChange={(e) => update({ ...policy, [k]: Number(e.target.value) })}
           />
-          <small>{min}–{max}</small>
+          <small>
+            {min}–{max}
+            {policy[k] !== settings[k] && (
+              <strong className={s.change}>
+                {t('Действует', 'In effect')} · {settings[k]}
+              </strong>
+            )}
+          </small>
         </label>
       ))}
     </div>
   );
-  const canSave = !!draft && !busy && !offline && !conflict && !needsChannel;
+  const valid = fields.every(
+    ([k, min, max]) => Number.isSafeInteger(policy[k]) && policy[k] >= min && policy[k] <= max,
+  );
+  const canSave = !!draft && valid && !busy && !offline && !conflict && !needsChannel;
   return (
     <Card>
       <details>
         <summary>{t('Лимиты и оповещения', 'Limits and alerts')}</summary>
-        <form onSubmit={async (e) => {
-          e.preventDefault();
-          if (!canSave || !draft) return;
-          notify(undefined);
-          const outcome = await save(draft);
-          if (typeof outcome === 'number') edit(undefined);
-          notify(outcome);
-        }}>
+        <form
+          data-defense-draft={!!draft}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!canSave || !draft) return;
+            notify(undefined);
+            const outcome = await save(draft);
+            if (typeof outcome === 'number') edit(undefined);
+            notify(outcome);
+          }}
+        >
+          {draft && (
+            <div className={s.draft} role="status">
+              <strong>{t('Есть несохранённые изменения', 'Unsaved changes')}</strong>
+              <span>
+                {t('Версия настроек', 'Settings version')} · {settings.revision}
+              </span>
+            </div>
+          )}
           <fieldset className={s.stack} disabled={busy || conflict}>
             <div className={s.stack}>
               <h3>{t('Запросов в секунду с одного источника', 'Requests per second per source')}</h3>
-              <p>{t(
-                'Лимиты общие для всех проектов. Пользователи одного IP делят лимит.',
-                'Limits apply across projects. Users behind one IP share a limit.',
-              )}</p>
+              <p>
+                {t(
+                  'Лимиты общие для всех проектов. Пользователи одного IP делят лимит.',
+                  'Limits apply across projects. Users behind one IP share a limit.',
+                )}
+              </p>
               {inputs(fields.slice(0, 3))}
             </div>
             <div className={s.divider}>
               <h3>{t('Пороги оповещений', 'Alert thresholds')}</h3>
-              <p>{t(
-                'Порог SSH учитывает все адреса и не меняет правило блокировки. Для 401 и 403 нужна доля от 20%. Запрос кода 2FA тоже может вернуть 401.',
-                'The SSH threshold covers all addresses and leaves the blocking rule unchanged. HTTP 401 and 403 require a 20% share. A 2FA prompt can return 401.',
-              )}</p>
+              <p>
+                {t(
+                  'Порог SSH учитывает все адреса и не меняет правило блокировки. Для 401 и 403 нужна доля от 20%. Запрос кода 2FA тоже может вернуть 401.',
+                  'The SSH threshold covers all addresses and leaves the blocking rule unchanged. HTTP 401 and 403 require a 20% share. A 2FA prompt can return 401.',
+                )}
+              </p>
               {inputs(fields.slice(3))}
             </div>
             <div className={s.divider}>
@@ -554,6 +711,11 @@ function Editor({ data, busy, offline, save }: {
                 />
                 {t('Отправлять сводки владельцу', 'Send summaries to owner')}
               </label>
+              {policy.telegram !== settings.telegram && (
+                <strong className={s.change}>
+                  {t('Действует', 'In effect')} · {settings.telegram ? t('Вкл.', 'On') : t('Выкл.', 'Off')}
+                </strong>
+              )}
               {hint && <p>{hint}</p>}
             </div>
           </fieldset>
@@ -561,23 +723,41 @@ function Editor({ data, busy, offline, save }: {
             {conflict ? (
               <div role="alert" className={s.warn}>
                 {changed
-                  ? t('Настройки изменились в другой вкладке. Сбросьте правки, чтобы загрузить текущие значения.',
-                      'Settings changed elsewhere. Discard edits to load current values.')
-                  : t('Версия настроек устарела. Обновите сводку перед сбросом правок.',
-                      'Settings are out of date. Refresh the report before discarding edits.')}
+                  ? t(
+                      'Настройки изменились в другой вкладке. Сбросьте правки, чтобы загрузить текущие значения.',
+                      'Settings changed elsewhere. Discard edits to load current values.',
+                    )
+                  : t(
+                      'Версия настроек устарела. Обновите сводку перед сбросом правок.',
+                      'Settings are out of date. Refresh the report before discarding edits.',
+                    )}
               </div>
-            ) : offline ? (
-              <p role="status">{t('Сохранение доступно после обновления сводки.', 'Refresh the report to enable saving.')}</p>
             ) : result === 'error' ? (
               <div role="alert" className={s.warn}>
-                {t('Сохранение не подтверждено. Проверьте значения и хранилище Core.',
-                   'Save not confirmed. Check the values and Core storage.')}
+                {t(
+                  'Сохранение не подтверждено. Проверьте значения и хранилище Core.',
+                  'Save not confirmed. Check the values and Core storage.',
+                )}
               </div>
-            ) : result === settings.revision && <p role="status">{t('Настройки сохранены', 'Settings saved')}</p>}
+            ) : offline ? (
+              <p role="status">
+                {t('Сохранение доступно после обновления сводки.', 'Refresh the report to enable saving.')}
+              </p>
+            ) : (
+              result === settings.revision && (
+                <p role="status">{t('Настройки сохранены', 'Settings saved')}</p>
+              )
+            )}
             <div className={s.controls}>
-              <Button type="submit" disabled={!canSave} loading={busy}>{t('Сохранить', 'Save')}</Button>
-              <Button type="button" variant="outline" disabled={!draft || busy || (conflict && !changed)}
-                onClick={() => update()}>
+              <Button type="submit" disabled={!canSave} loading={busy}>
+                {t('Сохранить', 'Save')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!draft || busy || (conflict && !changed)}
+                onClick={() => update()}
+              >
                 {t('Сбросить правки', 'Discard edits')}
               </Button>
             </div>
@@ -599,34 +779,29 @@ export function Defense() {
   const [failure, fail] = useState<'access' | 'read'>();
   const [tick, refresh] = useState(0);
   const [reading, loading] = useState(false);
-  const [now, setNow] = useState(0);
+  const now = useSampleClock(snapshot?.data);
   const [busy, lock] = useState(false);
   const seq = useRef(0);
   const writing = useRef(false);
   const path = 'panel/security?days=' + days;
   useEffect(() => {
     const ctrl = new AbortController();
-    // A pending GET suppresses the poller's next read. Age the displayed
-    // sample independently as soon as the tab returns to the foreground.
-    const recheckAge = () => {
-      if (!document.hidden) setNow(nowSeconds());
-    };
-    document.addEventListener('visibilitychange', recheckAge);
     const stop = pollVisible(async () => {
       if (writing.current) return;
       const id = ++seq.current;
-      setNow(nowSeconds());
       loading(true);
       try {
         const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(30000)]);
         const data = checked(await request<Report>(path, { signal, project: '' }));
         if (id !== seq.current) return;
-        setNow(nowSeconds());
         set({ data, days });
         fail(undefined);
       } catch (error) {
-        if (id !== seq.current) return;
+        if (ctrl.signal.aborted || (id !== seq.current && !denied(error))) return;
         if (denied(error)) {
+          // A pending PUT must never remount the editor after access was denied.
+          ++seq.current;
+          loading(false);
           set(undefined);
           fail('access');
         } else {
@@ -639,7 +814,6 @@ export function Defense() {
     }, pollSeconds * 1000);
     return () => {
       ++seq.current;
-      document.removeEventListener('visibilitychange', recheckAge);
       stop();
       ctrl.abort();
     };
@@ -652,11 +826,24 @@ export function Defense() {
     loading(false);
     lock(true);
     try {
-      const data = checked(await request<Report>(path, {
-        method: 'PUT', body: policy, project: '', signal: AbortSignal.timeout(30000),
-      }));
+      const data = checked(
+        await request<Report>(path, {
+          method: 'PUT',
+          body: policy,
+          project: '',
+          signal: AbortSignal.timeout(30000),
+        }),
+      );
       if (id !== seq.current || data.settings.revision <= policy.revision) throw Error();
-      setNow(nowSeconds());
+      const p = data.settings;
+      if (
+        p.revision === policy.revision + 1 &&
+        (p.telegram !== policy.telegram ||
+          p.protection_paused !== policy.protection_paused ||
+          !!p.fail2ban_enabled !== !!policy.fail2ban_enabled ||
+          fields.some(([k]) => p[k] !== policy[k]))
+      )
+        throw Error();
       set({ data, days });
       fail(undefined);
       return data.settings.revision === policy.revision + 1 ? data.settings.revision : 'conflict';
@@ -666,6 +853,7 @@ export function Defense() {
         set(undefined);
         fail('access');
       } else {
+        fail('read');
         refresh((n) => n + 1);
       }
       return error instanceof APIError && error.status === 409 ? 'conflict' : 'error';
@@ -687,24 +875,39 @@ export function Defense() {
       <div className={s.header}>
         <div>
           <h2>{t('Сервер панели', 'Panel server')}</h2>
-          <p>{t(
-            'Мониторинг Core для всех проектов · опрос каждые 30 с. Проверки нод — на вкладке «Ноды».',
-            'Core monitoring across projects · refreshes every 30 s. See Nodes for managed node checks.',
-          )}</p>
+          <p>
+            {t(
+              'Мониторинг Core для всех проектов · опрос каждые 30 с. Проверки нод — на вкладке «Ноды».',
+              'Core monitoring across projects · refreshes every 30 s. See Nodes for managed node checks.',
+            )}
+          </p>
         </div>
-        <Button size="icon" variant="outline" aria-label={t('Обновить сервер', 'Refresh server')}
-          loading={reading} disabled={busy} onClick={() => refresh((n) => n + 1)}>
+        <Button
+          size="icon"
+          variant="outline"
+          aria-label={t('Обновить сервер', 'Refresh server')}
+          loading={reading}
+          disabled={busy}
+          onClick={() => refresh((n) => n + 1)}
+        >
           {!reading && <RefreshCw size={16} />}
         </Button>
       </div>
       {failure ? (
         <div className={s.warn} role="alert">
           {failure === 'access'
-            ? t('Для просмотра нужна сессия владельца установки.', 'An installation owner session is required.')
-            : t('Сводка недоступна. Проверьте связь с Core и повторите обновление.',
-                'Report unavailable. Check the Core connection and refresh.')}
+            ? t(
+                'Для просмотра нужна сессия владельца установки.',
+                'An installation owner session is required.',
+              )
+            : t(
+                'Сводка недоступна. Проверьте связь с Core и повторите обновление.',
+                'Report unavailable. Check the Core connection and refresh.',
+              )}
         </div>
-      ) : !data && <p role="status">{t('Загружаем сводку…', 'Loading overview…')}</p>}
+      ) : (
+        !data && <p role="status">{t('Загружаем сводку…', 'Loading overview…')}</p>
+      )}
       {current && <Monitoring data={current} />}
       {current && (
         <div className={s.pair}>
@@ -732,11 +935,15 @@ export function Defense() {
               ))}
             </div>
           </div>
-          {!current
-            ? <p>{t('Не удалось получить историю за этот период.', 'Could not load history for this period.')}</p>
-            : snapshot?.days === days
-            ? <History key={days} days={days} data={current} />
-            : <p role="status">{t('Загружаем историю…', 'Loading history…')}</p>}
+          {!current ? (
+            <p>
+              {t('Не удалось получить историю за этот период.', 'Could not load history for this period.')}
+            </p>
+          ) : snapshot?.days === days ? (
+            <History key={days} days={days} data={current} />
+          ) : (
+            <p role="status">{t('Загружаем историю…', 'Loading history…')}</p>
+          )}
         </Card>
       )}
     </section>

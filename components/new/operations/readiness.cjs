@@ -1,12 +1,40 @@
 'use strict';
 
 const base = '/api/v1/security/readiness';
+const reportLifetime = 180000;
+const validText = s => typeof s === 'string' && s.trim();
+const identity = ({ node, settings }) => JSON.stringify([node.ip, node.host, node.relay, node.name,
+  settings.api_port, settings.ssh_port, settings.ipv6, settings.used]);
+const received = () => ({ wall: Date.now(), mono: performance.now() });
+const age = at => Math.max(Date.now() - at.wall, performance.now() - at.mono);
 const port = value => Number.isInteger(value) && value > 0 && value <= 65535;
 const list = value => Array.isArray(value) ? value.filter(v => typeof v === 'string' && v.trim()) : [];
 const ratio = r => Number.isInteger(r?.total) && r.total > 0 && Number.isInteger(r.ok) && r.ok >= 0 && r.ok <= r.total;
 const measured = r => !r?.stale && ratio(r) && r.at > 0 && Number.isFinite(new Date(r.at * 1000).getTime());
 const passed = r => measured(r) && r.ok === r.total && !r.alarm;
 const managed = mode => mode == null || mode === 'axottle_managed';
+
+function retainResults(results, nodes) {
+  const keys = Object.keys(results);
+  if (!keys.length) return results;
+  const byID = new Map(nodes.map(row => [row.node.id, row]));
+  const keep = {};
+  let changed = false;
+  for (const id of keys) {
+    const row = byID.get(id), old = results[id];
+    if (!row || old.target !== identity(row)) { changed = true; continue; }
+    const next = { target: old.target };
+    for (const key of ['inspect', 'front', 'ipv6']) {
+      const reading = old[key];
+      if (!reading) continue;
+      const available = key === 'inspect' ? row.node.live : !row.node.paused && row[key + '_available'];
+      if (available && age(reading.receivedAt) < reportLifetime) next[key] = reading;
+      else changed = true;
+    }
+    if (next.inspect || next.front || next.ipv6) keep[id] = next;
+  }
+  return changed ? keep : results;
+}
 
 function validAddress(ip) {
   if (!ip.includes(':')) {
@@ -19,16 +47,21 @@ function validAddress(ip) {
 }
 
 function inventory(data, project) {
-  if (data?.project !== project || !Array.isArray(data.nodes)) throw Error('Invalid inventory');
+  if (data?.project && data.project !== project) throw Object.assign(Error('Project changed'), { foreign: true });
+  if (!Array.isArray(data?.nodes) || data.project !== project) throw Error('Invalid inventory');
   const ids = new Set();
   const nodes = data.nodes.filter(row => {
     const n = row?.node;
     if (!managed(n?.management_mode) || !managed(row?.management_mode)) return false;
-    if (!n?.id || !n.name || ids.has(n.id) || !row.settings) throw Error('Invalid node');
+    if (n?.state?.project && n.state.project !== project)
+      throw Object.assign(Error('Project changed'), { foreign: true });
+    if (!validText(n?.id) || !validText(n.name) || ids.has(n.id) || !row.settings ||
+        (n.ip && typeof n.ip !== 'string'))
+      throw Error('Invalid node');
     ids.add(n.id);
     return true;
   });
-  return { nodes, project, edit: data.edit === true, received: new Date().toISOString() };
+  return { nodes, project, edit: data.edit === true, at: received() };
 }
 
 // The role and access policy are independent of connectivity measurements.
@@ -55,7 +88,10 @@ function Readiness({ React, api, project, manage, ui }) {
   const [results, setResults] = React.useState({});
   const [drafts, setDrafts] = React.useState({});
   const [confirm, ask] = React.useState(null);
+  const [query, search] = React.useState('');
   const request = React.useRef(null);
+  const poll = React.useRef(null);
+  const last = React.useRef(null);
   const rows = report?.project === project && report.manage === manage ? report.nodes : null;
   const canEdit = !!rows && manage && report.edit;
   const roles = {
@@ -79,33 +115,69 @@ function Readiness({ React, api, project, manage, ui }) {
     return labels[action];
   }
 
-  function reset() {
+  function reset(clear = true) {
     setResults({});
-    setDrafts({});
+    if (clear) {
+      setDrafts({});
+      search('');
+    }
     ask(null);
     setReport(null);
   }
   async function run(action, item, fields = {}) {
     const n = item?.node;
     const changing = ['api', 'ssh', 'cleanup'].includes(action);
+    const background = action === 'poll';
+    const loading = background || action === 'refresh';
     if (request.current || (item && (!manage || !rows?.includes(item)))) return;
     if ((changing || action === 'role') && !canEdit) return;
-    const task = { id: n?.id, action, node: n };
+    if (action === 'role' && (drafts[n.id]?.blocked || drafts[n.id]?.base !== item.settings.role)) return;
+    if (changing && (!results[n.id]?.inspect || age(results[n.id].inspect.receivedAt) >= reportLifetime)) {
+      ask(null);
+      setResults({});
+      notify({ id: n.id, error: true, text: t('Проверьте доступы ещё раз.', 'Inspect access again.') });
+      return;
+    }
+    const task = { id: n?.id, action, node: n, started: received() };
     request.current = task;
     const current = () => request.current === task;
-    const post = (op, body) => api.post(base, { project, node_id: n.id, action: op, ...body });
-    const result = (key, value) => setResults(old => ({ ...old, [n.id]: { ...old[n.id], [key]: value } }));
+    const post = (op, body) => api.post(base, { project, node_id: n.id, action: op, ...body },
+      { timeout: ['api', 'ssh', 'cleanup', 'inspect'].includes(op) ? 75000 : 30000 });
+    const result = (key, value) => {
+      const reading = value && { ...value, receivedAt: received() };
+      setResults(old => ({ ...old, [n.id]: { ...old[n.id], [key]: reading, target: identity(item) } }));
+    };
     const done = text => notify({ id: n.id, text });
     setBusy(task);
-    notify(null);
-    ask(null);
+    if (!background) notify(null);
+    if (!background) ask(null);
     let verifying = false;
     try {
-      if (action === 'refresh') {
-        const data = inventory(await api.get(base), project);
+      if (loading) {
+        const data = inventory(await api.get(base, { timeout: 20000 }), project);
         if (!current()) return;
-        setResults({});
-        setDrafts({});
+        if (age(task.started) >= reportLifetime) {
+          reset(false);
+          last.current = received();
+          notify({ error: true, text: t('Ответ устарел. Обновите данные.', 'Response expired. Refresh the data.') });
+          return;
+        }
+        last.current = data.at;
+        // A refresh may acknowledge a saved role or reveal an edit made elsewhere.
+        // Never silently rebase a local change on a different server value.
+        setDrafts(old => {
+          const keep = {};
+          if (manage && data.edit) for (const { node, settings } of data.nodes) {
+            const draft = old[node.id];
+            if (draft?.value && draft.value !== settings.role)
+              keep[node.id] = { ...draft, blocked: false };
+          }
+          return keep;
+        });
+        setResults(old => background && manage && data.edit === report?.edit
+          ? retainResults(old, data.nodes) : {});
+        ask(null);
+        if (background) notify(old => old?.id ? old : null);
         setReport({ ...data, manage });
         return;
       }
@@ -113,18 +185,24 @@ function Readiness({ React, api, project, manage, ui }) {
       if (action === 'front' || action === 'ipv6') result(action, null);
       let data = await post(action, fields);
       if (!current()) return;
+      if (age(task.started) >= reportLifetime) {
+        reset(false);
+        notify({ error: true, text: t('Ответ устарел. Проверьте результат перед повтором.',
+          'Response expired. Verify the result before retrying.') });
+        return;
+      }
       if (action === 'front' || action === 'ipv6') {
-        if (!data?.code) throw Error('Missing sample');
+        if (!validText(data?.code)) throw Error('Missing sample');
         result(action, data);
       } else if (action === 'role') {
         if (data?.role !== fields.role) throw Error('Role not confirmed');
         setDrafts(old => ({ ...old, [n.id]: null }));
-        setReport(old => ({ ...old, nodes: old.nodes.map(row => row === item
+        setReport(old => old && ({ ...old, nodes: old.nodes.map(row => row === item
           ? { ...row, settings: { ...row.settings, role: data.role } } : row) }));
         done(t('Роль сохранена', 'Role saved'));
       } else if (action === 'region') {
         if (!data?.state) throw Error('Missing region');
-        setReport(old => ({ ...old, nodes: old.nodes.map(row => row === item ? { ...row, region: data } : row) }));
+        setReport(old => old && ({ ...old, nodes: old.nodes.map(row => row === item ? { ...row, region: data } : row) }));
       } else {
         if (changing) {
           verifying = true;
@@ -138,16 +216,23 @@ function Readiness({ React, api, project, manage, ui }) {
     } catch (error) {
       if (!current()) return;
       const denied = error?.status === 401 || error?.status === 403;
-      const invalid = action === 'refresh' || denied || error?.status === 404;
-      if (invalid) reset();
+      const invalid = loading || denied || error?.status === 404;
+      if (invalid) {
+        const lost = denied || error?.foreign || error?.status === 404;
+        reset(!!lost);
+        last.current = lost ? null : received();
+      } else if (action === 'role') {
+        setDrafts(old => ({ ...old, [n.id]: { ...old[n.id], blocked: true } }));
+      }
       const text = denied ? t('Недостаточно прав. Проверьте доступ к проекту.', 'Check your project permissions.')
         : invalid ? t('Отчёт недоступен. Обновите данные.', 'Report unavailable. Refresh the data.')
         : verifying ? t('Правила отправлены, но повторная проверка не удалась. Проверьте доступы.', 'Rules submitted, but verification failed. Inspect access again.')
         : (action === 'front' || action === 'ipv6') && error?.status === 409
           ? t('Проверка HTTPS недоступна. Обновите данные и проверьте паузу наблюдения, публичный адрес и привязку ноды.',
             'HTTPS check unavailable. Refresh and check monitoring, the public address and node binding.')
-        : action === 'role' && error?.status === 409
+        : action === 'role' ? error?.status === 409
           ? t('Роль изменилась. Обновите данные перед сохранением.', 'Role changed. Refresh before saving.')
+          : t('Сохранение не подтверждено. Обновите данные перед повтором.', 'Save not confirmed. Refresh before retrying.')
           : changing ? t('Изменение не подтверждено. Проверьте журнал и доступы.', 'Change unconfirmed. Review the log and inspect access.')
           : t('Операция недоступна. Проверьте состояние ноды и обновите данные.', 'Operation unavailable. Check the node and refresh.');
       notify({ id: invalid ? undefined : n.id, text, error: true });
@@ -158,10 +243,37 @@ function Readiness({ React, api, project, manage, ui }) {
       }
     }
   }
+  // The readiness endpoint has its own inventory. Only refresh its GET, never a
+  // manual probe or mutation. Pause while confirming a change to the access rules.
+  poll.current = visible => {
+    if (!last.current || document.hidden) return;
+    const elapsed = age(last.current);
+    const pending = rows?.some(item => item.region?.state === 'pending');
+    if (elapsed >= reportLifetime && report) reset(false);
+    else if (rows && Object.keys(results).length) {
+      const recent = retainResults(results, rows);
+      if (recent !== results) {
+        setResults(recent);
+        if (confirm && !recent[confirm.id]?.inspect) ask(null);
+      }
+    }
+    if (request.current || (confirm && elapsed < reportLifetime)) return;
+    if (visible || elapsed >= (pending ? 10000 : 60000)) void run('poll');
+  };
   React.useEffect(() => {
     reset();
+    last.current = null;
     run('refresh');
-    return () => { request.current = null; };
+    const onVisible = () => poll.current(true);
+    const timer = typeof document !== 'undefined' && setInterval(() => poll.current(false), 10000);
+    if (timer) document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      request.current = null;
+      if (timer) {
+        clearInterval(timer);
+        document.removeEventListener('visibilitychange', onVisible);
+      }
+    };
   }, [project, manage]);
 
   const muted = (...children) => h('div', { className: 'sr-note' }, ...children);
@@ -173,7 +285,8 @@ function Readiness({ React, api, project, manage, ui }) {
     return date.getTime() > 0 && h('time', { dateTime: date.toISOString() }, time(date.toISOString()));
   };
   const message = id => {
-    if (busy && busy.id === id)
+    if (busy && !id && !rows && busy.action !== 'refresh') return h('div', { role: 'status' }, t('Уточняем данные…', 'Refreshing…'));
+    if (busy && busy.action !== 'poll' && busy.id === id)
       return h('div', { role: 'status' }, label(busy.action, busy.node) + '…');
     if (notice && (notice.id || undefined) === id)
       return h('div', { role: notice.error ? 'alert' : 'status' }, notice.text);
@@ -202,7 +315,10 @@ function Readiness({ React, api, project, manage, ui }) {
     if (r.stale) return chip(t('Замер устарел', 'Stale sample'));
     if (!manual && !measured(r)) return chip(stages[r.code] || missing);
     if (!manual && r.alarm && r.ok === r.total) return chip(t('Восстановление', 'Recovering'), 'warn');
-    if (manual ? r.code === 'ok' : passed(r)) return chip(t('Доступно', 'Available'), 'ok');
+    if (r.http >= 500) return chip(t('Ошибка сервера', 'Server error'), 'warn');
+    if (manual ? r.code === 'ok' : passed(r)) return r.http >= 400
+      ? chip(t('Есть ответ', 'Response received')) : chip(t('Доступно', 'Available'), 'ok');
+    if (!manual && !r.alarm && r.failed > 0) return chip(t('Ожидает подтверждения', 'Unconfirmed'), 'warn');
     if (manual && !Object.hasOwn(stages, r.code)) return chip(missing);
     return chip(stages[r.code] || t('Есть сбои', 'Failures'), 'warn');
   }
@@ -228,7 +344,7 @@ function Readiness({ React, api, project, manage, ui }) {
         : chip(labels[g.state] || t('Нет данных', 'No data')),
       country && muted(t('В карточке · ', 'Configured · ') + country),
       g.state === 'done' && codes.length > 0 && muted(codes.map(([k, code]) => k + ' ' + code).join(' · ')),
-      g.state === 'pending' ? muted(t('Обновите данные через минуту.', 'Refresh in a minute.')) : g.state === 'done' && stamp(g.at),
+      g.state === 'pending' ? muted(t('Результат появится автоматически.', 'Results will update automatically.')) : g.state === 'done' && stamp(g.at),
     );
   }
   function accessPanel(item, info) {
@@ -302,18 +418,23 @@ function Readiness({ React, api, project, manage, ui }) {
     const extra = !relay && !!d.ipv6;
     const validPorts = port(d.api_port) && port(d.ssh_port) && d.api_port !== d.ssh_port;
     const result = results[n.id] || {};
-    const role = Object.hasOwn(drafts, n.id) && drafts[n.id] || d.role;
+    const draft = drafts[n.id];
+    const conflict = draft?.value && draft.base !== d.role;
+    const role = !conflict && draft?.value || d.role;
+    const changeRole = value => setDrafts(old => ({ ...old, [n.id]: value && value !== d.role
+      ? { base: d.role, value } : null }));
     const check = (action, disabled = false) => btn(label(action, n), () => run(action, item), !!busy || disabled);
     const iwStatus = {
       ok: t('Завершено', 'Complete'), partial: t('Частичный доступ', 'Partial reachability'),
       unreachable: t('Недоступно', 'Unreachable'), closed: t('Порт закрыт', 'Port closed'),
       cached: t('Из кеша', 'Cached'), rate_limit: t('Лимит запросов', 'Rate limit'),
     };
-    return h('article', { className: 'sr-node', key: n.id, 'data-node-id': n.id, 'aria-label': n.name },
+    return h('article', { className: 'sr-node', key: n.id, 'data-node-id': n.id, 'data-signal': n.state?.signal?.status || 'unknown', 'aria-label': n.name },
       h('header', { className: 'sr-line' }, line(h('h3', null, n.name), chip(roles[d.role] || t('Роль не задана', 'Role missing'))),
         line(n.state?.signal?.status === 'incident' && chip(t('Инцидент доступности', 'Availability incident'), 'warn'),
+          n.state?.signal?.status === 'pending' && chip(t('Ожидает подтверждения', 'Unconfirmed'), 'warn'),
           n.paused && chip(t('Наблюдение приостановлено', 'Monitoring paused')),
-          n.live ? chip(t('Агент на связи', 'Agent online'), 'ok') : chip(t('Агент недоступен', 'Agent offline'), 'warn'))),
+          n.live == null ? chip(t('Связь неизвестна', 'Connection unknown')) : n.live ? chip(t('Агент на связи', 'Agent online'), 'ok') : chip(t('Агент недоступен', 'Agent offline'), 'warn'))),
       muted([n.host, n.ip, d.ipv6].filter(Boolean).join(' · ') || t('Нет адреса', 'No address')),
       h('dl', { className: 'sr-checks' },
         cell('core', relay ? (bound ? 'Relay · TCP/' + relay.port : 'Relay') : 'HTTPS · 443',
@@ -336,12 +457,12 @@ function Readiness({ React, api, project, manage, ui }) {
               : muted(t('Нет истории за 24 ч', 'No 24 h history'))),
         regionInfo(region, d.country),
       ),
-      line(h('strong', null, 'IWTSY · 443'),
+      h('div', { className: 'sr-iw' }, h('strong', null, 'IWTSY · 443'),
         iw ? line(chip(iwStatus[iw.status] || t('Нет результата', 'No result'), iw.alert ? 'warn' : 'neutral'),
           ratio(iw) && muted(iw.ok, '/', iw.total), stamp(iw.at),
           iw.alert && muted(t('Есть предупреждение', 'Alert active')))
           : muted(t('Нет проверки для этого адреса', 'No check for this address'))),
-      manage && actions(
+      manage && h('div', { className: 'sr-actions sr-probes' },
         check('front', !target),
         extra && check('ipv6', n.paused || item.ipv6_available !== true),
         check('region', !n.live || region?.state === 'pending' || region?.state === 'no_agent'),
@@ -353,7 +474,7 @@ function Readiness({ React, api, project, manage, ui }) {
       manage && !canEdit && muted(t('Изменение роли и правил недоступно.', 'Role and rule changes unavailable.')),
       message(n.id),
       ...['front', 'ipv6'].filter(key => result[key]).map(key =>
-        h('div', { key, className: 'sr-line' }, h('strong', null, label(key, n)), sample(result[key], true), metrics(result[key]))),
+        h('div', { key, className: 'sr-line' }, h('strong', null, label(key, n)), sample(result[key], true), metrics(result[key]), stamp(new Date(result[key].receivedAt.wall).toISOString()))),
       manage && result.inspect && accessPanel(item, result.inspect),
       h('details', null,
         h('summary', null, t('Направления и роль в Flow', 'Paths and Flow role')),
@@ -362,21 +483,29 @@ function Readiness({ React, api, project, manage, ui }) {
             h('strong', null, names.get(id)), line(sample(r), stamp(r?.at)))),
           muted(t('История направлений учитывает последние 400 записей. Роль помогает проверить совместимость при сборке Flow. Действующие маршруты сохраняются.',
             'Path history uses the last 400 records. Roles help check compatibility during Flow compilation. Live routes stay unchanged.')),
+          canEdit && draft?.value && h('div', { className: conflict ? 'sr-role-conflict' : 'sr-role-draft' },
+            conflict ? h('p', { role: 'alert' },
+              t('Роль изменилась. Сохранено · ', 'Role changed. Saved · '), roles[d.role] || d.role,
+              t(' · ваш выбор · ', ' · your choice · '), roles[draft.value])
+              : muted(t('Не сохранено · ', 'Unsaved · '), roles[draft.value]),
+            actions(conflict && btn(t('Вернуть черновик', 'Restore draft'), () => changeRole(draft.value), !!busy),
+              btn(t('Сбросить выбор', 'Discard changes'), () => changeRole(null), !!busy))),
           canEdit && actions(
             h('select', { 'aria-label': n.name + ' · Flow', disabled: !!busy, value: role,
-              onChange: e => {
-                const next = e.target.value;
-                setDrafts(old => ({ ...old, [n.id]: next }));
-              } },
+              onChange: e => changeRole(e.target.value) },
               Object.entries(roles).map(([id, name]) => h('option', { key: id, value: id }, name))),
-            btn(labels.role, () => run('role', item, { role, previous: d.role }), !!busy || role === d.role)),
+            btn(labels.role, () => run('role', item, { role, previous: d.role }), !!busy || role === d.role || !!draft?.blocked)),
         )),
     );
   }
+  const needle = query.trim().toLowerCase();
+  const matches = needle ? rows.filter(({node, settings}) =>
+    [node.name, node.id, node.ip, node.host, settings.ipv6, settings.country, roles[settings.role]]
+      .some(value => typeof value === 'string' && value.toLowerCase().includes(needle))) : rows;
   const stat = (name, value) => h('div', null, h('dt', null, name), h('dd', null, value));
   return h('div', { className: 'sr-root', 'data-readiness': true },
     h('section', { className: 'sr-summary' }, title,
-      muted(t('Сводка получена ', 'Snapshot received '), stamp(report.received), ' · ',
+      muted(t('Сводка получена ', 'Snapshot received '), stamp(new Date(report.at.wall).toISOString()), ' · ',
         t('IWTSY проверяет только ранее выбранные цели.', 'IWTSY uses only previously selected targets.')),
       h('dl', { className: 'sr-stats' },
         stat(t('Управляемые ноды', 'Managed nodes'), rows.length),
@@ -384,8 +513,15 @@ function Readiness({ React, api, project, manage, ui }) {
         stat(t('Инциденты доступности', 'Availability incidents'), rows.filter(({ node }) => node.state?.signal?.status === 'incident').length)),
       !manage && muted(t('Только просмотр. Запуск проверок и изменение настроек недоступны.',
         'Read-only. Checks and changes are unavailable.')),
+      (rows.length >= 3 || query) && h('div', { className: 'sr-search' },
+        h('input', { type: 'search', value: query, disabled: !!confirm,
+          'aria-label': t('Поиск ноды', 'Find node'), placeholder: t('Нода, адрес, страна или роль', 'Node, address, country or role'),
+          onChange: e => search(e.target.value) }),
+        h('span', { role: 'status' }, matches.length + ' / ' + rows.length),
+        query && btn(t('Сбросить', 'Clear'), () => search(''), !!confirm)),
       message()),
-    ...rows.map(host),
+    !matches.length && muted(t('Ноды не найдены.', 'No matching nodes.')),
+    ...matches.map(host),
   );
 }
 module.exports = { Readiness };

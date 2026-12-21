@@ -121,6 +121,22 @@ function Interval({ label, hint, value, onChange, options, disabled, inline }) {
   );
 }
 export function Tabs({ items, value, onChange, label }) {
+  const active = React.useRef(null);
+  useEffect(() => {
+    const tab = active.current;
+    const strip = tab?.closest('.sc-tabs');
+    if (!strip) return;
+    function reveal() {
+      const bounds = strip.getBoundingClientRect();
+      const selected = tab.getBoundingClientRect();
+      if (selected.left < bounds.left || selected.right > bounds.right)
+        strip.scrollLeft += selected.left - bounds.left - (bounds.width - selected.width) / 2;
+    }
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    reveal();
+    return () => observer.disconnect();
+  }, [value]);
   function move(e) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
     const tabs = Array.from(e.currentTarget.querySelectorAll('[role=tab]:enabled'));
@@ -143,6 +159,7 @@ export function Tabs({ items, value, onChange, label }) {
           type="button"
           role="tab"
           aria-selected={value === key}
+          ref={value === key ? active : null}
           tabIndex={value === key ? 0 : -1}
           key={key}
           disabled={disabled}
@@ -275,7 +292,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
 }
 function Operation({ project, name, id, actions, canViewNodes, canViewTelegram, canViewAbuse }) {
   const api = useProjectAPI(project);
-  const { me } = useSession();
+  const { me, can } = useSession();
   const { lang } = useI18n();
   const t = useText();
   const [initial, show] = useState(null),
@@ -316,6 +333,8 @@ function Operation({ project, name, id, actions, canViewNodes, canViewTelegram, 
     <View
       {...ui}
       lang={lang}
+      sessionCanCheck={canViewNodes && can('security.manage') && can('nodes.operate')}
+      sessionOwner={me?.is_bootstrap_superuser === true}
       Defense={name === 'security' && me?.is_bootstrap_superuser ? Defense : undefined}
       Traffic={name === 'security' && me?.is_bootstrap_superuser ? PanelTraffic : undefined}
       api={api}

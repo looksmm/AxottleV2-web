@@ -1,0 +1,63 @@
+/* Readiness cards and local filters */
+.sr-search,
+.sr-role-draft,
+.sr-iw {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.sr-search input {
+  flex: 1 1 20rem;
+}
+.sr-search span {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.sr-role-conflict {
+  display: grid;
+  gap: 12px;
+}
+.sr-role-draft {
+  padding: 12px;
+  background: var(--axo-accent-soft);
+  border-radius: var(--axo-radius-sm);
+}
+.sr-role-draft .sr-note {
+  color: var(--axo-accent);
+  font-weight: 560;
+}
+.sr-iw {
+  padding-inline: 2px;
+}
+.sr-iw strong {
+  font-size: 13px;
+}
+.sr-node[data-signal="incident"] {
+  border-inline-start: 3px solid var(--axo-status-crit);
+}
+.sr-node[data-signal="pending"] {
+  border-inline-start: 3px solid var(--axo-status-warn);
+}
+.sr-check:has(.sr-chip[data-tone="warn"]) {
+  background: var(--axo-status-warn-soft);
+}
+.sr-check .sr-chip[data-tone="warn"] {
+  background: var(--axo-surface);
+}
+@container sr-node (max-width: 510px) {
+  .sr-summary .sr-search input {
+    width: 100%;
+  }
+  .sr-node .sr-probes,
+  .sr-role-conflict .sr-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  }
+  .sr-role-draft > *,
+  .sr-role-conflict .sr-actions button {
+    width: 100%;
+  }
+}

@@ -14,7 +14,7 @@
 .root a {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 .heading,
 .line {
@@ -115,9 +115,6 @@
   .toggle {
     justify-content: space-between;
   }
-  .line {
-    gap: 7px;
-  }
 }
 @container (max-width:410px) {
   .toggle {
@@ -133,5 +130,36 @@
 @media (prefers-reduced-motion: reduce) {
   .switch span {
     transition: none;
+  }
+}
+
+.hint {
+  padding: 12px 14px;
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-md);
+  line-height: 1.55;
+}
+.status [data-warning='true'] b {
+  color: var(--axo-status-warn);
+}
+.status > div {
+  display: grid;
+  align-content: end;
+  gap: 4px;
+}
+.root button:not(.switch) {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  padding-block: 8px;
+}
+.root a:focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+@container (max-width: 410px) {
+  .confirm button {
+    flex: 1 1 155px;
   }
 }

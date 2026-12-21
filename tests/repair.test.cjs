@@ -2,13 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ServiceRepair } = require('../components/new/operations/repair.cjs');
+const { ServiceRepair, reportClock } = require('../components/new/operations/repair.cjs');
 
 const props = () => ({
-  canAuthorize: true, busy: false,
+  canAuthorize: true, busy: false, clock: () => Date.parse('2026-12-20T09:00:20Z'),
   schedule: { minutes: 30, revision: 's1' },
   n: {
-    node_id: 'edge', online: true, fail2ban_unit: 'healthy', crowdsec_unit: 'healthy',
+    node_id: 'edge', online: true, check_status: 'ok', checked_at: '2026-12-20T09:00:00Z', fail2ban_unit: 'healthy', crowdsec_unit: 'healthy',
     recovery: { state: 'off', revision: 'initial', supported: true, eligible: ['fail2ban', 'crowdsec'] },
   },
 });
@@ -96,7 +96,7 @@ for (const en of [false, true]) {
   });
 
   test(lang + ' · для отключения не требуется ни агент, ни расписание', async () => {
-    for (const state of ['armed', 'queued', 'verifying', 'recovered', 'blocked']) {
+    for (const state of ['armed', 'queued', 'recovered', 'blocked']) {
       const p = props();
       p.n.online = false;
       p.n.recovery = { state, reason: 'failed', revision: 'r2', service: 'fail2ban', supported: false, eligible: [] };
@@ -195,7 +195,11 @@ test('занятое задание не даёт показать успешн�
     const ui = screen(p, { save: async () => false });
     await ui.button().onClick();
     ui.render();
-    assert.match(ui.text(), /Дождитесь результата задания и повторите отзыв/);
+    if (state === 'verifying') {
+      assert(ui.button().disabled);
+      assert.deepEqual(ui.calls, []);
+      assert.match(ui.text(), /после контрольной проверки/);
+    } else assert.match(ui.text(), /Дождитесь результата задания и повторите отзыв/);
   }
 });
 
@@ -211,7 +215,7 @@ test('при остановке, отзыве или ошибке видна т�
     const ui = screen(p);
     assert.match(ui.text(), message);
     assert.match(ui.text(), /выдайте разрешение заново/);
-    assert.equal(ui.all('time').length, 1);
+    assert.deepEqual(ui.all('time').map(el => el.args.dateTime), [p.n.recovery.changed_at, p.n.checked_at]);
     assert.equal(ui.radios().length, 0);
   }
 });
@@ -228,6 +232,51 @@ test('остановка расписания отличает порученн�
     assert.match(ui.text(), message);
     assert.match(ui.text(), /Результат уже начатого действия появится в журнале/);
     assert.equal(ui.radios().length, 0);
-    assert.equal(ui.button().disabled, false);
+    assert.equal(ui.button().disabled, state === 'verifying');
   }
+});
+
+for (const en of [false, true]) {
+  test((en ? 'EN' : 'RU') + ' · the last recovery is distinct from current service evidence', () => {
+    const p = props();
+    Object.assign(p.n.recovery, {
+      state: 'recovered', service: 'fail2ban', last_attempt_at: '2026-12-20T09:00:00Z',
+      cooldown_until: '2026-12-21T09:00:00Z',
+    });
+    const text = () => screen(p, { en }).text();
+    assert.match(text(), en ? /No fresh service/ : /нет свежего подтверждения/);
+    assert.match(text(), en ? /Last attempt/ : /Последняя попытка/);
+    assert.match(text(), en ? /blocked until/ : /запуск запрещён до/);
+    p.n.recovery.unit_state = 'healthy';
+    assert.match(text(), en ? /No start needed/ : /Запуск не требуется/);
+    delete p.n.recovery.cooldown_until;
+    p.n.recovery.unit_state = 'failed';
+    assert.match(text(), en ? /scheduled check/ : /плановой проверки/);
+    assert.doesNotMatch(text(), en ? /blocked until/ : /запуск запрещён до/);
+  });
+}
+
+test('the two minute boundary invalidates consent and a delayed response cannot restore it', async () => {
+  const p = props();
+  let elapsed = 119000;
+  p.clock = () => Date.parse(p.n.checked_at) + elapsed;
+  const ui = screen(p);
+  ui.choose('fail2ban');
+  ui.confirm();
+  const submit = ui.button().onClick;
+  elapsed = 120000;
+  await submit();
+  assert.deepEqual(ui.calls, []);
+  ui.render();
+  assert.equal(ui.button(), undefined);
+  assert.match(ui.text(), /Состояние при проверке/);
+  const old = reportClock(p.n.checked_at, Date.now() - 150000, performance.now());
+  assert(old() - Date.parse(p.n.checked_at) >= 150000);
+  p.clock = old;
+  ui.render();
+  assert.equal(ui.button(), undefined);
+  p.clock = () => Date.parse(p.n.checked_at) + 1;
+  ui.render();
+  assert(ui.button().disabled);
+  assert.equal(reportClock(null, 0, 0), null);
 });

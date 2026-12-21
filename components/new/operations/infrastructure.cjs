@@ -1,20 +1,34 @@
 'use strict';
 
+const { useCoreClock, useNodeFilter } = require('./guard.cjs');
+
 const text = v => typeof v === 'string' && v.trim() || '';
 const validTime = v => typeof v === 'string' && Date.parse(v) > 0;
 const rate = v => Number.isFinite(v) && v >= 0;
 const count = v => Number.isSafeInteger(v) && v >= 0;
+const reached = (value, limit) => rate(limit) && limit > 0 && value >= limit;
 
-function coverageState(policy, runtime, runtimeState) {
+function coverageState(policy, runtime, runtimeState, project, now) {
   if (policy === undefined) return 'loading';
-  if (!policy?.monitor || typeof policy.monitor.enabled !== 'boolean') return 'error';
+  if (!policy?.monitor || typeof policy.monitor.enabled !== 'boolean' ||
+      (policy.project && policy.project !== project)) return 'error';
   if (!policy.monitor.enabled) return 'paused';
   if (runtime === undefined) return 'loading';
-  if (!Array.isArray(runtime?.nodes)) return 'error';
+  if (!Array.isArray(runtime?.nodes) || (runtime.project && runtime.project !== project)) return 'error';
+  const ids = new Set();
+  for (const n of runtime.nodes) {
+    if (!text(n?.id) || ids.has(n.id)) return 'error';
+    ids.add(n.id);
+  }
+  if (runtime.nodes.length && runtime.nodes.every(n => n.project && n.project !== project)) return 'error';
   // Core returns a zero Go time and an empty revision before the first run.
   if (!runtime.revision && !validTime(runtime.at)) return 'waiting';
   if (!validTime(runtime.at) || !validTime(runtime.now) || !runtime.revision) return 'error';
-  return runtimeState === 'current' && policy.revision === runtime.revision ? 'current' : 'stale';
+  const interval = policy.monitor.detector_interval_sec;
+  const age = now - Date.parse(runtime.at);
+  if (!Number.isFinite(interval) || interval <= 0 || !Number.isFinite(age)) return 'error';
+  return runtimeState === 'current' && policy.revision === runtime.revision &&
+    age >= -30000 && age <= (interval + 60) * 1000 ? 'current' : 'stale';
 }
 
 function observation(n, monitor) {
@@ -34,22 +48,32 @@ function observation(n, monitor) {
     // evaluates the individual counters supplied by the agent.
     else if (snapshot === 'udp_only' && other.some(count)) snapshot = 'limited';
   }
-  return { n, waiting, online, rates, window, snapshot };
+  const measured = ['ok', 'udp_only', 'limited'].includes(snapshot);
+  const values = [
+    rates && [n.peak_mbps, monitor.peak_mbps],
+    window && [n.mean_mbps, monitor.sustained_mbps],
+    measured && [c.udp_dest_fanout, monitor.udp_dest_fanout],
+    measured && count(c.tcp_udp_count) && [c.tcp_udp_count, monitor.connection_count],
+    measured && count(c.unique_ports) && [c.unique_ports, monitor.unique_ports],
+    measured && count(c.smtp_count) && [c.smtp_count, monitor.smtp_count],
+  ];
+  const alerts = values.filter(pair => pair && reached(...pair)).length;
+  return { n, waiting, online, rates, window, snapshot, alerts };
 }
 
-function Infrastructure({ data, runtimeState, reload, ui }) {
+function Infrastructure({ React, data, runtimeState, reload, ui }) {
   const { h, t, badge, btn, time } = ui;
   const { policy, runtime, project } = data;
-  const state = coverageState(policy, runtime, runtimeState);
+  const serverNow = useCoreClock(React, data.now, runtime?.now);
+  const state = coverageState(policy, runtime, runtimeState, project, serverNow);
   const monitor = policy?.monitor;
   const number = new Intl.NumberFormat(t('ru-RU', 'en-GB'), { maximumFractionDigits: 2 }).format;
   const nodes = state !== 'current' ? [] : runtime.nodes
-    .filter(n => text(n?.id) && (!n.project || n.project === project))
+    .filter(n => n.management_mode !== 'agentless' && (!n.project || n.project === project))
     .map(n => observation(n, monitor));
   const names = new Map(nodes.map(({ n }) => [n.id, n.name]));
-  // Fast overview polling and the slower runtime request use the same
-  // server clock. Either response can have the more recent timestamp.
-  const serverNow = Math.max(...[data.now, runtime?.now].filter(validTime).map(Date.parse));
+  const { toolbar, matches } = useNodeFilter(React, ui, nodes, t('Достигнут порог', 'Threshold reached'),
+    ({ n }) => [n.name, n.id].join(' '), row => row.alerts > 0);
   const descriptions = {
     paused: t('Наблюдение выключено. Новые замеры Anti-abuse не выполняются.',
       'Monitoring is off. Anti-abuse is not collecting new samples.'),
@@ -79,19 +103,23 @@ function Infrastructure({ data, runtimeState, reload, ui }) {
     return h('div', { key: name }, h('dt', null, name), h('dd', null, value));
   }
   function metric(label, value, limit, unit = '') {
-    const reached = rate(limit) && limit > 0 && value >= limit;
-    return h('div', { key: label, 'data-threshold': reached },
+    const hit = reached(value, limit);
+    return h('div', { key: label, 'data-threshold': hit },
       h('dt', null, label), h('dd', null, number(value), unit,
-        reached && h('span', null, t('Порог · ', 'Threshold · '), number(limit), unit)));
+        hit && h('span', null, t('Порог · ', 'Threshold · '), number(limit), unit)));
   }
-  function node({ n, waiting, online, rates, window, snapshot }) {
+  function node({ n, waiting, online, rates, window, snapshot, alerts }) {
     const state = Object.hasOwn(snapshots, snapshot) ? snapshot : 'unknown';
     const c = n.counts;
     const mbps = t(' Мбит/с', ' Mbps');
     const measured = ['ok', 'udp_only', 'limited'].includes(state);
-    return h('article', { key: n.id, className: 'if-node sg-panel sg-stack', 'data-node-id': n.id, 'data-snapshot': state },
+    return h('article', { key: n.id, className: 'if-node sg-panel sg-stack', 'data-node-id': n.id, 'data-snapshot': state, 'data-alerts': alerts },
       h('header', { className: 'sg-line' },
-        h('h3', null, text(n.name) || n.id), badge(...snapshots[state])),
+        h('h3', null, text(n.name) || n.id),
+        h('div', { className: 'sg-group' },
+          alerts > 0 && h('span', { className: 'if-hit' },
+            t('Достигнуто порогов · ', 'Thresholds reached · '), alerts),
+          badge(...snapshots[state]))),
       !online ? h('p', { className: 'sg-note' },
         waiting ? t('Нода добавлена после замера. Связь ещё не проверена.', 'Added since the last sample. Connectivity is not yet known.')
           : n.paused ? t('Сигналы этой ноды временно исключены.', 'Alerts for this node are temporarily suppressed.')
@@ -115,10 +143,13 @@ function Infrastructure({ data, runtimeState, reload, ui }) {
     return h('section', { className: 'sg-card', 'data-coverage': state },
       h('header', { className: 'sg-line' },
         h('h2', null, t('Покрытие Anti-abuse', 'Anti-abuse coverage')),
-        policy?.can_manage === true && h('a', { href: '/new/settings?tab=antiabuse' },
+        policy?.can_manage === true && (!policy.project || policy.project === project) && h('a', { href: '/new/settings?tab=antiabuse' },
           t('Настройки Anti-abuse', 'Anti-abuse settings'))),
       state !== 'current' ? h('div', { className: 'sg-line', role: state === 'error' ? 'alert' : 'status' },
-        h('p', null, descriptions[state]), ['error', 'stale'].includes(state) && retry())
+        h('p', null, descriptions[state]),
+        state === 'stale' && validTime(runtime?.at) && h('time', { dateTime: runtime.at },
+          t('Последний замер', 'Last sample'), ' · ', time(runtime.at)),
+        ['error', 'stale'].includes(state) && retry())
         : h('div', { className: 'sg-stack' },
           h('div', { className: 'sg-line' },
             h('time', { dateTime: runtime.at }, t('Замер', 'Sample'), ' · ', time(runtime.at)),
@@ -134,7 +165,7 @@ function Infrastructure({ data, runtimeState, reload, ui }) {
           policy.mode === 'report_only' && h('p', { className: 'sg-note' },
             t('Оценивается нагрузка ноды. Превышение порога требует проверки и не блокирует пользователей.',
               'Thresholds apply to the entire node. Alerts require review and do not block users.')),
-          nodes.map(node)));
+          toolbar, matches.map(node)));
   }
   const unknown = t('Нет данных', 'Unknown');
   function account(u, index) {
@@ -142,7 +173,7 @@ function Infrastructure({ data, runtimeState, reload, ui }) {
     return h('article', { className: 'if-record sg-stack', key: u.id || index },
       h('div', { className: 'sg-line' },
         h('h3', null, text(u.username) || text(u.id) || t('Без имени', 'Unnamed')),
-        badge(active ? t('Активен', 'Active') : text(u.status) || unknown, active ? 'ok' : 'neutral')),
+        badge(active ? t('Активен', 'Active') : u.status === 'inactive' ? t('Неактивен', 'Inactive') : text(u.status) || unknown, active ? 'ok' : 'neutral')),
       h('dl', { className: 'if-facts' },
         field(t('Служебная роль', 'Service role'), text(u.service_role) || t('Не указана', 'Unspecified')),
         field(t('Класс', 'Identity class'), text(u.identity_class) || unknown),
@@ -166,7 +197,9 @@ function Infrastructure({ data, runtimeState, reload, ui }) {
             ? h('time', { dateTime: end }, expired && expiredLabel + ' · ', time(end)) : unknown)));
   }
   function registry(key, source, values, title, description, item) {
-    const valid = Array.isArray(values) && values.every(v => v && typeof v === 'object' && !Array.isArray(v));
+    const valid = Array.isArray(values) && (!source.project || source.project === project) &&
+      values.every(v => text(v?.id) && (!v.project_id || v.project_id === project)) &&
+      new Set(values.map(v => v.id)).size === values.length;
     return h('section', { className: 'sg-card', 'data-registry': key },
       h('header', { className: 'sg-line' }, h('h2', null, title), valid && badge(values.length)),
       h('p', { className: 'sg-note' }, description),

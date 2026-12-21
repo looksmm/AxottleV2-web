@@ -119,6 +119,30 @@
   font-size: clamp(18px, 2.4cqw, 26px);
   font-weight: 620;
 }
+.comparison {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--axo-divider);
+}
+.comparison > div {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+.comparison p {
+  margin-top: 3px;
+  text-wrap: pretty;
+}
+.comparison > strong {
+  font-size: clamp(17px, 2cqw, 22px);
+  line-height: 1.25;
+  padding: 6px 12px;
+  border-radius: var(--axo-radius-md);
+  background: var(--axo-surface-2);
+}
 .pair {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;

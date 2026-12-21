@@ -2,6 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { SecurityEvents } = require('../components/new/operations/events.cjs');
+const { Guard } = require('../components/new/operations/guard.cjs');
+const { ServiceRepair } = require('../components/new/operations/repair.cjs');
 const { currentRuntime, SecurityCenter } = require('../components/new/operations/security.cjs');
 
 const checked = '2026-12-19T13:40:00Z';
@@ -21,10 +23,11 @@ function screen(nodes, options = {}, lang = 'ru', poll = false) {
   const data = { project: 'p', can_view: true, can_check: true, schedule, nodes, ...options };
   const calls = [];
   const api = {
-    async post(path, body) { calls.push(['POST', path, body]); return { queued: 1 }; },
+    async post(path, body) { calls.push(['POST', path, body]); return { queued: 1, schedule: data.schedule }; },
     async patch(path, body) {
       calls.push(['PATCH', path, body]);
       data.schedule = { minutes: body.minutes, revision: 'r2' };
+      return { schedule: data.schedule, queued: 0 };
     },
     async get(path) {
       calls.push(['GET', path]);
@@ -32,7 +35,8 @@ function screen(nodes, options = {}, lang = 'ru', poll = false) {
     },
   };
   const state = [];
-  let cursor, deps, cleanup;
+  let cursor, effect;
+  const effects = [];
   const React = {
     useState(initial) {
       const i = cursor++;
@@ -41,25 +45,27 @@ function screen(nodes, options = {}, lang = 'ru', poll = false) {
     },
     useRef(current) { return React.useState({ current })[0]; },
     useEffect(setup, next) {
-      if (!poll || (deps && next.every((value, i) => value === deps[i]))) return;
-      cleanup?.();
-      deps = next;
-      cleanup = setup();
+      if (!poll) return;
+      const slot = effect++;
+      const previous = effects[slot];
+      if (previous && next.every((value, i) => value === previous.deps[i])) return;
+      previous?.cleanup?.();
+      effects[slot] = { deps: next, cleanup: setup() };
     },
     createElement(type, props, ...children) {
       return { type, props: props || {}, children: children.flat().filter((c) => c != null && c !== false) };
     },
   };
   function render(components) {
-    cursor = 0;
+    cursor = effect = 0;
     return SecurityCenter({
-      React, lang, api, Card: 'Card', Button: 'button', Badge: 'Badge', StatusLabel: 'StatusLabel',
+      React, lang, api, project: 'p', sessionCanCheck: true, sessionOwner: true, Card: 'Card', Button: 'button', Badge: 'Badge', StatusLabel: 'StatusLabel',
       Tabs: 'Tabs', SectionIntro: 'SectionIntro', Title: 'Title', ...components,
     });
   }
   const root = render();
   const area = byClass(root, 'sc-nodes')[0];
-  return { root, area, cards: byClass(area, 'sc-node'), calls, data, api, render, stop: () => cleanup?.() };
+  return { root, area, cards: byClass(area, 'sc-node'), calls, data, api, render, stop: () => effects.forEach(item => item.cleanup?.()) };
 }
 function all(tree) {
   return tree?.children ? [tree, ...tree.children.flatMap(all)] : [];
@@ -384,11 +390,12 @@ test('Egress Guard links to the same check restriction without showing node hist
   const { root } = screen([node('a', {
     check_status: 'pending', retry_status: 'queued', last_report: { checked_at: checked, issues: ['root'] },
   })]);
-  const reason = byClass(root, 'sc-check-reason')[0];
-  assert.equal(button(root, 'Проверить').props['aria-describedby'], reason.props.id);
+  const guard = Guard(byType(root, Guard)[0].props);
+  const reason = byClass(guard, 'sc-check-reason')[0];
+  assert.equal(button(guard, 'Проверить').props['aria-describedby'], reason.props.id);
   assert.match(text(reason), /Дождитесь результата проверки ноды/);
-  assert.equal(byClass(root, 'sc-last-report').length, 0);
-  assert.equal(byClass(root, 'sc-retry').length, 0);
+  assert.equal(byClass(guard, 'sc-last-report').length, 0);
+  assert.equal(byClass(guard, 'sc-retry').length, 0);
 });
 
 test('schedule shows the active interval, supports reset and saves only the chosen revision', async () => {
@@ -913,4 +920,102 @@ test('a fast overview revokes incident management before the slow list arrives',
   assert.notEqual(revoked.key, eventProps(initial).key);
   slow.resolve(casesPage());
   assert.equal(eventProps(await render()).group.can_manage, false);
+});
+
+test('search and state filters use all managed nodes, not just the first page', () => {
+  const list = Array.from({ length: 25 }, (_, i) => node(String(i)));
+  list.push(
+    node('x', { management_mode: 'agentless', check_status: 'review', issues: ['root'] }),
+    node('gate', { check_status: 'review', issues: ['password'], egress: 'drift' }),
+    node('down', { online: false, check_status: 'offline', last_report: { checked_at: checked, issues: ['password'] } }),
+    node('pending', { recovery: { state: 'verifying' } }),
+    node('attention', { recovery: { state: 'blocked' } }),
+  );
+  const { root, render, data } = screen(list, { can_check: false });
+  const cards = () => byClass(render(), 'sc-node').map(c => c.props['data-node-id']);
+  const filters = () => byClass(render(), 'sc-filters')[0];
+  const apply = (type, value) => byType(filters(), type)[0].props.onChange({ target: { value } });
+  assert.equal(cards().length, 24);
+  button(root, 'Показать ещё · 5').props.onClick();
+  assert.equal(cards().length, 29);
+  for (const [scope, id] of Object.entries({
+    review: 'gate', ssh: 'gate', egress: 'gate', pending: 'pending', blocked: 'attention', missing: 'down',
+  })) {
+    apply('select', scope);
+    assert.deepEqual(cards(), [id]);
+  }
+  apply('input', '  GATE ');
+  assert.deepEqual(cards(), []);
+  assert.match(text(render()), /Подходящих нод нет/);
+  apply('select', 'ssh');
+  assert.deepEqual(cards(), ['gate']);
+  assert.equal(byClass(render(), 'sc-stat').length, 3);
+  assert.match(text(byClass(render(), 'sc-stat')[0]), /28 \/ 29/);
+  button(filters(), 'Сбросить фильтры').props.onClick();
+  assert.equal(cards().length, 24);
+  assert.equal(data.nodes.length, 30);
+});
+
+test('unexpected schedule replies retain the draft without announcing a save', async () => {
+  location.searchParams.set('tab', 'policy');
+  for (const response of [null, {}, { schedule: { minutes: 60, revision: 'r1' } },
+    { schedule: { minutes: 15, revision: 'r2' } }, { schedule: { minutes: 60, revision: ' ' } }]) {
+    const { api, render } = screen([node('a')]);
+    let writes = 0;
+    api.patch = async (_, body, options) => {
+      writes++;
+      assert.equal(options.timeout, 20000);
+      return response;
+    };
+    button(editor(render()), '60 мин').props.onClick();
+    await button(editor(render()), 'Сохранить').props.onClick();
+    assert.equal(writes, 1);
+    assert.deepEqual(selected(editor(render())), ['60 мин']);
+    assert.match(text(render()), /Сервер не подтвердил расписание/);
+    assert.doesNotMatch(text(render()), /Расписание сохранено/);
+  }
+});
+
+test('a recovery grant needs a new revision and explicit confirmation', async () => {
+  const { api, render } = screen([node('a', { recovery: { state: 'off', revision: 'grant' } })],
+    { can_authorize_recovery: true });
+  for (const response of [{}, { ok: false, revision: 'new' }, { ok: true, revision: 'grant' }, { ok: true, revision: 'new' }]) {
+    api.patch = async () => response;
+    const saved = await byType(render(), ServiceRepair)[0].props.save({
+      node_id: 'a', confirmed: true, service: 'fail2ban', revision: 'grant',
+    });
+    assert.equal(saved, response.ok === true && response.revision === 'new');
+    assert.match(text(render()), saved ? /Восстановление разрешено/ : /Сервер не подтвердил разрешение/);
+  }
+});
+
+test('invalid queue counts or mismatched schedules do not announce a queued task', async () => {
+  for (const response of [null, { queued: '1', schedule }, { queued: -1, schedule },
+    { queued: 1, schedule: { ...schedule, revision: 'other' } }]) {
+    const { api, cards, render } = screen([node('a')]);
+    api.post = async () => response;
+    await check(cards[0]).props.onClick();
+    assert.match(text(render()), /Запуск не подтверждён/);
+    assert.doesNotMatch(text(render()), /Заданий отправлено|Новых заданий нет/);
+  }
+});
+
+test('a manual check waits for recovery when Egress Guard has no baseline', () => {
+  const { cards } = screen([node('a', { egress: 'no_reference', recovery: { state: 'verifying' } })]);
+  assert(check(cards[0]).props.disabled);
+  assert.match(text(cards[0]), /Дождитесь результата восстановления/);
+});
+
+test('a project mismatch hides node data and local owner loss takes effect before another overview', async () => {
+  const { root, data, render } = screen([node('a', { recovery: { state: 'off' } })],
+    { can_authorize_recovery: true });
+  assert.equal(byType(root, ServiceRepair)[0].props.canAuthorize, true);
+  assert.equal(byType(render({ sessionOwner: false }), ServiceRepair)[0].props.canAuthorize, false);
+  assert.equal(byType(render({ sessionCanCheck: false }), ServiceRepair)[0].props.canAuthorize, false);
+  data.project = 'q';
+  data.nodes = [node('foreign')];
+  button(actions(render()), 'Обновить').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(byClass(render(), 'sc-node').length, 0);
+  assert.doesNotMatch(text(render()), /foreign/);
 });

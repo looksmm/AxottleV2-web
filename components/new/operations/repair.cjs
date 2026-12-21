@@ -4,6 +4,14 @@ const services = { fail2ban: 'Fail2Ban', crowdsec: 'CrowdSec' };
 const known = (labels, code, fallback) => Object.hasOwn(labels, code) ? labels[code] : fallback;
 const names = Object.keys(services);
 
+function reportClock(stamp, started, monotonic) {
+  const server = Date.parse(stamp);
+  if (!Number.isFinite(server)) return null;
+  // Counting the entire request is conservative when Core answers slowly.
+  return () => server + Math.max(0, Date.now() - started, performance.now() - monotonic);
+}
+const readingExpires = n => Date.parse(n.checked_at) + 120000;
+
 function statusText(t, state) {
   return known({
     off: t('Отключено', 'Off'),
@@ -42,15 +50,47 @@ function unitText(t, code) {
   }, code, t('Нет замера', 'No reading'));
 }
 
-function Authorization({ React, n, eligible, revoke, busy, save, t, Button }) {
+// Keep the grant, the last outcome and current evidence separate. Only Core
+// can tell if this reading is fresh enough for an automatic service start.
+function recoveryAdvice(t, n, scheduled, canGrant, canAuthorize) {
+  const r = n.recovery;
+  if (r.state === 'blocked') return reasonText(t, r.reason) + ' ' + t(
+    'Проверьте службу, отзовите разрешение и выдайте его заново.',
+    'Check the service, revoke authorization and grant it again.');
+  if (r.state === 'verifying') return t('Агент проверяет, работает ли служба после запуска.',
+    'The agent is checking whether the service is running after the start attempt.');
+  if (r.state === 'queued') return t('Задание создано. Результат ещё не подтверждён.',
+    'A start was requested. The outcome is still unconfirmed.');
+  if (!r.supported) return t('Агент не поддерживает запуск службы.', 'This agent cannot start services.');
+  if (!n.online) return t('Дождитесь подключения агента.', 'Wait for the agent to reconnect.');
+  if (!scheduled) return t('Для автоматического запуска нужны проверки по расписанию.',
+    'Automatic recovery requires scheduled checks.');
+  if (r.state === 'off') {
+    if (!canGrant) return t('Нужен свежий отчёт о работающей службе с автозапуском.',
+      'A fresh report must confirm a running service enabled at boot.');
+    return canAuthorize ? t('Выберите службу и подтвердите резервный вход.', 'Choose a service and confirm backup access.')
+      : t('Разрешение может выдать владелец панели.', 'The panel owner can authorize recovery.');
+  }
+  if (!r.unit_state || r.unit_state === 'unknown') return t(
+    'Сейчас нет свежего подтверждения состояния службы. Панель дождётся плановой проверки.',
+    'No fresh service reading. The panel will wait for a scheduled check.');
+  if (r.unit_state === 'healthy') return t('Служба работает. Запуск не требуется.', 'Service running. No start needed.');
+  if (r.unit_state === 'failed') return t(
+    'Служба завершилась аварийно. Запуск возможен только по результату плановой проверки.',
+    'Service failed. Only a scheduled check can trigger a start.');
+  return unitText(t, r.unit_state) + '. ' + t('Панель не запустит службу.', 'The panel will not start the service.');
+}
+
+function Authorization({ React, n, eligible, revoke, busy, save, t, Button, fresh }) {
   const h = React.createElement;
   const [service, choose] = React.useState('');
   const [confirmed, confirm] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const sending = React.useRef(false);
-  const disabled = busy || (!revoke && (!confirmed || !eligible.includes(service)));
+  const verifying = n.recovery.state === 'verifying';
+  const disabled = busy || verifying || (!revoke && (!confirmed || !eligible.includes(service)));
   async function submit() {
-    if (disabled || sending.current) return;
+    if (disabled || sending.current || (!revoke && !fresh())) return;
     sending.current = true;
     setFailed(false);
     try {
@@ -62,6 +102,9 @@ function Authorization({ React, n, eligible, revoke, busy, save, t, Button }) {
     }
   }
   return h('div', { className: 'sp-actions' },
+    verifying && h('p', { className: 'sp-warning' }, t(
+      'Отозвать разрешение можно после контрольной проверки.',
+      'You can revoke authorization after verification finishes.')),
     failed && h('p', { className: 'sp-warning', role: 'alert' },
       ['queued', 'verifying'].includes(n.recovery.state)
         ? t('Разрешение пока действует. Дождитесь результата задания и повторите отзыв.',
@@ -94,30 +137,41 @@ function Authorization({ React, n, eligible, revoke, busy, save, t, Button }) {
   );
 }
 
-function ServiceRepair({ React, n, schedule, canAuthorize, busy, save, t, Button }) {
+function ServiceRepair({ React, n, schedule, canAuthorize, busy, save, t, Button, clock }) {
   const r = n.recovery;
   if (!r) return null;
   const h = React.createElement;
   const service = known(services, r.service, '');
-  const scheduled = schedule?.minutes > 0;
+  const scheduled = !!schedule?.revision && [15, 30, 60, 180, 360].includes(schedule.minutes);
   const active = !!service;
-  const eligible = names.filter(key => Array.isArray(r.eligible) && r.eligible.includes(key) && n[key + '_unit'] === 'healthy');
+  const fresh = () => {
+    const age = clock ? clock() - Date.parse(n.checked_at) : NaN;
+    return ['ok', 'review'].includes(n.check_status) && age >= -30000 && age < 120000;
+  };
+  const current = fresh();
+  const eligible = current ? names.filter(key => Array.isArray(r.eligible) && r.eligible.includes(key) && n[key + '_unit'] === 'healthy') : [];
   const editable = canAuthorize === true && !!r.revision && !!n.node_id && typeof save === 'function';
   const canGrant = r.state === 'off' && !r.service && scheduled && n.online === true && r.supported === true && eligible.length > 0;
   const pause = active && !scheduled && ['armed', 'recovered'].includes(r.state);
-  const time = Date.parse(r.changed_at);
+  const date = value => Date.parse(value) > 0 && h('time', { dateTime: value },
+    new Date(value).toLocaleString(t('ru-RU', 'en-GB'), { dateStyle: 'short', timeStyle: 'short' }));
+  const cooldown = clock && Date.parse(r.cooldown_until) > clock() && date(r.cooldown_until);
+  const evidence = current ? n : { ...n, recovery: { ...r, unit_state: '' } };
   return h('details', { className: 'sp-repair', 'data-recovery': r.state },
     h('summary', null,
       t('Восстановление службы', 'Service recovery'),
       service && ' · ' + service,
       h('span', null, pause ? t('Без расписания', 'No schedule') : statusText(t, r.state)),
+      h('span', { className: 'sp-advice' }, recoveryAdvice(t, evidence, scheduled, canGrant, canAuthorize)),
+      cooldown && h('span', { className: 'sp-limit' },
+        t('Повторный запуск запрещён до ', 'Another start is blocked until '), cooldown),
     ),
     h('div', { className: 'sp-body' },
-      Number.isFinite(time) && h('p', { className: 'sp-meta' },
-        t('Статус изменён', 'Status changed'), ' · ',
-        h('time', { dateTime: r.changed_at }, new Date(time).toLocaleString(t('ru-RU', 'en-GB'),
-          { dateStyle: 'short', timeStyle: 'short' }))),
-      r.state === 'blocked' && h('p', { className: 'sp-warning' }, reasonText(t, r.reason), ' ',
+      date(r.changed_at) && h('p', { className: 'sp-meta' },
+        t('Статус изменён', 'Status changed'), ' · ', date(r.changed_at)),
+      date(r.last_attempt_at) && h('p', { className: 'sp-meta' },
+        t('Последняя попытка', 'Last attempt'), ' · ', date(r.last_attempt_at)),
+      r.state === 'blocked' && h('p', { className: 'sp-warning' },
         t('Перед новой попыткой проверьте службу и выдайте разрешение заново.',
           'Check the service and authorize it again before another attempt.')),
       r.state === 'queued' && h('p', null, t(
@@ -133,17 +187,17 @@ function ServiceRepair({ React, n, schedule, canAuthorize, busy, save, t, Button
         'An updated agent with service start permission is required. Bots-only nodes support monitoring only.',
       )) : !n.online ? h('p', null, t('Агент не на связи. Состояние служб неизвестно.',
         'Agent offline. Current service status is unknown.')) :
-        h('dl', { className: 'sp-units' }, names.map(key =>
+        h('div', null,
+          h('p', { className: 'sp-meta' }, t('Состояние при проверке', 'At last check'), ' · ',
+            date(n.checked_at) || t('Время неизвестно', 'Time unavailable')),
+          h('dl', { className: 'sp-units' }, names.map(key =>
           h('div', { key, 'data-unit': key },
             h('dt', null, services[key]),
-            h('dd', null, unitText(t, n[key + '_unit']))))),
+              h('dd', null, unitText(t, n[key + '_unit'])))))),
       !scheduled && h('p', null, t(
         'Расписание отключено. Новых заданий на запуск не будет. Результат уже начатого действия появится в журнале. Включите проверки в разделе «Безопасность → Настройки».',
         'The schedule is off. No new starts will be queued. Actions in progress may finish and will be logged. Enable checks under Security → Settings.',
       )),
-      !active && scheduled && r.supported && n.online && !eligible.length &&
-        h('p', null, t('Проверьте ноду. Нужен свежий отчёт о работающей службе с автозапуском.',
-          'Check the node. A fresh report must confirm a running service enabled at boot.')),
       (active || canGrant) && h('p', null, t(
         'Только после аварийного завершения при включённом автозапуске. Одна попытка за 24 часа с повторной проверкой. Обычная остановка или неудача потребует нового разрешения. Защиту SSH проверьте отдельно.',
         'Only after a failure with boot start enabled. One attempt per 24 hours, followed by verification. A stop or failed recovery requires new authorization. Check SSH protection separately.',
@@ -152,10 +206,10 @@ function ServiceRepair({ React, n, schedule, canAuthorize, busy, save, t, Button
       editable && (canGrant || active) && h(Authorization, {
         // Never carry consent across enrollment, policy or service changes.
         key: JSON.stringify([n.node_id, r.revision, schedule?.revision, schedule?.minutes, eligible, service]),
-        React, n, eligible, revoke: active, busy, save, t, Button,
+        React, n, eligible, revoke: active, busy, save, t, Button, fresh,
       }),
     ),
   );
 }
 
-module.exports = { ServiceRepair };
+module.exports = { ServiceRepair, readingExpires, reportClock };

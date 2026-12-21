@@ -251,3 +251,40 @@ test('a late response cannot restore a draft after managing access is revoked', 
   await pending;
   assert.equal(form(ui.render({ group: page(item()) })), undefined);
 });
+
+for (const lang of ['ru', 'en']) {
+  test(lang + ' · comparisons use recorded automatic thresholds and distinguish equality and unavailable limits', () => {
+    const data = (id, value, threshold) => item({id,evidence:{value,threshold}});
+    const view = screen({lang,group:page(data('a',245,200),data('b',200,200),data('c',1,0),
+      data('d',-1,4),item({id:'m',trigger_type:'manual'}),data('e',190,200))});
+    const rows = all(view.render(), 'article');
+    const deltas = row => all(row, 'div').filter(el => el.props['data-delta']);
+    assert.deepEqual(rows.flatMap(deltas).map(el => el.props['data-delta']), ['above','equal']);
+    assert.match(text(rows[0]), lang === 'ru' ? /Выше порога на 22,5%/ : /Above threshold by 22.5%/);
+    assert.equal(text(all(rows[3], 'dd')[0]), '—');
+  });
+}
+
+test('important filter combines with search without losing a draft or mistaking paged data for a global total', async () => {
+  const more = item({id:'b', severity:'high'});
+  const view = screen({group:{...page(item(),more,item({id:'c',severity:'critical'})),total:101}});
+  const root = await view.click('Решён');
+  change(form(root), 'Комментарий');
+  const check = () => all(view.render(), 'input').find(field=>field.props.type==='checkbox');
+  check().props.onChange({target:{checked:true}});
+  assert.equal(all(view.render(),'article').length,2);
+  assert.match(text(view.render()),/Среди загруженных/);
+  find(view.render(), 'critical');
+  assert.deepEqual(all(view.render(),'article').map(el=>el.props['data-event-id']),['c']);
+  find(view.render(), '');
+  check().props.onChange({target:{checked:false}});
+  assert.equal(form(view.render()).props.value,'Комментарий');
+});
+
+test('an explicit loss of write permission clears drafts even in a malformed page', async () => {
+  const ui = screen();
+  change(form(await ui.click('Решён')), 'Рабочая заметка');
+  assert.equal(form(ui.render()).props.value, 'Рабочая заметка');
+  ui.render({group:{can_manage:false,items:null}});
+  assert.equal(form(ui.render({group:page(item())})), undefined);
+});
