@@ -666,3 +666,294 @@ test("no background polling in a hidden tab or without running bots", async () =
   await paused.reply(list([item({ Running: false })]));
   assert.throws(() => paused.poll());
 });
+
+const proof = (changes = {}) => ({
+  project: "p",
+  canBill: true,
+  ID: "studio",
+  Revision: 2,
+  Provider: "telegram",
+  checked_at: "2026-03-16T19:00:00.00123Z",
+  accepted: true,
+  ...changes,
+});
+test("connection tests only accept the checked service, owner, revision and provider with a server date", () => {
+  const valid = proof();
+  assert.equal(w.verifiedAt(valid, "p", item(), "telegram"), valid.checked_at);
+  for (const change of [
+    { project: "other" },
+    { ID: "q" },
+    { Revision: 1 },
+    { Provider: "rollypay" },
+    { checked_at: "2026-02-31T12:00:00Z" },
+    { checked_at: "2026" },
+    { checked_at: null },
+    { checked_at: "yesterday" },
+    { canBill: false },
+    { canBill: undefined },
+    { accepted: "true" },
+    { ok: false },
+    { error: "test" },
+    { success: false },
+  ])
+    assert.throws(
+      () => w.verifiedAt(proof(change), "p", item(), "telegram"),
+      FranchiseError,
+    );
+});
+
+test("bot saves guard the secret shape and require a linked bot in the response", () => {
+  const token = "12345:" + "x".repeat(30);
+  assert(w.validBotToken(token));
+  for (const value of [
+    "",
+    "1234:" + "x".repeat(30),
+    token + "!",
+    token.slice(0, -1),
+    token.repeat(2),
+  ])
+    assert.equal(w.validBotToken(value), false);
+  const old = item({ Running: false });
+  for (const change of [
+    { HasToken: false },
+    { Username: "" },
+    { Username: token },
+    { Running: true },
+    { Published: 2 },
+  ])
+    assert.throws(() =>
+      w.checkReply("save", { ...old, Revision: 3, ...change }, "p", old, true),
+    );
+});
+
+test("probe diagnostics never trust unknown reason strings or display a gateway response", async () => {
+  const local = {};
+  let data;
+  new Function("exports", "fetch", modelText)(local, async () => ({
+    ok: false,
+    status: 422,
+    json: async () => data,
+  }));
+  for (const reason of [
+    "bot_webhook",
+    "bot_identity",
+    "merchant_denied",
+    "unexpected-private-code",
+  ]) {
+    data = { reason, error: "private token text" };
+    await assert.rejects(local.api("p", "bot-check", {}), (e) => {
+      assert.equal(e.reason, reason.startsWith("unexpected") ? "" : reason);
+      assert(!JSON.stringify(e).includes("private"));
+      return true;
+    });
+  }
+  await assert.rejects(
+    local.api("p", "merchant", {}),
+    (e) => e.reason === "merchant",
+  );
+});
+
+test("disabled keys can be verified without configuring a provider or sending another secret", async () => {
+  const ui = screen("?franchise=studio&section=merchants");
+  const provider = { Provider: "rollypay", Shop: "", Enabled: false };
+  await ui.reply(list());
+  await ui.reply({
+    summary: { ...summary, Merchants: [provider], Payouts: null },
+  });
+  const registers = () => ui.find((_, tag) => tag === "Registers");
+  const check = () =>
+    registers().run("merchant-check", { Provider: "rollypay" });
+  const pending = check();
+  assert.equal(await check(), false);
+  assert.deepEqual(ui.last().body, {
+    Provider: "rollypay",
+    ID: "studio",
+    Revision: 2,
+  });
+  const valid = proof({ Provider: "rollypay" });
+  await ui.reply(valid);
+  assert.equal(await pending, true);
+  assert.equal(registers().checks.rollypay.at, valid.checked_at);
+  assert.equal(registers().summary.Merchants[0].Enabled, false);
+  const retry = check();
+  await ui.reply(proof({ Provider: "cardlink" }));
+  assert.equal(await retry, false);
+  assert.ok(registers().checks.rollypay.error);
+  assert.equal(registers().checks.rollypay.at, undefined);
+  assert.equal(ui.calls.filter((x) => x.path === "merchant-check").length, 2);
+});
+
+test("a merchant save verifies the revision and persisted settings and reuses the confirmed summary", async () => {
+  const saved = { Provider: "rollypay", Shop: "", Enabled: true };
+  const form = { ...saved, Token: "synthetic" };
+  for (const override of [
+    null,
+    { Enabled: false },
+    { Provider: "cryptobot" },
+  ]) {
+    const ui = screen("?franchise=studio&section=merchants");
+    const registers = () => ui.find((_, tag) => tag === "Registers");
+    await ui.reply(list());
+    await ui.reply({ summary: { ...summary, Merchants: [], Payouts: null } });
+    const run = registers().run("merchant", form);
+    await ui.reply({ accepted: true });
+    assert.equal(ui.last().path, "");
+    await ui.reply(list([item({ Revision: 3 })]));
+    assert.equal(ui.last().path, "business?id=studio");
+    await ui.reply({
+      summary: {
+        ...summary,
+        Merchants: [{ ...saved, ...override }],
+        Payouts: null,
+      },
+    });
+    assert.equal(await run, !override);
+    assert.equal(
+      ui.calls.filter((x) => x.path.startsWith("business")).length,
+      2,
+    );
+    if (!override) {
+      assert.equal(registers().summary.Merchants[0].Enabled, true);
+      assert.equal(registers().savingProvider, "rollypay");
+    } else assert(ui.find((_, tag) => tag === "fieldset").disabled);
+  }
+  for (const Merchants of [
+    [saved, saved],
+    [{ ...saved, Shop: "bad" }],
+    [{ ...saved, Provider: "wrong" }],
+  ])
+    assert.throws(() =>
+      w.readSummary(
+        { summary: { ...summary, Merchants, Payouts: null } },
+        "studio",
+      ),
+    );
+});
+
+test("bot checks use only the saved identity, remove old success on failure and clear data after denial", async () => {
+  const ui = screen("?franchise=studio&section=telegram");
+  await ui.reply(list());
+  const state = () =>
+    ui.find(
+      (p, tag) => tag === "ConnectionResult" && p.provider === "telegram",
+    );
+  ui.click("Проверить бота");
+  assert.equal(ui.last().path, "bot-check");
+  assert.deepEqual(ui.last().body, { ID: "studio", Revision: 2 });
+  await ui.reply(proof());
+  assert.equal(state().result.at, proof().checked_at);
+  ui.click("Проверить бота");
+  await ui.reply(new FranchiseError(422, "bot_webhook"));
+  assert.match(state().result.error[0], /webhook/);
+  assert.match(state().result.error[1], /webhook/);
+  assert(!state().result.at);
+  ui.click("Проверить бота");
+  await ui.reply(new FranchiseError(403));
+  assert.equal(ui.root()["data-franchise-section"], "denied");
+  assert.equal(state(), undefined);
+});
+
+test("invalid Telegram tokens cannot be submitted after changing sections", async () => {
+  const ui = screen("?franchise=studio&section=telegram");
+  await ui.reply(list([item({ Running: false })]));
+  const token = ui.find((p) => p["aria-label"] === "Токен BotFather");
+  token.onChange({ target: { value: "invalid" } });
+  ui.render();
+  assert(ui.find((p) => p["aria-label"] === "Токен BotFather").invalid);
+  ui.click("Ноды");
+  ui.click("Сохранить черновик");
+  await tick();
+  assert.equal(ui.root()["data-franchise-section"], "telegram");
+  assert(!ui.calls.find((x) => x.path === "save"));
+});
+
+test("failed replacement clears the payment key and keeps retry disabled until reset or fresh input", async () => {
+  const calls = [],
+    slots = [];
+  let i, fields;
+  const react = {
+    useState(initial) {
+      const k = i++;
+      if (!(k in slots)) slots[k] = initial;
+      return [slots[k], (value) => (slots[k] = value)];
+    },
+    useRef(initial) {
+      return (slots[i++] ??= { current: initial });
+    },
+  };
+  const jsx = (type, props) => ({ type, props });
+  const deps = {
+    react,
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "./commerce": commerce,
+    "./model": model,
+    "./commerce.module.css": { default: {} },
+    "@/lib/state": { useText: () => ru },
+  };
+  const out = {};
+  new Function(
+    "exports",
+    "require",
+    source("business.tsx", "\nexport { Register };"),
+  )(out, (key) => deps[key] || {});
+  const merchant = { Provider: "rollypay", Shop: "", Enabled: true };
+  const form = {
+    id: "rollypay",
+    name: "RollyPay",
+    merchant,
+    editing: "",
+    onEdit(value) {
+      form.editing = value;
+    },
+    clearResult: () => {},
+    run(action, input) {
+      const gate = Promise.withResolvers();
+      calls.push({ action, input, ...gate });
+      return gate.promise;
+    },
+  };
+  function render() {
+    i = 0;
+    fields = [];
+    function collect(node) {
+      if (Array.isArray(node)) node.forEach(collect);
+      if (!node?.props) return;
+      fields.push(node.props);
+      collect(node.props.children);
+    }
+    collect(out.Register(form));
+  }
+  const key = () => fields.find((x) => x.type === "password");
+  const save = () => fields.find((x) => x.type === "submit");
+  const check = () =>
+    fields.find((x) => x["data-connection-check"] === "rollypay");
+  render();
+  const field = (key().ref.current = { value: "fixture-replacement" });
+  key().onChange({ target: field });
+  render();
+  fields
+    .find((x) => x.type === "checkbox")
+    .onChange({ target: { checked: false } });
+  render();
+  assert.equal(check().disabled, true);
+  assert.equal(save().disabled, false);
+  const submit = fields[0].onSubmit;
+  submit({ preventDefault() {} });
+  submit({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.equal(field.value, "");
+  assert.equal(calls[0].action, "merchant");
+  assert.equal(calls[0].input.Enabled, false);
+  calls[0].resolve(false);
+  await tick();
+  render();
+  assert.equal(key().required, true);
+  assert.equal(save().disabled, true);
+  fields[0].onSubmit({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  fields.find((x) => x.children === "Сбросить").onClick();
+  render();
+  assert.equal(check().disabled, false);
+  assert.equal(form.editing, "");
+  assert.equal(fields.find((x) => x.type === "checkbox").checked, true);
+});

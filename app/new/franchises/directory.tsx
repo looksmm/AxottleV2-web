@@ -18,7 +18,15 @@ import { botState, readOverview, useReading } from "./workspace";
 import { Payouts } from "./payouts";
 import s from "./panel.module.css";
 
-export function State({ item, now }: { item: Item; now: number }) {
+export function State({
+  item,
+  now,
+  showNode,
+}: {
+  item: Item;
+  now: number;
+  showNode?: boolean;
+}) {
   const t = useText();
   const status = botState(item, now);
   const title = {
@@ -27,7 +35,9 @@ export function State({ item, now }: { item: Item; now: number }) {
     draft: t("Черновик", "Draft"),
     fault: t("Ошибка бота", "Bot error"),
     waiting: t("Ждём агента", "Waiting for agent"),
-    online: t("На связи", "Online"),
+    online: showNode
+      ? t("Нода на связи", "Node online")
+      : t("На связи", "Online"),
     stale: t("Нет свежей связи", "No recent contact"),
   }[status];
   return (

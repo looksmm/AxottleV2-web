@@ -1,5 +1,5 @@
 'use client';
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { CalendarClock, Database, Server } from 'lucide-react';
 import { useText } from '@/lib/state';
 import { Button } from '../button';
@@ -9,29 +9,46 @@ import { useOperation, Feedback, Refresh, Stats, Heading } from './infrastructur
 import { date, check } from './infra-model.mjs';
 import s from './infrastructure.module.css';
 
-export function Inspector({ project, id, draft, change }) {
+export function Inspector({ project, id, draft, change, manage, locked, refresh, denied, inspect }) {
   const t = useText();
   const [logs, show] = useState(null),
-    [pending, ask] = useState(null);
+    [pending, ask] = useState(null),
+    [unconfirmed, verify] = useState(false);
   const reopen = useRef(!!draft);
   const path = 'remnawave/connections/' + encodeURIComponent(id) + '/inspector';
   const op = useOperation(
     project,
     async (send) => {
       const value = await send(path);
-      check(value?.connection_id === id && value.revision && Array.isArray(value.actions));
+      check(
+        value?.connection_id === id &&
+          (!value.project_id || value.project_id === project) &&
+          typeof value.revision === 'string' &&
+          value.revision &&
+          Array.isArray(value.actions),
+      );
+      check([value.hours, value.interval].every((n) => Number.isInteger(n) && n >= 1 && n <= 168));
+      check([value.enabled, value.partial].every((v) => typeof v === 'boolean'));
+      verify(false);
       show(null);
-      if (!value.actions.includes('schedule')) change(null);
+      if (!manage || !value.actions.includes('schedule')) change(null);
       return value;
     },
     (status) => {
       ask(null);
       show(null);
-      if ([401, 403, 404].includes(status)) change(null);
+      if ([401, 403, 404].includes(status)) {
+        change(null);
+        denied(status);
+      }
     },
     reopen.current,
   );
   const { data, busy } = op;
+  useEffect(() => {
+    inspect(!!busy);
+    return () => inspect(false);
+  }, [busy, inspect]);
   const labels = {
     schedule: t('Сохранить расписание', 'Save schedule'),
     sync: t('Синхронизировать сейчас', 'Sync now'),
@@ -49,12 +66,18 @@ export function Inspector({ project, id, draft, change }) {
   };
   const form = draft || data;
   const conflict = draft && draft.revision !== data?.revision;
-  const disabled = !!busy || data?.busy;
+  const disabled = locked || !!busy || data?.busy || unconfirmed;
+  const allowed = (action) => (manage || action === 'logs') && data?.actions.includes(action);
+  const invalid = form && [form.hours, form.interval].some((n) => !Number.isInteger(n) || n < 1 || n > 168);
   function edit(field, value) {
     const { revision, hours, enabled, partial, interval } = form;
-    change({ revision, hours, enabled, partial, interval, [field]: value });
+    const next = { revision, hours, enabled, partial, interval, [field]: value };
+    if (field === 'partial' && !value && (!Number.isInteger(interval) || interval < 1 || interval > 168))
+      next.interval = data.interval;
+    change(Object.keys(next).every((key) => next[key] === data[key]) ? null : next);
   }
   function execute(action, archive) {
+    if (disabled || !allowed(action) || (action === 'schedule' && (!draft || conflict || invalid))) return;
     ask(null);
     op.run(action, async (send) => {
       const body = {
@@ -64,28 +87,30 @@ export function Inspector({ project, id, draft, change }) {
         revision: data.revision,
         ...(action === 'schedule' ? draft : {}),
       };
-      const result = await send(path, body);
+      let result;
+      try {
+        result = await send(path, body);
+        if (action !== 'logs') check(result.ok === true);
+      } catch (e) {
+        if (action !== 'logs' && ![400, 422, 429].includes(e.status)) verify(true);
+        throw e;
+      }
       if (action === 'logs') {
         check(Array.isArray(result.logs));
         show(result.logs);
         return false;
       }
-      check(result.ok === true);
       if (action === 'schedule') change(null);
+      if (action === 'sync') refresh();
       return t('Операция завершена', 'Operation completed') + (result.result ? ' · ' + result.result : '');
     });
   }
   function button(action, archive) {
-    if (!data.actions.includes(action)) return null;
-    const invalid =
-      action === 'schedule' &&
-      (!draft ||
-        conflict ||
-        [form.hours, form.interval].some((n) => !Number.isInteger(n) || n < 1 || n > 168));
+    if (!allowed(action)) return null;
     return (
       <Button
         variant="outline"
-        disabled={disabled || invalid}
+        disabled={disabled || (action === 'schedule' && (!draft || conflict || invalid))}
         loading={busy === action}
         onClick={() => (action === 'logs' ? execute(action) : ask({ action, archive }))}
       >
@@ -117,7 +142,7 @@ export function Inspector({ project, id, draft, change }) {
           icon={CalendarClock}
           action={
             <Refresh
-              op={op}
+              op={locked ? { ...op, busy: 'connection' } : op}
               label={
                 data
                   ? t('Обновить инспектор', 'Refresh inspector')
@@ -166,16 +191,46 @@ export function Inspector({ project, id, draft, change }) {
                 )}
               </p>
             )}
-            <fieldset className={s.details} disabled={disabled || !data.actions.includes('schedule')}>
+            <fieldset className={s.details} disabled={disabled || !allowed('schedule')}>
+              <div className={s.scheduleState}>
+                <strong>{t('Расписание', 'Schedule')}</strong>
+                <span data-draft={!!draft}>
+                  {draft
+                    ? t('Не сохранено', 'Unsaved')
+                    : data.enabled
+                      ? t('Включено', 'Enabled')
+                      : t('Выключено', 'Disabled')}
+                </span>
+              </div>
+              {draft && (
+                <p className={s.muted}>
+                  {t('Действует', 'Current')} ·{' '}
+                  {data.enabled
+                    ? t('Полный снимок каждые ', 'Full snapshot every ') +
+                      data.hours +
+                      t(' ч', ' h') +
+                      (data.partial
+                        ? t(', активные каждые ', ', active count every ') + data.interval + t(' ч', ' h')
+                        : '')
+                    : t('выключено', 'disabled')}
+                </p>
+              )}
               <div className={s.grid}>
                 {toggle('enabled', t('Запускать по расписанию', 'Run on schedule'))}
                 {field('hours', t('Полный снимок каждые, ч', 'Full snapshot every (h)'))}
               </div>
               <div className={s.grid}>
                 {toggle('partial', t('Считать активных отдельно', 'Count active users separately'))}
-                {(form.partial || form.interval === '') &&
-                  field('interval', t('Счётчик активных каждые, ч', 'Active count every (h)'))}
+                {form.partial && field('interval', t('Счётчик активных каждые, ч', 'Active count every (h)'))}
               </div>
+              {invalid && (
+                <p role="alert" className={s.issue}>
+                  {t(
+                    'Укажите от 1 до 168 часов, целым числом.',
+                    'Enter a whole number of hours between 1 and 168.',
+                  )}
+                </p>
+              )}
             </fieldset>
             {conflict && (
               <p role="alert" className={s.issue}>
@@ -185,7 +240,7 @@ export function Inspector({ project, id, draft, change }) {
                 )}
               </p>
             )}
-            {data.actions.includes('schedule') && (
+            {(allowed('schedule') || allowed('sync')) && (
               <div className={s.actions}>
                 {button('schedule')}
                 {draft && (
@@ -283,7 +338,12 @@ export function Inspector({ project, id, draft, change }) {
                   )
                 : pending.action === 'schedule'
                   ? form.enabled
-                    ? t('Проверки начнутся в течение минуты.', 'Checks will start within a minute.')
+                    ? t('Полный снимок каждые ', 'Full snapshot every ') +
+                      form.hours +
+                      t(' ч', ' h') +
+                      (form.partial
+                        ? t(', активные каждые ', ', active count every ') + form.interval + t(' ч', ' h')
+                        : '')
                     : t('Остановить автоматические проверки?', 'Stop scheduled checks?')
                   : ['stop', 'restart'].includes(pending.action)
                     ? t('Работа локальной службы прервётся.', 'This will interrupt the local service.')

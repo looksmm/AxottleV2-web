@@ -342,3 +342,94 @@
     font-size: 19px;
   }
 }
+
+.registers {
+  align-items: stretch;
+}
+.register {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.register .meta,
+.register .meta .line {
+  width: 100%;
+}
+.register p,
+.paymentGuide p {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.paymentGuide,
+.keyStatus,
+.registerFields,
+.registerActions,
+.registerFields label {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.registerFields label {
+  gap: 8px;
+  font-size: 13px;
+}
+.paymentGuide {
+  grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 14px;
+  gap: 14px 26px;
+}
+.paymentGuide b {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--axo-text);
+}
+.keyStatus {
+  padding: 12px;
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-md);
+  border: 1px solid var(--axo-divider);
+}
+.keyStatus b {
+  font-size: 13px;
+}
+.registerActions {
+  margin-top: auto;
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 10px;
+}
+.registerActions .actions button {
+  flex: 1 1 auto;
+}
+.registerActions p {
+  color: var(--axo-status-warn);
+}
+.connectionResult {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  border-radius: var(--axo-radius-sm);
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-divider);
+  color: var(--axo-text);
+}
+.connectionResult[data-result="error"] {
+  background: var(--axo-status-crit-soft);
+  color: var(--axo-status-crit);
+}
+.connectionResult[data-result="ok"] {
+  background: var(--axo-status-ok-soft);
+  color: var(--axo-status-ok);
+}
+.connectionResult time,
+.connectionResult small {
+  display: block;
+  font-size: 12px;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}

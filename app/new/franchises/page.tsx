@@ -5,6 +5,8 @@ import {
   ArrowLeft,
   Palette,
   ChartColumn,
+  Bot,
+  KeyRound,
   CreditCard,
   Globe,
   History,
@@ -44,6 +46,7 @@ import {
 import { Payouts } from "./payouts";
 import {
   CalculatorCard,
+  ConnectionResult,
   Finance,
   Registers,
   Rules,
@@ -59,6 +62,10 @@ import {
   mergeStatus,
   type ServiceStatus,
   checkReply,
+  checkMerchant,
+  verifiedAt,
+  validBotToken,
+  type Verification,
   deletionPlan,
   message,
   readCatalog,
@@ -178,6 +185,9 @@ function Workspace({
     [pendingAction, setAction] = useState(""),
     [generating, generate] = useState(false),
     [cashDraft, setCashDraft] = useState(false),
+    [checks, setChecks] = useState<Record<string, Verification>>({}),
+    [savingProvider, saving] = useState(""),
+    [tokenInvalid, invalidToken] = useState(false),
     [denied, revoke] = useState(false),
     [blocked, block] = useState(false);
   const active = useRef(false),
@@ -188,6 +198,7 @@ function Workspace({
   function secret(value: string) {
     botSecret.current = value;
     hasTokenInput(!!value.trim());
+    invalidToken(!!value.trim() && !validBotToken(value));
     if (!value && botField.current) botField.current.value = "";
   }
   const formRef = useRef<HTMLFieldSetElement>(null);
@@ -210,6 +221,7 @@ function Workspace({
     life.current.abort();
     bannerScope.current++;
     revoke(true);
+    setChecks({});
     updateStatus(undefined);
     setList(undefined);
     select("");
@@ -300,6 +312,8 @@ function Workspace({
     resetPreview();
   }
   function loadDraft(x?: Item, defaults = list?.defaults) {
+    setChecks({});
+    saving("");
     const c = x ? normalize(x.Draft) : fresh(defaults);
     set(c);
     remember(JSON.stringify(c));
@@ -433,6 +447,8 @@ function Workspace({
         updateStatus(next);
         if (id && next.stale.has(id)) {
           block(true);
+          setChecks({});
+          secret("");
           fail(
             t(
               "Франшиза изменилась на сервере. Обновите данные.",
@@ -475,6 +491,9 @@ function Workspace({
   }
   async function run(action: string, payload: Payload = {}): Promise<boolean> {
     const write = action !== "refresh";
+    const checking = action === "merchant-check" || action === "bot-check";
+    const provider =
+      action === "bot-check" ? "telegram" : String(payload.Provider || "");
     if (
       active.current ||
       generating ||
@@ -484,13 +503,38 @@ function Workspace({
           (item?.Deleting && !action.startsWith("delete"))))
     )
       return false;
+    if (
+      checking &&
+      (!item ||
+        cashDraft ||
+        (action === "bot-check"
+          ? !item.HasToken
+          : !summary?.Merchants?.some((x) => x.Provider === provider)))
+    )
+      return false;
     if (write && dirty && !["save", "publish"].includes(action)) {
       fail(t("Сначала сохраните черновик.", "Save the draft first."));
       return false;
     }
     if (!write && cashDraft && !abandon()) return false;
     if (action === "delete-preview") resetPreview();
-    if (["save", "publish"].includes(action) && !validateFields()) return false;
+    if (["save", "publish"].includes(action)) {
+      if (cashDraft) return false;
+      if (
+        tokenInvalid ||
+        (action === "publish" && !item?.HasToken && !hasInput)
+      ) {
+        setTab(5);
+        fail(
+          t(
+            "Проверьте токен BotFather перед продолжением.",
+            "Check the BotFather token before continuing.",
+          ),
+        );
+        return false;
+      }
+      if (!validateFields()) return false;
+    }
     if (
       action === "publish" &&
       !confirm(
@@ -542,6 +586,7 @@ function Workspace({
     };
     active.current = true;
     setAction(action);
+    saving("");
     lock(true);
     fail("");
     tell("");
@@ -551,17 +596,20 @@ function Workspace({
         let current = item;
         if (dirty || !current) {
           const Draft = await materializeArt(config, art, uploadBanner);
+          const Token = botSecret.current.trim();
+          secret("");
           const reply = await post("save", {
             ID: id || "",
             Revision: current?.Revision || 0,
-            Token: botSecret.current.trim(),
+            Token,
             Draft,
           });
-          const saved = checkReply("save", reply.item, pid, current);
+          const saved = checkReply("save", reply.item, pid, current, !!Token);
           if (!current && list?.items.some((x) => x.ID === saved.ID))
             throw new FranchiseError(0);
           current = saved;
           accept(saved);
+          if (Token) setChecks({ telegram: { at: "" } });
           persisted = true;
           if (
             saved.Draft.PartnerDomain &&
@@ -613,7 +661,11 @@ function Workspace({
       }
       if (!item) return false;
       const res = await post(action, {
-        ...payload,
+        ...(checking
+          ? action === "merchant-check"
+            ? { Provider: provider }
+            : {}
+          : payload),
         ID: item.ID,
         Revision: item.Revision,
       });
@@ -641,25 +693,32 @@ function Workspace({
         return true;
       }
       if (res.accepted !== true) throw new FranchiseError(0);
-      if (action === "merchant-check") {
-        tell(
-          t(
-            "Касса подтвердила доступ к API. Платёж не создавался.",
-            "Payment provider verified. No charge was made.",
-          ),
-        );
+      if (checking) {
+        const at = verifiedAt(res, pid, item, provider);
+        setChecks((previous) => ({ ...previous, [provider]: { at } }));
         return true;
       }
       if (action === "delete" || action === "merchant") {
         const data = await fetchList();
         const latest = data.items.find((x) => x.ID === item.ID);
-        if (
-          action === "merchant" &&
-          (!latest || latest.Revision <= item.Revision)
-        )
-          throw new FranchiseError(0);
+        if (action === "merchant") {
+          const saved = readSummary(
+            await api<{ summary: Summary }>(
+              pid,
+              "business?id=" + encodeURIComponent(item.ID),
+              undefined,
+              signal,
+            ),
+            item.ID,
+          );
+          signal.throwIfAborted();
+          const confirmed = checkMerchant(item, latest, saved, payload);
+          // Keep the confirmed snapshot for this version rather than fetching it twice.
+          business.seed(stamp + 1 + "-" + confirmed.Revision, saved);
+        }
         setList(data);
         loadDraft(latest);
+        if (action === "merchant") saving(provider);
         if (action === "delete") {
           select("");
           setTab(0);
@@ -695,12 +754,22 @@ function Workspace({
       const status = e instanceof FranchiseError ? e.status : 0;
       const unknown =
         sent &&
-        !["delete-preview", "merchant-check"].includes(action) &&
+        action !== "delete-preview" &&
+        !checking &&
         (!status || status === 408 || status >= 500);
       if (unknown || status === 409) {
         block(true);
+        setChecks({});
         resetPreview();
         secret("");
+      }
+      if (checking || (action === "merchant" && !unknown && status !== 409)) {
+        const error: [string, string] = [
+          message(e, (ru) => ru),
+          message(e, (_, en) => en),
+        ];
+        setChecks((previous) => ({ ...previous, [provider]: { error } }));
+        if (checking && status !== 409) return false;
       }
       fail(
         (persisted
@@ -1475,6 +1544,18 @@ function Workspace({
               <Registers
                 onDirty={setCashDraft}
                 key={item?.Revision}
+                checks={checks}
+                savingProvider={savingProvider}
+                clearResult={(provider) => {
+                  saving("");
+                  tell("");
+                  fail("");
+                  setChecks((current) => {
+                    const next = { ...current };
+                    delete next[provider];
+                    return next;
+                  });
+                }}
                 summary={summary}
                 run={run}
                 domain={config.Domain}
@@ -1742,398 +1823,526 @@ function Workspace({
             />
           )}
           {tab === 5 && (
-            <div className={s.split}>
-              <div className={s.stack}>
-                <div className={s.card}>
+            <div className={s.telegram}>
+              <div
+                className={s.card + " " + s.botConnection}
+                data-telegram-connection=""
+              >
+                <div className={s.spread}>
+                  <h2 className={s.row}>
+                    <Bot size={20} aria-hidden />
+                    {t("Подключение Telegram", "Telegram connection")}
+                  </h2>
+                  {item && <State item={item} now={now} showNode />}
+                </div>
+                <div className={s.botIdentity}>
                   <div className={s.spread}>
-                    <h2>{t("Подключение Telegram", "Telegram connection")}</h2>
-                    <StatusLabel tone={item?.HasToken ? "ok" : "muted"}>
-                      {item?.HasToken
-                        ? t("Токен сохранён", "Token saved")
-                        : t("Нужен токен", "Token needed")}
-                    </StatusLabel>
+                    <div>
+                      <b>
+                        {item?.Username
+                          ? "@" + item.Username
+                          : t("Бот не привязан", "No bot linked")}
+                      </b>
+                      <small>
+                        {item?.Running
+                          ? item.Last
+                            ? t("Ответ ноды · ", "Node response · ") +
+                              date(item.Last, locale)
+                            : t("Ждём ответ ноды", "Waiting for the node")
+                          : item?.Published
+                            ? t(
+                                "Новые продажи приостановлены",
+                                "New sales are paused",
+                              )
+                            : t(
+                                "Запуск после публикации",
+                                "Starts on publication",
+                              )}
+                      </small>
+                    </div>
+                    {item?.Running && editable && (
+                      <Button
+                        variant="outline"
+                        type="button"
+                        size="sm"
+                        disabled={dirty || waiting}
+                        onClick={() => run("pause")}
+                      >
+                        {t("Приостановить", "Pause")}
+                      </Button>
+                    )}
                   </div>
                   {item?.Running && (
-                    <div className={s.box}>
-                      <div className={s.spread}>
-                        <div>
-                          <b>@{item.Username}</b>
+                    <small>
+                      {t(
+                        "Пауза закроет вход в кабинет и приостановит новые продажи. Менять токен можно только на паузе.",
+                        "Pausing closes dashboard access and stops new sales. Pause the bot to replace its token.",
+                      )}
+                    </small>
+                  )}
+                </div>
+                <div
+                  className={s.botCredential}
+                  data-token-state={
+                    hasInput ? "draft" : item?.HasToken ? "saved" : "missing"
+                  }
+                >
+                  <div className={s.spread}>
+                    <h3 className={s.row}>
+                      <KeyRound size={16} aria-hidden />
+                      BotFather
+                    </h3>
+                    <StatusLabel tone={hasInput ? "warn" : "muted"}>
+                      {hasInput
+                        ? t("Токен не сохранён", "Unsaved token")
+                        : item?.HasToken
+                          ? t("Токен сохранён", "Token saved")
+                          : t("Нужен токен", "Token needed")}
+                    </StatusLabel>
+                  </div>
+                  {!item?.Running && editable && (
+                    <>
+                      <label>
+                        {t("Токен BotFather", "BotFather token")}
+                        <Input
+                          aria-label={t("Токен BotFather", "BotFather token")}
+                          aria-describedby="bot-token-hint"
+                          invalid={tokenInvalid}
+                          type="password"
+                          autoComplete="new-password"
+                          ref={(el) => {
+                            botField.current = el;
+                            if (el && el.value !== botSecret.current)
+                              el.value = botSecret.current;
+                          }}
+                          placeholder={
+                            item?.HasToken
+                              ? t("Оставить прежний", "Keep current token")
+                              : t("Введите токен", "Enter token")
+                          }
+                          onChange={(e) => {
+                            secret(e.target.value);
+                            setChecks({});
+                            tell("");
+                            fail("");
+                          }}
+                        />
+                      </label>
+                      <small
+                        id="bot-token-hint"
+                        className={tokenInvalid ? s.invalidToken : undefined}
+                      >
+                        {tokenInvalid
+                          ? t(
+                              "Нужен полный токен BotFather с числовым ID, двоеточием и ключом.",
+                              "Enter the complete BotFather token with a numeric ID, colon and key.",
+                            )
+                          : item?.HasToken
+                            ? t(
+                                "Сохраните черновик для замены токена. Привязать другого бота к этой франшизе нельзя.",
+                                "Save the draft to replace the token. This franchise must keep the same bot.",
+                              )
+                            : t(
+                                "При сохранении черновика панель проверит токен и отсутствие webhook.",
+                                "Saving the draft verifies the token and checks for an active webhook.",
+                              )}
+                      </small>
+                      {hasInput && (
+                        <div className={s.row}>
+                          <Button
+                            type="button"
+                            disabled={
+                              tokenInvalid || !config.Name.trim() || waiting
+                            }
+                            onClick={() => run("save")}
+                          >
+                            {t(
+                              "Проверить и сохранить черновик",
+                              "Verify and save draft",
+                            )}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={waiting}
+                            onClick={() => secret("")}
+                          >
+                            {t("Очистить токен", "Clear token")}
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {item?.HasToken && !hasInput && (
+                    <>
+                      <ConnectionResult
+                        provider="telegram"
+                        pending={pendingAction === "bot-check"}
+                        result={checks.telegram}
+                      />
+                      {editable && (
+                        <div className={s.botCheck}>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            data-connection-check="telegram"
+                            disabled={waiting || dirty}
+                            loading={pendingAction === "bot-check"}
+                            onClick={() => run("bot-check")}
+                          >
+                            {t("Проверить бота", "Test bot")}
+                          </Button>
                           <small>
-                            {item.Last
-                              ? t("Последний ответ · ", "Last response · ") +
-                                date(item.Last, locale)
-                              : t("Ждём ответ ноды", "Waiting for the node")}
+                            {dirty
+                              ? t(
+                                  "Сначала сохраните черновик.",
+                                  "Save the draft first.",
+                                )
+                              : t(
+                                  "Сверим ID бота и отсутствие webhook. Сообщения клиентам не отправляются.",
+                                  "Verify the bot ID and check for a webhook. No messages will be sent.",
+                                )}
                           </small>
                         </div>
+                      )}
+                    </>
+                  )}
+                </div>
+                <details>
+                  <summary>
+                    {t("О сервисе и документы", "About and legal documents")}
+                  </summary>
+                  <p>
+                    {t(
+                      "Проверьте документы, условия и часы работы перед публикацией. Ссылки можно изменить для этой франшизы.",
+                      "Review the documents, terms and opening hours before publication. Replace the links for this franchise if needed.",
+                    )}
+                  </p>
+                  <label>
+                    {t("Конфиденциальность", "Privacy policy")}
+                    <Input
+                      type="url"
+                      value={config.Privacy || ""}
+                      onChange={(e) =>
+                        update({ Privacy: e.target.value.trim() })
+                      }
+                    />
+                  </label>
+                  <label>
+                    {t("Соглашение", "Agreement")}
+                    <Input
+                      type="url"
+                      value={config.Agreement || ""}
+                      onChange={(e) =>
+                        update({ Agreement: e.target.value.trim() })
+                      }
+                    />
+                  </label>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      if (
+                        confirm(
+                          t(
+                            "Заменить тексты и кнопки «О сервисе», помощи и ссылки документов в черновике?",
+                            "Replace the About and Help text, buttons and document links in this draft?",
+                          ),
+                        )
+                      ) {
+                        update({
+                          Privacy: list.defaults.Privacy,
+                          Agreement: list.defaults.Agreement,
+                          Screens: {
+                            ...config.Screens,
+                            about: {
+                              ...config.Screens.about,
+                              Text: list.defaults.About.Text,
+                              Buttons: list.defaults.About.Buttons,
+                            },
+                            help: {
+                              ...config.Screens.help,
+                              Text: list.defaults.Help.Text,
+                              Buttons: list.defaults.Help.Buttons,
+                            },
+                          },
+                        });
+                        pick("about");
+                      }
+                    }}
+                  >
+                    {t(
+                      "Вернуть исходные тексты и ссылки",
+                      "Restore default text and links",
+                    )}
+                  </Button>
+                </details>
+              </div>
+              <div className={s.card + " " + s.botEditor}>
+                <h2>{t("Меню и сообщения", "Menu and messages")}</h2>
+                <Button
+                  variant="outline"
+                  leftIcon={<Palette size={16} />}
+                  onClick={() => show(8)}
+                >
+                  {t("Генератор оформления", "Artwork generator")}
+                </Button>
+                <ArtTools
+                  key={screen + ":" + item?.Revision}
+                  upload={canUpload ? manualBanner : undefined}
+                />
+                <Select
+                  ariaLabel={t("Экран бота", "Bot screen")}
+                  value={screen}
+                  onChange={(v) => {
+                    bannerScope.current++;
+                    pick(v);
+                  }}
+                  options={[
+                    ...new Set([
+                      ...Object.keys(screenNames),
+                      ...Object.keys(config.Screens),
+                    ]),
+                  ].map((k) => ({
+                    value: k,
+                    label: t(screenNames[k] || k, labels[k] || k),
+                  }))}
+                />
+                <label>
+                  {t("Текст ·", "Text ·")}{" "}
+                  {"{name}, {date}, {service}, {max_devices}, {extra}"}
+                  <textarea
+                    value={view.Text}
+                    maxLength={640}
+                    onChange={(e) => setScreen({ Text: e.target.value })}
+                  />
+                </label>
+                <label>
+                  {t("Баннер · HTTPS", "Banner · HTTPS")}
+                  <Input
+                    value={view.Image}
+                    onChange={(e) => {
+                      setScreen({
+                        Image: e.target.value.trim(),
+                        ArtScene: undefined,
+                      });
+                      setArt((old) => ({
+                        ...old,
+                        selected: { ...old.selected, [screen]: "" },
+                      }));
+                    }}
+                  />
+                </label>
+                <Button
+                  variant="outline"
+                  disabled={!view.Image}
+                  onClick={() =>
+                    setScreen({ ImageVersion: "refresh_" + Date.now() })
+                  }
+                >
+                  {t(
+                    "Обновить кэш фото при публикации",
+                    "Refresh image cache on publication",
+                  )}
+                </Button>
+                {view.Buttons.map((v, i) => {
+                  const change = (val: Partial<typeof v>) =>
+                    setScreen({
+                      Buttons: view.Buttons.map((a, j) =>
+                        j === i ? { ...a, ...val } : a,
+                      ),
+                    });
+                  const swap = (j: number) => {
+                    const buttons = view.Buttons.slice();
+                    [buttons[i], buttons[j]] = [buttons[j], buttons[i]];
+                    setScreen({ Buttons: buttons });
+                  };
+                  return (
+                    <div key={i} className={s.card}>
+                      <div className={s.grid}>
+                        <label>
+                          {t("Кнопка", "Button")}
+                          <Input
+                            maxLength={44}
+                            value={v.Label}
+                            onChange={(e) => change({ Label: e.target.value })}
+                          />
+                        </label>
+                        <label>
+                          {t("Действие", "Action")}
+                          <Select
+                            ariaLabel={t("Действие", "Action")}
+                            value={v.Action}
+                            options={[
+                              ...new Set([
+                                ...Object.keys(actions),
+                                ...Object.keys(config.Screens),
+                              ]),
+                            ].map((k) => ({
+                              value: k,
+                              label: t(actions[k] || k, labels[k] || k),
+                            }))}
+                            onChange={(Action) => {
+                              change({ Action });
+                              if (
+                                !config.Screens[Action] &&
+                                screenNames[Action]
+                              )
+                                update({
+                                  Screens: {
+                                    ...config.Screens,
+                                    [screen]: {
+                                      ...view,
+                                      Buttons: view.Buttons.map((a, j) =>
+                                        j === i ? { ...a, Action } : a,
+                                      ),
+                                    },
+                                    [Action]: fresh(list.defaults).Screens[
+                                      Action
+                                    ],
+                                  },
+                                });
+                            }}
+                          />
+                        </label>
+                      </div>
+                      <label>
+                        {t(
+                          "Значок · эмодзи, ID или «-» для скрытия",
+                          "Emoji, custom ID or “-” to hide",
+                        )}
+                        <Input
+                          value={v.Icon || ""}
+                          placeholder={
+                            config.Icons[v.Action] ||
+                            list.icons[v.Action]?.Glyph ||
+                            t("По умолчанию", "Default")
+                          }
+                          onChange={(e) => change({ Icon: e.target.value })}
+                        />
+                      </label>
+                      <label className={s.check}>
+                        <input
+                          type="checkbox"
+                          checked={v.Pair}
+                          onChange={(e) => change({ Pair: e.target.checked })}
+                        />
+                        {t("Рядом с предыдущей", "Pair with previous")}
+                      </label>
+                      <div className={s.row}>
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={dirty}
-                          onClick={() => run("pause")}
+                          disabled={!i}
+                          onClick={() => swap(i - 1)}
                         >
-                          {t("Приостановить", "Pause")}
+                          {t("Выше", "Up")}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={i === view.Buttons.length - 1}
+                          onClick={() => swap(i + 1)}
+                        >
+                          {t("Ниже", "Down")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setScreen({
+                              Buttons: view.Buttons.filter((_, j) => i !== j),
+                            })
+                          }
+                        >
+                          {t("Убрать", "Remove")}
                         </Button>
                       </div>
                     </div>
-                  )}
-                  <details>
-                    <summary>
-                      {t("О сервисе и документы", "About and legal documents")}
-                    </summary>
-                    <p>
-                      {t(
-                        "Проверьте документы, условия и часы работы перед публикацией. Ссылки можно изменить для этой франшизы.",
-                        "Review the documents, terms and opening hours before publication. Replace the links for this franchise if needed.",
-                      )}
-                    </p>
-                    <label>
-                      {t("Конфиденциальность", "Privacy policy")}
-                      <Input
-                        type="url"
-                        value={config.Privacy || ""}
-                        onChange={(e) =>
-                          update({ Privacy: e.target.value.trim() })
-                        }
-                      />
-                    </label>
-                    <label>
-                      {t("Соглашение", "Agreement")}
-                      <Input
-                        type="url"
-                        value={config.Agreement || ""}
-                        onChange={(e) =>
-                          update({ Agreement: e.target.value.trim() })
-                        }
-                      />
-                    </label>
-                    <Button
-                      variant="outline"
-                      onClick={() => {
-                        if (
-                          confirm(
-                            t(
-                              "Заменить тексты и кнопки «О сервисе», помощи и ссылки документов в черновике?",
-                              "Replace the About and Help text, buttons and document links in this draft?",
-                            ),
-                          )
-                        ) {
-                          update({
-                            Privacy: list.defaults.Privacy,
-                            Agreement: list.defaults.Agreement,
-                            Screens: {
-                              ...config.Screens,
-                              about: {
-                                ...config.Screens.about,
-                                Text: list.defaults.About.Text,
-                                Buttons: list.defaults.About.Buttons,
-                              },
-                              help: {
-                                ...config.Screens.help,
-                                Text: list.defaults.Help.Text,
-                                Buttons: list.defaults.Help.Buttons,
-                              },
-                            },
-                          });
-                          pick("about");
-                        }
-                      }}
-                    >
-                      {t(
-                        "Вернуть исходные тексты и ссылки",
-                        "Restore default text and links",
-                      )}
-                    </Button>
-                  </details>
-                  <label>
-                    {t("Токен BotFather", "BotFather token")}
-                    <Input
-                      aria-label={t("Токен BotFather", "BotFather token")}
-                      type="password"
-                      autoComplete="new-password"
-                      ref={(el) => {
-                        botField.current = el;
-                        if (el && el.value !== botSecret.current)
-                          el.value = botSecret.current;
-                      }}
-                      disabled={!editable || item?.Running}
-                      placeholder={
-                        item?.HasToken
-                          ? t("Сохранён", "Saved")
-                          : t("Введите токен", "Enter token")
-                      }
-                      onChange={(e) => {
-                        secret(e.target.value);
-                      }}
-                    />
-                  </label>
-                  <small>
-                    {t(
-                      "Для смены токена приостановите бота. Сменить его ID в существующей франшизе нельзя.",
-                      "Pause the bot to replace its token. The bot ID for this franchise cannot change.",
-                    )}
-                  </small>
-                </div>
-                <div className={s.card}>
-                  <h2>{t("Меню и сообщения", "Menu and messages")}</h2>
-                  <Button
-                    variant="outline"
-                    leftIcon={<Palette size={16} />}
-                    onClick={() => show(8)}
-                  >
-                    {t("Генератор оформления", "Artwork generator")}
-                  </Button>
-                  <ArtTools
-                    key={screen + ":" + item?.Revision}
-                    upload={canUpload ? manualBanner : undefined}
-                  />
-                  <Select
-                    ariaLabel={t("Экран бота", "Bot screen")}
-                    value={screen}
-                    onChange={(v) => {
-                      bannerScope.current++;
-                      pick(v);
-                    }}
-                    options={[
-                      ...new Set([
-                        ...Object.keys(screenNames),
-                        ...Object.keys(config.Screens),
-                      ]),
-                    ].map((k) => ({
-                      value: k,
-                      label: t(screenNames[k] || k, labels[k] || k),
-                    }))}
-                  />
-                  <label>
-                    {t("Текст ·", "Text ·")}{" "}
-                    {"{name}, {date}, {service}, {max_devices}, {extra}"}
-                    <textarea
-                      value={view.Text}
-                      maxLength={640}
-                      onChange={(e) => setScreen({ Text: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    {t("Баннер · HTTPS", "Banner · HTTPS")}
-                    <Input
-                      value={view.Image}
-                      onChange={(e) => {
-                        setScreen({
-                          Image: e.target.value.trim(),
-                          ArtScene: undefined,
-                        });
-                        setArt((old) => ({
-                          ...old,
-                          selected: { ...old.selected, [screen]: "" },
-                        }));
-                      }}
-                    />
-                  </label>
-                  <Button
-                    variant="outline"
-                    disabled={!view.Image}
-                    onClick={() =>
-                      setScreen({ ImageVersion: "refresh_" + Date.now() })
-                    }
-                  >
-                    {t(
-                      "Обновить кэш фото при публикации",
-                      "Refresh image cache on publication",
-                    )}
-                  </Button>
-                  {view.Buttons.map((v, i) => {
-                    const change = (val: Partial<typeof v>) =>
-                      setScreen({
-                        Buttons: view.Buttons.map((a, j) =>
-                          j === i ? { ...a, ...val } : a,
-                        ),
-                      });
-                    const swap = (j: number) => {
-                      const buttons = view.Buttons.slice();
-                      [buttons[i], buttons[j]] = [buttons[j], buttons[i]];
-                      setScreen({ Buttons: buttons });
-                    };
-                    return (
-                      <div key={i} className={s.card}>
-                        <div className={s.grid}>
-                          <label>
-                            {t("Кнопка", "Button")}
-                            <Input
-                              maxLength={44}
-                              value={v.Label}
-                              onChange={(e) =>
-                                change({ Label: e.target.value })
-                              }
-                            />
-                          </label>
-                          <label>
-                            {t("Действие", "Action")}
-                            <Select
-                              ariaLabel={t("Действие", "Action")}
-                              value={v.Action}
-                              options={[
-                                ...new Set([
-                                  ...Object.keys(actions),
-                                  ...Object.keys(config.Screens),
-                                ]),
-                              ].map((k) => ({
-                                value: k,
-                                label: t(actions[k] || k, labels[k] || k),
-                              }))}
-                              onChange={(Action) => {
-                                change({ Action });
-                                if (
-                                  !config.Screens[Action] &&
-                                  screenNames[Action]
-                                )
-                                  update({
-                                    Screens: {
-                                      ...config.Screens,
-                                      [screen]: {
-                                        ...view,
-                                        Buttons: view.Buttons.map((a, j) =>
-                                          j === i ? { ...a, Action } : a,
-                                        ),
-                                      },
-                                      [Action]: fresh(list.defaults).Screens[
-                                        Action
-                                      ],
-                                    },
-                                  });
-                              }}
-                            />
-                          </label>
-                        </div>
-                        <label>
-                          {t(
-                            "Значок · эмодзи, ID или «-» для скрытия",
-                            "Emoji, custom ID or “-” to hide",
-                          )}
-                          <Input
-                            value={v.Icon || ""}
-                            placeholder={
-                              config.Icons[v.Action] ||
-                              list.icons[v.Action]?.Glyph ||
-                              t("По умолчанию", "Default")
-                            }
-                            onChange={(e) => change({ Icon: e.target.value })}
-                          />
-                        </label>
-                        <label className={s.check}>
-                          <input
-                            type="checkbox"
-                            checked={v.Pair}
-                            onChange={(e) => change({ Pair: e.target.checked })}
-                          />
-                          {t("Рядом с предыдущей", "Pair with previous")}
-                        </label>
-                        <div className={s.row}>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={!i}
-                            onClick={() => swap(i - 1)}
-                          >
-                            {t("Выше", "Up")}
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={i === view.Buttons.length - 1}
-                            onClick={() => swap(i + 1)}
-                          >
-                            {t("Ниже", "Down")}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              setScreen({
-                                Buttons: view.Buttons.filter((_, j) => i !== j),
-                              })
-                            }
-                          >
-                            {t("Убрать", "Remove")}
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                  <Button
-                    variant="outline"
-                    disabled={view.Buttons.length >= 18}
-                    onClick={() =>
-                      setScreen({
-                        Buttons: [
-                          ...view.Buttons,
-                          {
-                            Label: t("Главное меню", "Main menu"),
-                            Action: "home",
-                            Icon: "",
-                            Pair: false,
-                          },
-                        ],
-                      })
-                    }
-                  >
-                    {t("Добавить кнопку", "Add button")}
-                  </Button>
-                  {["messages", "buttons"].map((group) => {
-                    const textIcons = group === "messages";
-                    return (
-                      <details key={group}>
-                        <summary>
-                          {textIcons
-                            ? t("Эмодзи в сообщениях", "Message emoji")
-                            : t("Значки на кнопках", "Button icons")}
-                        </summary>
+                  );
+                })}
+                <Button
+                  variant="outline"
+                  disabled={view.Buttons.length >= 18}
+                  onClick={() =>
+                    setScreen({
+                      Buttons: [
+                        ...view.Buttons,
+                        {
+                          Label: t("Главное меню", "Main menu"),
+                          Action: "home",
+                          Icon: "",
+                          Pair: false,
+                        },
+                      ],
+                    })
+                  }
+                >
+                  {t("Добавить кнопку", "Add button")}
+                </Button>
+                {["messages", "buttons"].map((group) => {
+                  const textIcons = group === "messages";
+                  return (
+                    <details key={group}>
+                      <summary>
+                        {textIcons
+                          ? t("Эмодзи в сообщениях", "Message emoji")
+                          : t("Значки на кнопках", "Button icons")}
+                      </summary>
+                      <p>
+                        {t(
+                          "Укажите ID кастомного эмодзи или обычный значок. Пустое поле возвращает исходный значок, минус отключает его.",
+                          "Enter a custom emoji ID or an emoji. Leave blank for the default icon or use a minus sign to hide it.",
+                        )}
+                      </p>
+                      {textIcons && (
                         <p>
                           {t(
-                            "Укажите ID кастомного эмодзи или обычный значок. Пустое поле возвращает исходный значок, минус отключает его.",
-                            "Enter a custom emoji ID or an emoji. Leave blank for the default icon or use a minus sign to hide it.",
+                            "В «О сервисе» и «Помощи» строки со ⭐️ в начале используют значки из шаблона по порядку. В Telegram оформление зависит от прав бота.",
+                            "Lines starting with ⭐️ in About and Help use the template icons in sequence. Telegram appearance depends on bot permissions.",
                           )}
                         </p>
-                        {textIcons && (
-                          <p>
-                            {t(
-                              "В «О сервисе» и «Помощи» строки со ⭐️ в начале используют значки из шаблона по порядку. В Telegram оформление зависит от прав бота.",
-                              "Lines starting with ⭐️ in About and Help use the template icons in sequence. Telegram appearance depends on bot permissions.",
-                            )}
-                          </p>
-                        )}
-                        <div className={s.grid}>
-                          {Object.entries(list.icons)
-                            .filter(
-                              ([k]) =>
-                                k !== "servers" &&
-                                k.startsWith("msg_") === textIcons,
-                            )
-                            .sort(([, a], [, b]) =>
-                              a.Name.localeCompare(b.Name, "ru"),
-                            )
-                            .map(([k, v]) => (
-                              <label key={k}>
-                                {v.Name}
-                                <Input
-                                  value={config.Icons[k] || ""}
-                                  placeholder={v.Glyph + " " + v.ID}
-                                  onChange={(e) =>
-                                    update({
-                                      Icons: {
-                                        ...config.Icons,
-                                        [k]: e.target.value,
-                                      },
-                                    })
-                                  }
-                                />
-                              </label>
-                            ))}
-                        </div>
-                      </details>
-                    );
-                  })}
-                </div>
+                      )}
+                      <div className={s.grid}>
+                        {Object.entries(list.icons)
+                          .filter(
+                            ([k]) =>
+                              k !== "servers" &&
+                              k.startsWith("msg_") === textIcons,
+                          )
+                          .sort(([, a], [, b]) =>
+                            a.Name.localeCompare(b.Name, "ru"),
+                          )
+                          .map(([k, v]) => (
+                            <label key={k}>
+                              {v.Name}
+                              <Input
+                                value={config.Icons[k] || ""}
+                                placeholder={v.Glyph + " " + v.ID}
+                                onChange={(e) =>
+                                  update({
+                                    Icons: {
+                                      ...config.Icons,
+                                      [k]: e.target.value,
+                                    },
+                                  })
+                                }
+                              />
+                            </label>
+                          ))}
+                      </div>
+                    </details>
+                  );
+                })}
               </div>
-              <div className={s.card}>
+              <div className={s.card + " " + s.botPreview}>
+                <div className={s.spread}>
+                  <h2>{t("Предпросмотр", "Preview")}</h2>
+                  <small>
+                    {dirty || !published
+                      ? t("Черновик", "Draft")
+                      : t("Опубликованная версия", "Published version")}
+                  </small>
+                </div>
                 <SectionNav
                   className={s.audience}
                   aria-label={t("Предпросмотр для", "Preview audience")}
@@ -2258,12 +2467,14 @@ function Workspace({
                     </span>
                   </div>
                 )}
-                <p>
-                  {t(
-                    "Укажите Telegram ID партнёра в тарифах. После публикации партнёр сможет открыть /partner в личном чате с ботом, создавать промокоды в ваших пределах и запрашивать вывод. Только вы отмечаете перевод оплаченным.",
-                    "Set the partner’s Telegram ID in Plans. After publication the partner can open /partner in a private chat with the bot to create promo codes within your limits and request payouts. Only you can mark a transfer as paid.",
-                  )}
-                </p>
+                {role && (
+                  <p>
+                    {t(
+                      "Укажите Telegram ID партнёра в тарифах. После публикации партнёр сможет открыть /partner в личном чате с ботом, создавать промокоды в ваших пределах и запрашивать вывод. Только вы отмечаете перевод оплаченным.",
+                      "Set the partner’s Telegram ID in Plans. After publication the partner can open /partner in a private chat with the bot to create promo codes within your limits and request payouts. Only you can mark a transfer as paid.",
+                    )}
+                  </p>
+                )}
               </div>
             </div>
           )}

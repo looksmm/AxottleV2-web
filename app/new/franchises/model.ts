@@ -379,17 +379,38 @@ export async function api<T>(
     // Older Core releases also return 422 on an unconfirmed database commit.
     if (r.status === 422 && msg === "Хранилище франшиз недоступно.")
       throw new FranchiseError(0);
-    const reason = /токен|BotFather|Telegram API/i.test(msg)
-      ? "token"
-      : /сквад|Remnawave/i.test(msg)
-        ? "squad"
-        : /домен|DNS|сертификат|HTTPS/i.test(msg)
-          ? "domain"
-          : /тариф|скидк|промокод|процент/i.test(msg)
-            ? "plans"
-            : /нод|агент/i.test(msg)
-              ? "node"
-              : "";
+    if (path === "merchant-check" || path === "bot-check") {
+      const known = [
+        "bot_identity",
+        "bot_webhook",
+        "bot_unavailable",
+        "merchant_unavailable",
+        "merchant_denied",
+        "not_configured",
+      ];
+      throw new FranchiseError(
+        r.status,
+        known.includes(v?.reason) ? v.reason : "",
+      );
+    }
+    const reason =
+      path === "merchant"
+        ? /Завершите сверку/.test(msg)
+          ? "invoices"
+          : "merchant"
+        : /webhook/i.test(msg)
+          ? "bot_webhook"
+          : /токен|BotFather|Telegram API|Другой бот/i.test(msg)
+            ? "token"
+            : /сквад|Remnawave/i.test(msg)
+              ? "squad"
+              : /домен|DNS|сертификат|HTTPS/i.test(msg)
+                ? "domain"
+                : /тариф|скидк|промокод|процент/i.test(msg)
+                  ? "plans"
+                  : /нод|агент/i.test(msg)
+                    ? "node"
+                    : "";
     throw new FranchiseError(r.status, reason);
   }
   if (v?.project !== pid) throw new FranchiseError(0);
@@ -398,5 +419,7 @@ export async function api<T>(
     (body || /^(business|payouts|overview)(\?|$)/.test(path))
   )
     throw new FranchiseError(403);
+  if (v.error || v.ok === false || v.success === false || v.accepted === false)
+    throw new FranchiseError(0);
   return v;
 }

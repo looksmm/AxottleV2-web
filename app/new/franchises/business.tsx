@@ -10,6 +10,9 @@ import {
   Wallet,
   Clock3,
   CircleDollarSign,
+  BadgeCheck,
+  CircleAlert,
+  KeyRound,
 } from "lucide-react";
 import { Button } from "@/components/new/button";
 import { Input, Textarea } from "@/components/new/input";
@@ -36,6 +39,7 @@ import {
   type Decision,
   type Payout,
 } from "./commerce";
+import type { Verification } from "./workspace";
 import { PayoutRow } from "./payouts";
 import s from "./commerce.module.css";
 
@@ -139,6 +143,55 @@ const merchants = [
   ["cryptobot", "CryptoBot"],
 ];
 
+export function ConnectionResult({
+  provider,
+  result,
+  pending,
+}: {
+  provider: string;
+  result?: Verification;
+  pending: boolean;
+}) {
+  const t = useText();
+  if (!result && !pending) return null;
+  const error = result && "error" in result ? t(...result.error) : "";
+  const time = result && "at" in result ? result.at : "";
+  const Icon = pending ? Clock3 : error ? CircleAlert : BadgeCheck;
+  return (
+    <div
+      className={s.connectionResult}
+      data-connection-result={provider}
+      data-result={pending ? "pending" : error ? "error" : "ok"}
+      role={!pending && error ? "alert" : "status"}
+    >
+      <Icon aria-hidden size={18} />
+      <div>
+        {pending
+          ? t("Проверяем доступ…", "Checking access…")
+          : error ||
+            (provider === "telegram"
+              ? t(
+                  "Telegram подтвердил бота. Webhook отключён.",
+                  "Telegram verified the bot. No webhook is active.",
+                )
+              : t(
+                  "Доступ к API подтверждён. Счёт не создавался.",
+                  "API access verified. No invoice was created.",
+                ))}
+        {!pending &&
+          !error &&
+          (time ? (
+            <time dateTime={time}>{date(time, t("ru-RU", "en-GB"))}</time>
+          ) : (
+            <small>
+              {t("При сохранении токена", "When the token was saved")}
+            </small>
+          ))}
+      </div>
+    </div>
+  );
+}
+
 function Register({
   name,
   id,
@@ -146,6 +199,9 @@ function Register({
   run,
   editing,
   onEdit,
+  result,
+  clearResult,
+  confirmed,
 }: {
   name: string;
   id: string;
@@ -153,70 +209,70 @@ function Register({
   run: Run;
   editing: string;
   onEdit: (id: string) => void;
+  result?: Verification;
+  clearResult: () => void;
+  confirmed: boolean;
 }) {
   const t = useText();
   const [shop, setShop] = useState(merchant?.Shop || "");
   const [enabled, setEnabled] = useState(!!merchant?.Enabled);
   const [hasKey, key] = useState(false);
-  const [error, fail] = useState(false);
+  const [badKey, invalid] = useState(false);
+  const [retry, requireKey] = useState(false);
   const token = useRef<HTMLInputElement>(null);
   const locked = useRef(false);
-  const [busy, wait] = useState(false);
+  const [busy, wait] = useState<"check" | "save" | "">("");
   const shopChanged = shop.trim() !== (merchant?.Shop || "");
-  const changed = shopChanged || enabled !== !!merchant?.Enabled || hasKey;
-  const blocked = busy || (!!editing && editing !== id);
+  const badShop = id === "cardlink" && !reference.test(shop.trim());
+  const required = !merchant || shopChanged || retry;
+  const changed =
+    shopChanged || enabled !== !!merchant?.Enabled || hasKey || retry;
+  const blocked = !!busy || (!!editing && editing !== id);
   const hint =
     id === "cardlink"
-      ? t(
-          "Нужны API-токен и ID магазина.",
-          "Requires an API token and shop ID.",
-        )
+      ? t("API-токен магазина Cardlink", "Cardlink shop API token")
       : id === "cryptobot"
         ? t(
-            "Токен Crypto Pay. Счёт выставляется в рублях.",
-            "Crypto Pay token. Invoices are in roubles.",
+            "Токен Crypto Pay · счета в рублях",
+            "Crypto Pay token · RUB invoices",
           )
-        : t(
-            "Используйте API-ключ кассы RollyPay.",
-            "Use the RollyPay API key.",
-          );
+        : t("API-ключ кассы RollyPay", "RollyPay API key");
   function reset() {
     if (token.current) token.current.value = "";
     key(false);
-    fail(false);
+    invalid(false);
+    requireKey(false);
     setShop(merchant?.Shop || "");
     setEnabled(!!merchant?.Enabled);
     onEdit("");
+    clearResult();
   }
   function mark(nextShop: string, isEnabled: boolean, filled: boolean) {
     onEdit(
       nextShop.trim() !== (merchant?.Shop || "") ||
         isEnabled !== !!merchant?.Enabled ||
-        filled
+        filled ||
+        retry
         ? id
         : "",
     );
-    fail(false);
+    clearResult();
   }
+  const valid = (value: string) => /^[!-~]{8,512}$/.test(value);
   async function send(check: boolean) {
-    if (blocked || locked.current) return;
+    if (blocked || locked.current || (check ? !merchant || changed : !changed))
+      return;
     const Token = token.current?.value.trim() || "";
-    if (
-      !check &&
-      ((!Token && (!merchant || shopChanged)) ||
-        (!!Token && !/^[!-~]{8,512}$/.test(Token)) ||
-        (id === "cardlink" && !reference.test(shop.trim())))
-    ) {
-      fail(true);
+    if (!check && (badShop || (Token ? !valid(Token) : required || hasKey))) {
+      invalid(!Token || !valid(Token));
       return;
     }
     locked.current = true;
-    wait(true);
+    wait(check ? "check" : "save");
     try {
-      if (!check) {
-        if (token.current) token.current.value = "";
+      if (!check && token.current) {
+        token.current.value = "";
         key(false);
-        mark(shop, enabled, false);
       }
       const ok = await run(
         check ? "merchant-check" : "merchant",
@@ -224,120 +280,207 @@ function Register({
           ? { Provider: id }
           : { Provider: id, Token, Shop: shop.trim(), Enabled: enabled },
       );
-      if (ok && !check) onEdit("");
+      if (!check && ok) onEdit("");
+      // Do not silently retry a failed replacement with the previous key.
+      if (!check && !ok && Token) requireKey(true);
     } finally {
       locked.current = false;
-      wait(false);
+      wait("");
     }
   }
   return (
     <form
       data-register={id}
-      className={s.panel}
+      data-key-state={
+        merchant ? (merchant.Enabled ? "enabled" : "disabled") : "missing"
+      }
+      className={s.panel + " " + s.register}
       autoComplete="off"
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         void send(false);
       }}
     >
-      <div className={s.line}>
-        <h2 className={s.heading}>
-          <CreditCard size={19} aria-hidden />
-          {name}
-        </h2>
-        <StatusLabel tone={merchant?.Enabled ? "ok" : "muted"}>
-          {merchant?.Enabled
-            ? t("Включена", "Enabled")
-            : merchant
-              ? t("Отключена", "Disabled")
-              : t("Нет ключа", "No key")}
-        </StatusLabel>
-      </div>
-      <p>{hint}</p>
-      {id === "cardlink" && (
-        <label>
-          {t("ID магазина", "Shop ID")}
-          <Input
-            value={shop}
-            maxLength={128}
-            required
-            disabled={blocked}
-            onChange={(e) => {
-              setShop(e.target.value);
-              mark(e.target.value, enabled, hasKey);
-            }}
-          />
-        </label>
-      )}
-      <label>
-        {merchant
-          ? t("Новый ключ для замены", "Replacement key")
-          : t("Секретный ключ", "Secret key")}
-        <Input
-          name="token"
-          autoComplete="new-password"
-          type="password"
-          maxLength={512}
-          minLength={8}
-          required={!merchant || shopChanged}
-          ref={token}
-          disabled={blocked}
-          placeholder={
-            merchant
-              ? t("Оставить прежний", "Keep existing key")
-              : t("Введите токен", "Enter token")
-          }
-          onChange={(e) => {
-            key(!!e.target.value);
-            mark(shop, enabled, !!e.target.value);
-          }}
-        />
-      </label>
-      <label className={s.check}>
-        <input
-          type="checkbox"
-          checked={enabled}
-          disabled={blocked}
-          onChange={(e) => {
-            setEnabled(e.target.checked);
-            mark(shop, e.target.checked, hasKey);
-          }}
-        />
-        {t("Принимать оплату", "Accept payments")}
-      </label>
-      {error && (
-        <p role="alert" className={s.invalid}>
-          {t(
-            "Проверьте ключ и ID магазина. Для смены магазина нужен новый ключ.",
-            "Check the key and shop ID. Changing shops requires a new key.",
-          )}
-        </p>
-      )}
-      <div className={s.actions}>
-        <Button type="submit" disabled={blocked || !changed} loading={busy}>
-          {t("Сохранить кассу", "Save provider")}
-        </Button>
-        {changed && (
-          <Button
-            type="button"
-            disabled={busy}
-            onClick={reset}
-            variant="outline"
-          >
-            {t("Сбросить", "Reset")}
-          </Button>
-        )}
+      <div className={s.meta}>
+        <div className={s.line}>
+          <h2 className={s.heading}>
+            <CreditCard size={19} aria-hidden />
+            {name}
+          </h2>
+          <StatusLabel tone={merchant?.Enabled ? "ok" : "muted"}>
+            {merchant?.Enabled
+              ? t("Включена", "Enabled")
+              : merchant
+                ? t("Отключена", "Disabled")
+                : t("Нет ключа", "No key")}
+          </StatusLabel>
+        </div>
+        <p>{hint}</p>
       </div>
       {merchant && (
-        <Button
-          type="button"
-          disabled={blocked || changed}
-          variant="outline"
-          onClick={() => send(true)}
-        >
-          {t("Проверить сохранённый ключ", "Test saved key")}
-        </Button>
+        <div className={s.keyStatus}>
+          <div className={s.heading}>
+            <KeyRound size={16} aria-hidden />
+            <b>
+              {merchant.Shop
+                ? t("Магазин · ", "Shop · ") + merchant.Shop
+                : t("Ключ сохранён", "Key saved")}
+            </b>
+          </div>
+          {confirmed && !changed && !result && (
+            <p role="status">
+              {t(
+                "Настройки сохранены. Проверьте доступ к API.",
+                "Settings saved. Test API access.",
+              )}
+            </p>
+          )}
+          <ConnectionResult
+            result={result}
+            pending={busy === "check"}
+            provider={id}
+          />
+          <Button
+            type="button"
+            data-connection-check={id}
+            disabled={blocked || changed}
+            loading={busy === "check"}
+            variant="outline"
+            onClick={() => send(true)}
+          >
+            {t("Проверить сохранённый ключ", "Test saved key")}
+          </Button>
+        </div>
       )}
+      {!merchant && result && "error" in result && (
+        <ConnectionResult result={result} pending={false} provider={id} />
+      )}
+      <div className={s.registerFields}>
+        {id === "cardlink" && (
+          <label>
+            {t("ID магазина", "Shop ID")}
+            <Input
+              value={shop}
+              required
+              invalid={badShop && changed}
+              disabled={blocked}
+              onChange={(e) => {
+                setShop(e.target.value);
+                mark(e.target.value, enabled, hasKey);
+              }}
+            />
+            {badShop && changed && (
+              <small className={s.invalid}>
+                {t(
+                  "Укажите 1–128 латинских букв, цифр, дефисов или подчёркиваний.",
+                  "Use 1–128 letters (A–Z), digits, hyphens or underscores.",
+                )}
+              </small>
+            )}
+          </label>
+        )}
+        <label>
+          {merchant
+            ? t("Новый ключ для замены", "Replacement key")
+            : t("Секретный ключ", "Secret key")}
+          <Input
+            name="token"
+            autoComplete="new-password"
+            type="password"
+            required={required}
+            invalid={badKey || (retry && !hasKey)}
+            ref={token}
+            disabled={blocked}
+            placeholder={
+              !required
+                ? t("Оставить прежний", "Keep existing key")
+                : t("Введите токен", "Enter token")
+            }
+            onChange={(e) => {
+              const value = e.target.value;
+              key(!!value);
+              invalid(!!value && !valid(value.trim()));
+              mark(shop, enabled, !!value);
+            }}
+          />
+          {badKey ? (
+            <small role="alert" className={s.invalid}>
+              {t(
+                "Нужно от 8 до 512 печатных символов ASCII без пробелов.",
+                "Use 8–512 printable ASCII characters without spaces.",
+              )}
+            </small>
+          ) : (
+            required &&
+            !hasKey &&
+            (retry || changed) &&
+            !busy && (
+              <small className={s.invalid}>
+                {retry
+                  ? t(
+                      "Замена не подтверждена. Введите ключ заново или сбросьте изменения.",
+                      "Key not confirmed. Enter it again or reset your edits.",
+                    )
+                  : shopChanged && merchant
+                    ? t(
+                        "Для смены магазина нужен новый ключ.",
+                        "Changing shops requires a new key.",
+                      )
+                    : t("Сначала введите ключ.", "Enter a key first.")}
+              </small>
+            )
+          )}
+        </label>
+      </div>
+      <div className={s.registerActions}>
+        <label className={s.check}>
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={blocked}
+            onChange={(e) => {
+              setEnabled(e.target.checked);
+              mark(shop, e.target.checked, hasKey);
+            }}
+          />
+          {t("Принимать оплату", "Accept payments")}
+        </label>
+        {changed && !busy && (
+          <p data-register-draft="">
+            {enabled
+              ? t(
+                  "После сохранения касса сразу начнёт принимать новые заказы.",
+                  "The provider will be enabled for new orders as soon as you save.",
+                )
+              : t(
+                  "После сохранения новые счета здесь не выставляются.",
+                  "After saving, this provider won't issue new invoices.",
+                )}
+          </p>
+        )}
+        <div className={s.actions}>
+          <Button
+            type="submit"
+            disabled={
+              blocked || !changed || badKey || badShop || (required && !hasKey)
+            }
+            loading={busy === "save"}
+          >
+            {t("Сохранить кассу", "Save provider")}
+          </Button>
+          {changed && (
+            <Button
+              type="button"
+              disabled={!!busy}
+              onClick={reset}
+              variant="outline"
+            >
+              {t("Сбросить", "Reset")}
+            </Button>
+          )}
+        </div>
+      </div>
     </form>
   );
 }
@@ -347,11 +490,17 @@ export function Registers({
   domain,
   run,
   onDirty,
+  checks,
+  savingProvider,
+  clearResult,
 }: {
   summary: Summary;
   domain: string;
   run: Run;
   onDirty?: (value: boolean) => void;
+  checks: Record<string, Verification>;
+  savingProvider: string;
+  clearResult: (provider: string) => void;
 }) {
   const t = useText();
   const [editing, select] = useState("");
@@ -359,28 +508,45 @@ export function Registers({
     select(id);
     onDirty?.(!!id);
   };
+  const enabled = summary.Merchants?.filter((m) => m.Enabled).length || 0;
   return (
     <div className={s.stack}>
       <section className={s.panel}>
-        <div className={s.heading}>
-          <span className={s.symbol}>
-            <LockKeyhole size={19} aria-hidden />
-          </span>
-          <div>
-            <h2>{t("Приём платежей", "Payment processing")}</h2>
-            <small>
-              {domain
-                ? "https://" + domain + "/shop"
-                : t("Укажите домен выдачи", "Set the delivery domain")}
-            </small>
+        <div className={s.line}>
+          <div className={s.heading}>
+            <span className={s.symbol}>
+              <LockKeyhole size={19} aria-hidden />
+            </span>
+            <div>
+              <h2>{t("Приём платежей", "Payment processing")}</h2>
+              <small>
+                {domain
+                  ? "https://" + domain + "/shop"
+                  : t("Укажите домен выдачи", "Set the delivery domain")}
+              </small>
+            </div>
           </div>
+          <StatusLabel tone={enabled ? "ok" : "muted"}>
+            {t("Включено касс · ", "Enabled providers · ")}
+            {enabled} / {merchants.length}
+          </StatusLabel>
         </div>
-        <p>
-          {t(
-            "Изменения вступают в силу сразу. Существующие счета проверяются и после отключения кассы.",
-            "Changes take effect immediately. Existing invoices are still checked after disabling a provider.",
-          )}
-        </p>
+        <div className={s.paymentGuide}>
+          <p>
+            <b>{t("Проверка ключа", "Testing a key")}</b>
+            {t(
+              "Сохраните ключ с выключенным приёмом оплаты, проверьте доступ и затем включите кассу.",
+              "Save a key with payments disabled, test access, then enable the provider.",
+            )}
+          </p>
+          <p>
+            <b>{t("Сохранение", "Saving settings")}</b>
+            {t(
+              "Изменения действуют сразу. После отключения кассы панель продолжит проверять уже выставленные счета.",
+              "Changes apply immediately. The panel still checks existing invoices after you disable a provider.",
+            )}
+          </p>
+        </div>
         {editing && (
           <div className={s.notice} role="status">
             {t(
@@ -400,6 +566,9 @@ export function Registers({
             run={run}
             editing={editing}
             onEdit={edit}
+            result={checks[id]}
+            confirmed={savingProvider === id}
+            clearResult={() => clearResult(id)}
           />
         ))}
       </div>

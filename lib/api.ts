@@ -1,3 +1,55 @@
+type SyncFailure = {
+  ok: false;
+  status: "partial" | "error";
+  connection_id: string;
+  failed_resources: string[];
+  nodes_count?: number;
+  config_profiles_count?: number;
+  squads_count?: number;
+  snapshot_saved?: false;
+  revision?: string;
+};
+
+// Keep only known sync results. Never attach upstream messages or payloads.
+function syncFailure(path: string, raw: unknown): SyncFailure | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const value = raw as Record<string, unknown>;
+  const match = /^\/?remnawave\/connections\/([^/]+)\/sync$/.exec(path);
+  if (
+    !match ||
+    value.ok !== false ||
+    (value.status !== "partial" && value.status !== "error") ||
+    typeof value.connection_id !== "string" ||
+    !/^[a-zA-Z0-9._-]{1,128}$/.test(value.connection_id) ||
+    value.connection_id !== match[1] ||
+    !Array.isArray(value.failed_resources) ||
+    value.failed_resources.length > 3 ||
+    !value.failed_resources.every(
+      (r: unknown) => r === "/api/nodes" || r === "/api/config-profiles" || r === "/api/internal-squads",
+    ) ||
+    (value.snapshot_saved !== undefined && value.snapshot_saved !== false)
+  )
+    return;
+  const out: SyncFailure = {
+    ok: false,
+    status: value.status,
+    connection_id: value.connection_id,
+    failed_resources: value.failed_resources,
+  };
+  if (value.snapshot_saved === false) out.snapshot_saved = false;
+  if (value.revision !== undefined) {
+    if (typeof value.revision !== "string" || !value.revision || value.revision.length > 128) return;
+    out.revision = value.revision;
+  }
+  for (const key of ["nodes_count", "config_profiles_count", "squads_count"] as const) {
+    if (value[key] !== undefined) {
+      if (typeof value[key] !== "number" || !Number.isSafeInteger(value[key]) || value[key] < 0) return;
+      out[key] = value[key];
+    }
+  }
+  return out;
+}
+
 export class APIError extends Error {
   constructor(
     message: string,
@@ -8,6 +60,7 @@ export class APIError extends Error {
     public step?: string,
     public action?: string,
     public node_id?: string,
+    public sync?: SyncFailure,
   ) {
     super(message);
   }
@@ -111,6 +164,7 @@ export async function request<T>(
         id(data?.task_id),
         safeReasons ? { reasons: safeReasons } : undefined,
         id(data?.step),id(data?.action),id(data?.node_id),
+        method === "POST" && res.status === 502 ? syncFailure(path, data) : undefined,
       );
     }
     const stamp = res.headers.get("X-Axottle-Graph-Stamp");

@@ -185,3 +185,174 @@
     align-items: flex-start;
   }
 }
+
+/* Remnawave: keep the test, snapshot and user schedule distinct. */
+.health,
+.scheduleState span {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: var(--axo-radius-sm);
+  color: var(--axo-text-muted);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: 13px;
+  font-weight: 550;
+}
+.health::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  flex: none;
+  background: currentColor;
+  border-radius: 100%;
+}
+.health[data-tone='ok'] {
+  color: var(--axo-status-ok);
+}
+.health[data-tone='bad'],
+.receipt dd[data-missing='true'] {
+  color: var(--axo-status-crit);
+}
+.scheduleState span[data-draft='true'] {
+  color: var(--axo-status-warn);
+}
+.endpoint,
+.scheduleState {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+}
+.endpoint > div {
+  flex: 1 1 270px;
+  min-width: 0;
+}
+.endpoint strong {
+  display: block;
+  font-weight: 550;
+  font-size: 16px;
+}
+.stages {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.stages > div {
+  padding: 18px;
+  border: 1px solid var(--axo-divider);
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-md);
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 12px;
+}
+.stages h3,
+.receipt strong {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.stages svg,
+.receipt svg {
+  flex: none;
+}
+.stages h3 svg {
+  color: var(--axo-text-muted);
+}
+.stages time,
+.stages strong {
+  font-size: 16px;
+  font-weight: 550;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.stages p,
+.stages time span {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.stages button {
+  margin-top: auto;
+}
+.receipt {
+  --tone: var(--axo-status-crit);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 16px;
+  border-left: 3px solid var(--tone);
+  border-radius: var(--axo-radius-md);
+  background: color-mix(in srgb, var(--tone) 8%, transparent);
+}
+.receipt[data-outcome='connected'] {
+  --tone: var(--axo-status-ok);
+}
+.receipt[data-outcome='partial'] {
+  --tone: var(--axo-status-warn);
+}
+.receipt strong svg {
+  color: var(--tone);
+}
+.receipt dl {
+  margin-top: 4px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.receipt dl div {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  background: var(--axo-surface);
+  border-radius: var(--axo-radius-sm);
+  padding: 10px 12px;
+}
+.receipt dd {
+  font-weight: 600;
+}
+.receipt dd[data-missing='true'] {
+  font-size: 13px;
+}
+.stack [data-connection-uses] .facts div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+@container (max-width:680px) {
+  .stages,
+  .receipt dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stages > div {
+    padding: 14px;
+  }
+  .stages button,
+  .endpoint button {
+    width: 100%;
+  }
+}
+@container (max-width:420px) {
+  .receipt dl div {
+    padding: 9px 10px;
+  }
+  .receipt {
+    padding: 12px;
+  }
+  .stack [data-connection-uses] .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stack [data-connection-uses] .facts div {
+    gap: 6px;
+  }
+}

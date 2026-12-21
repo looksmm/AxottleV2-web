@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { partner, validPayout } from "./commerce";
+import { partner, reference, validPayout } from "./commerce";
 import {
   api,
   FranchiseError,
@@ -10,6 +10,7 @@ import {
   type Item,
   type List,
   type Overview,
+  type Payload,
   type Preview,
   type Report,
   type Summary,
@@ -83,6 +84,9 @@ export function readItem(x: Item, pid: string) {
       count(x.Published) &&
       x.Published <= x.Revision &&
       typeof x.Running === "boolean" &&
+      (x.HasToken == null || typeof x.HasToken === "boolean") &&
+      (x.Username == null ||
+        (text(x.Username) && /^[A-Za-z0-9_]{0,64}$/.test(x.Username))) &&
       (x.Last == null || text(x.Last)) &&
       text(x.Draft?.Name),
   );
@@ -167,8 +171,14 @@ export function readSummary(v: { summary: Summary }, id: string) {
       summaryFields(s) &&
       rows(
         s.Merchants,
-        (m) => text(m.Provider) && typeof m.Enabled === "boolean",
+        (m) =>
+          ["cardlink", "rollypay", "cryptobot"].includes(m.Provider) &&
+          typeof m.Enabled === "boolean" &&
+          text(m.Shop) &&
+          (m.Provider === "cardlink" ? reference.test(m.Shop) : m.Shop === ""),
       ) &&
+      new Set(s.Merchants?.map((m) => m.Provider)).size ===
+        (s.Merchants?.length || 0) &&
       rows(s.Payouts, validPayout),
   );
   return s;
@@ -212,17 +222,72 @@ export function readCatalog(v: { catalog: Catalog }) {
   check(c && rows(c.Internal, valid) && rows(c.External, valid));
   return { Internal: c.Internal || [], External: c.External || [] };
 }
+export const validBotToken = (value: string) =>
+  /^[0-9]{5,16}:[A-Za-z0-9_-]{30,80}$/.test(value.trim());
+export type Verification = { at: string } | { error: [string, string] };
+export function verifiedAt(
+  reply: Payload,
+  pid: string,
+  item: Item,
+  provider: string,
+) {
+  const at = reply.checked_at;
+  check(
+    reply.project === pid &&
+      reply.canBill === true &&
+      reply.accepted === true &&
+      !reply.error &&
+      reply.ok !== false &&
+      reply.success !== false &&
+      reply.ID === item.ID &&
+      reply.Revision === item.Revision &&
+      reply.Provider === provider &&
+      typeof at === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(
+        at,
+      ) &&
+      Date.parse(at) > 0 &&
+      new Date(at.slice(0, 10)).toISOString().slice(0, 10) === at.slice(0, 10),
+  );
+  return at;
+}
+export function checkMerchant(
+  previous: Item,
+  latest: Item | undefined,
+  summary: Summary,
+  input: Payload,
+) {
+  const saved = summary.Merchants?.find((m) => m.Provider === input.Provider);
+  check(
+    latest?.ID === previous.ID &&
+      !latest.Deleting &&
+      latest.Revision === previous.Revision + 1 &&
+      summary.ID === previous.ID &&
+      saved &&
+      saved.Enabled === input.Enabled &&
+      saved.Shop === input.Shop,
+  );
+  return latest;
+}
 export function checkReply(
   action: string,
   v: Item,
   pid: string,
   previous?: Item,
+  tokenSent = false,
 ) {
   const x = readItem(v, pid);
   check(
     (previous ? previous.ID === x.ID : action === "save") &&
       x.Revision === (previous?.Revision || 0) + (action === "bind" ? 0 : 1),
   );
+  if (action === "publish" || tokenSent)
+    check(x.HasToken === true && !!x.Username);
+  if (action === "save")
+    check(
+      x.Running === !!previous?.Running &&
+        x.Published === (previous?.Published || 0),
+    );
   if (action === "publish") check(x.Running && x.Published === x.Revision);
   if (action === "pause") check(!x.Running);
   if (action === "bind") check(x.Bound);
@@ -316,6 +381,12 @@ export function useReading<T, R>(
     failed: !!current?.failed,
     loading: enabled && !current,
     retry: () => retry((n) => n + 1),
+    seed: (nextVersion: string, data: R) =>
+      store({
+        key: JSON.stringify([pid, path, nextVersion, attempt]),
+        data,
+        failed: false,
+      }),
   };
 }
 
@@ -385,6 +456,46 @@ export function message(e: unknown, t: Text) {
     return t(
       "Версия изменилась. Сверьте настройки перед повтором.",
       "Version changed. Check the latest settings before retrying.",
+    );
+  if (e.reason === "invoices")
+    return t(
+      "Завершите сверку выставленных счетов перед заменой ключа.",
+      "Reconcile outstanding invoices before replacing the key.",
+    );
+  if (e.reason === "merchant")
+    return t(
+      "Проверьте ключ и ID магазина. Убедитесь, что они не привязаны к другой франшизе.",
+      "Check the key and shop ID. Make sure another franchise is not using them.",
+    );
+  if (e.reason === "bot_webhook")
+    return t(
+      "У бота подключён webhook. Отключите его в прежней интеграции, чтобы панель могла получать сообщения.",
+      "A webhook is active. Disconnect it from the previous integration so the panel can receive messages.",
+    );
+  if (e.reason === "bot_identity")
+    return t(
+      "Telegram не подтвердил привязку бота. Проверьте токен этого бота в BotFather.",
+      "Telegram could not verify the linked bot. Check its token in BotFather.",
+    );
+  if (e.reason === "bot_unavailable")
+    return t(
+      "Telegram не подтвердил доступ. Проверьте токен в BotFather или повторите попытку позже.",
+      "Telegram could not confirm access. Check the token in BotFather or try again later.",
+    );
+  if (e.reason === "merchant_denied")
+    return t(
+      "Касса не подтвердила доступ. Проверьте сохранённый ключ и его права.",
+      "The provider did not grant access. Check the saved key and its permissions.",
+    );
+  if (e.reason === "merchant_unavailable")
+    return t(
+      "Не удалось подтвердить ответ кассы. Повторите проверку позже.",
+      "The provider is unavailable. Try again later.",
+    );
+  if (e.reason === "not_configured")
+    return t(
+      "Нет сохранённых данных для проверки. Обновите настройки.",
+      "No saved credentials to test. Refresh your settings.",
     );
   if (e.reason === "token")
     return t(
