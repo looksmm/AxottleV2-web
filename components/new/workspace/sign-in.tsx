@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Copy, KeyRound, RefreshCw, Send, UserRound } from "lucide-react";
+import { ArrowUpRight, Check, Copy, KeyRound, RefreshCw, Send, UserRound } from "lucide-react";
 import { APIError, request } from "@/lib/api";
 import { useSession, useText } from "@/lib/state";
 import { SectionIntro } from "../section-intro";
@@ -10,10 +10,38 @@ import { Button } from "../button";
 import { FormField, Input } from "../input";
 import { InlineLoader } from "../state";
 import { operationsAccess } from "../operations/access.cjs";
-import { authorizationURL, changeRequest, parseSignIn, providerIssue, unchanged, type Change, type SignIn } from "./sign-in-model";
+import {
+  AccountChanged,
+  accountSnapshot,
+  authorizationURL,
+  changeRequest,
+  matchesChange,
+  mayConfigure,
+  originFor,
+  parseSignIn,
+  providerIssue,
+  sameSnapshot,
+  unchanged,
+  type Change,
+  type SignIn,
+  type Snapshot,
+} from "./sign-in-model";
 import s from "./sign-in.module.css";
 
 const endpoint = "workspace/telegram";
+type Draft = { client: string; secret: string; base: SignIn };
+type Message =
+  | "account"
+  | "access"
+  | "rejected"
+  | "retry"
+  | "unconfirmed"
+  | "unavailable"
+  | "changed"
+  | "linked"
+  | "unlinked"
+  | "saved"
+  | "linkFailed";
 
 function returnedFromTelegram() {
   const url = new URL(location.href);
@@ -26,122 +54,232 @@ function returnedFromTelegram() {
 }
 
 function Status({ on, label }: { on: boolean; label: string }) {
-  return <span className={s.status} data-on={on}>{label}</span>;
+  return (
+    <span className={s.status} data-on={on}>
+      {label}
+    </span>
+  );
 }
 
-export function SignInPanel() {
+function Result({ code }: { code: Message }) {
   const t = useText();
-  const { me, can } = useSession();
-  const [data, setData] = useState<SignIn | null>(null);
+  const success = ["saved", "linked", "unlinked"].includes(code);
+  const messages: Record<Message, string> = {
+    account: t("Аккаунт изменился. Перезагрузите страницу.", "Account changed. Reload this page."),
+    access: t("Доступ к настройкам входа закрыт.", "Access to sign-in settings was denied."),
+    rejected: t(
+      "Действие отклонено. Обновите данные и проверьте пароль, права и свежий код 2FA.",
+      "Action denied. Refresh and check your permissions, password and a fresh 2FA code.",
+    ),
+    retry: t("Слишком много попыток. Попробуйте позже.", "Too many attempts. Try later."),
+    unconfirmed: t(
+      "Результат не подтверждён. Обновите данные и сверьте состояние перед повтором.",
+      "Change unconfirmed. Refresh and check the current status before retrying.",
+    ),
+    unavailable: t(
+      "Не удалось загрузить настройки. Обновите данные.",
+      "Could not load settings. Refresh the page data.",
+    ),
+    changed: t(
+      "Настройки изменились. Проверьте текущие значения.",
+      "Settings changed. Review the current values.",
+    ),
+    linked: t("Telegram привязан.", "Telegram linked."),
+    unlinked: t("Привязка снята.", "Telegram unlinked."),
+    saved: t("Настройки входа сохранены.", "Sign-in settings saved."),
+    linkFailed: t(
+      "Привязку не удалось подтвердить. Проверьте аккаунт и повторите.",
+      "Could not confirm the link. Check your account and retry.",
+    ),
+  };
+  return (
+    <p
+      className={success ? s.notice : s.alert}
+      data-sign-in-notice={code}
+      role={success ? "status" : "alert"}
+    >
+      {messages[code]}
+    </p>
+  );
+}
+
+// A session change invalidates both the typed key and any pending confirmation.
+export function SignInPanel() {
+  const { me } = useSession();
+  const owner = mayConfigure(me);
+  return <Methods key={JSON.stringify([me?.id, owner])} id={me?.id ?? ""} owner={owner} />;
+}
+
+function Methods({ id, owner }: { id: string; owner: boolean }) {
+  const t = useText();
+  const { can } = useSession();
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, fail] = useState("");
-  const [info, note] = useState("");
+  const [message, notify] = useState<Message | null>(null);
   const [action, ask] = useState<Change | null>(null);
-  const [client, setClient] = useState("");
-  const [secret, setSecret] = useState("");
-  const [copy, setCopy] = useState("");
-  const active = useRef<AbortController | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const active = useRef<{ ctrl: AbortController; probe: boolean } | null>(null);
   const callback = useRef<string | null>(null);
-  const ready = !!data?.enabled && !!data.callback;
-  const dirty = client !== data?.client_id || secret !== "";
+  const data = snapshot?.settings;
+  const client = draft?.client ?? data?.client_id ?? "";
+  const secret = draft?.secret ?? "";
+  const ready = !!data?.enabled && !!data.configured && !!data.callback;
+  const dirty = !!draft;
+  const conflict = !!(draft && data && !unchanged(draft.base, data));
   const issue = data && providerIssue(data, client, secret);
+  const noPassword = snapshot?.password === false;
   const titles = {
     link: t("Привязать Telegram", "Link Telegram"),
     unlink: t("Отвязать Telegram", "Unlink Telegram"),
     enable: data?.enabled ? t("Сохранить настройки", "Save changes") : t("Включить вход", "Enable sign-in"),
     disable: t("Отключить вход", "Disable sign-in"),
   };
-  const hints = {
-    link: t("После подтверждения выберите свой аккаунт в Telegram.", "After confirming, choose your own account in Telegram."),
-    unlink: t("Для следующего входа используйте пароль панели.", "Use your panel password next time you sign in."),
-    enable: data?.configured && client !== data.client_id
-      ? t("После смены Client ID пользователям нужно снова привязать Telegram.", "After changing the Client ID, users will have to link Telegram again.")
-      : t("Настройки входа изменятся для всех пользователей панели.", "This change applies to everyone on the panel."),
-    disable: t("Все пользователи будут входить по паролю. Ключ и привязки сохранятся.",
-      "Everyone will sign in with a password. Credentials and bindings will be retained."),
-  };
-
-  function reset(next: SignIn | null) {
-    setData(next);
-    setClient(next?.client_id ?? "");
-    setSecret("");
-    setCopy("");
-    ask(null);
+  function edit(nextClient: string, nextSecret: string) {
+    if (!data?.can_manage || busy || conflict) return;
+    setDraft(
+      nextClient === data.client_id && !nextSecret
+        ? null
+        : { client: nextClient, secret: nextSecret, base: data },
+    );
+    notify(null);
   }
-
-  async function sync(change?: Change, password = "", totp = "") {
-    if (active.current) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
-    active.current = controller;
-    setBusy(true);
-    fail("");
-    note("");
+  async function sync(change?: Change, password = "", totp = "", probe = false) {
+    if (active.current) {
+      if (!active.current.probe || probe) return;
+      active.current.ctrl.abort();
+    }
+    if (
+      change &&
+      (!snapshot ||
+        conflict ||
+        noPassword ||
+        !password ||
+        (snapshot.totp === true && !totp) ||
+        (totp && !/^[0-9]{6}$/.test(totp)))
+    )
+      return;
+    const ctrl = new AbortController();
+    active.current = { ctrl, probe };
+    if (!probe) {
+      setBusy(true);
+      notify(null);
+    }
     let sent = false;
-    try {
-      const options = { project: "", signal };
-      const [snapshot, account] = await Promise.all([
-        request<unknown>(endpoint, options), request<{ id: string }>("auth/me", options),
-      ]);
-      if (controller.signal.aborted) return;
-      if (!me?.id || account?.id !== me.id) {
-        reset(null);
-        fail(t("Аккаунт изменился. Перезагрузите страницу.", "Account changed. Reload this page."));
-        return;
+    let acknowledged = false;
+    const options = () => ({
+      project: "",
+      signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(15000)]),
+    });
+    async function read(): Promise<Snapshot> {
+      // Either read may revoke access. Clear sensitive controls as soon as the
+      // first restriction arrives, even if the other endpoint is still busy.
+      function restrict(manage: boolean, password?: boolean) {
+        if (ctrl.signal.aborted || !snapshot) return;
+        if (
+          (!manage && snapshot.settings.can_manage) ||
+          (password === false && snapshot.password !== false)
+        ) {
+          setDraft(null);
+          ask(null);
+          setSnapshot(null);
+          notify(null);
+        }
       }
-      const current = parseSignIn(snapshot);
+      const [settings, account] = await Promise.all([
+        request<unknown>(endpoint, options()).then((raw) => {
+          const provider = parseSignIn(raw);
+          restrict(provider.can_manage);
+          return provider;
+        }),
+        request<unknown>("auth/me", options()).then((raw) => {
+          const actor = accountSnapshot(raw, id);
+          restrict(actor.manage, actor.password);
+          return actor;
+        }),
+      ]);
+      if (!owner || !account.manage) settings.can_manage = false;
+      return { settings, password: account.password, totp: account.totp };
+    }
+    function apply(next: Snapshot) {
+      setSnapshot(next);
+      if (!next.settings.can_manage || next.password === false || !next.settings.callback) setDraft(null);
+    }
+    try {
+      const fresh = await read();
+      if (ctrl.signal.aborted) return;
+      const current = fresh.settings;
       if (!change) {
-        reset(current);
-        if (callback.current === "linked" && current.linked) note(t("Telegram привязан.", "Telegram linked."));
-        else if (callback.current) fail(t("Привязку не удалось подтвердить. Проверьте аккаунт и повторите.", "Could not confirm the link. Check your account and retry."));
+        apply(fresh);
+        if (snapshot && !sameSnapshot(snapshot, fresh)) {
+          ask(null);
+          notify("changed");
+        }
+        if (callback.current)
+          notify(callback.current === "linked" && current.linked ? "linked" : "linkFailed");
         callback.current = null;
         return;
       }
       const payload = changeRequest(change, current, client, secret);
-      if (!data || !unchanged(data, current) || !payload) {
-        reset(current);
-        fail(t("Настройки изменились. Проверьте их ещё раз.", "Settings changed. Review them before continuing."));
+      if (!snapshot || !sameSnapshot(snapshot, fresh) || !payload || fresh.password === false) {
+        apply(fresh);
+        ask(null);
+        notify("changed");
         return;
       }
       sent = true;
       const reply = await request<Record<string, unknown>>(endpoint + payload.path, {
-        ...options, method: "POST", body: { ...payload.fields, password, totp_code: totp },
+        ...options(),
+        method: "POST",
+        body: { ...payload.fields, password, totp_code: totp },
       });
-      if (controller.signal.aborted) return;
+      if (ctrl.signal.aborted) return;
+      acknowledged = true;
+      ask(null);
+      setDraft(null);
       if (change === "link") {
-        reset(null);
-        location.assign(authorizationURL(reply.url));
+        const url = authorizationURL(reply.url, current);
+        setSnapshot(null);
+        location.assign(url);
         return;
       }
-      if (change === "unlink") {
-        if (reply.linked !== false) throw Error("unconfirmed");
-        reset({ ...current, linked: false });
-        note(t("Привязка снята.", "Telegram unlinked."));
-      } else {
-        const updated = parseSignIn(reply);
-        if (updated.enabled !== (change === "enable") ||
-          (updated.enabled && (!updated.configured || updated.client_id !== client))) throw Error("unconfirmed");
-        reset(updated);
-        note(t("Настройки входа сохранены.", "Sign-in settings saved."));
-      }
+      const expected = change === "unlink" ? { ...current, linked: false } : parseSignIn(reply);
+      if (
+        (change === "unlink" && reply.linked !== false) ||
+        !matchesChange(change, current, expected, client)
+      )
+        throw Error();
+      const verified = await read();
+      if (ctrl.signal.aborted) return;
+      if (!unchanged(expected, verified.settings)) throw Error();
+      apply(verified);
+      notify(change === "unlink" ? "unlinked" : "saved");
     } catch (e) {
-      if (controller.signal.aborted) return;
+      if (ctrl.signal.aborted) return;
       const status = e instanceof APIError ? e.status : 0;
-      reset(null);
-      if (status === 401 || status === 403) {
-        fail(sent ? t("Действие отклонено. Обновите данные и проверьте пароль, права и свежий код 2FA.",
-          "Action denied. Refresh and check your permissions, password and a fresh 2FA code.")
-          : t("Доступ к настройкам входа закрыт.", "Access to sign-in settings was denied."));
-      } else if (status === 429) {
-        fail(t("Слишком много попыток. Попробуйте позже.", "Too many attempts. Try later."));
-      } else {
-        fail(sent ? t("Результат не подтверждён. Обновите данные перед повтором.", "Unconfirmed change. Refresh before retrying.")
-          : t("Не удалось загрузить настройки. Попробуйте ещё раз.", "Could not load settings. Try again."));
-      }
+      // Do not retain a provider secret across an operation with unknown outcome or access.
+      setDraft(null);
+      ask(null);
+      setSnapshot(null);
+      notify(
+        e instanceof AccountChanged
+          ? "account"
+          : acknowledged
+            ? "unconfirmed"
+            : status === 401 || status === 403
+              ? sent
+                ? "rejected"
+                : "access"
+              : status === 429
+                ? "retry"
+                : sent
+                  ? "unconfirmed"
+                  : "unavailable",
+      );
     } finally {
-      if (active.current === controller) {
+      if (active.current?.ctrl === ctrl) {
+        ctrl.abort();
         active.current = null;
-        setBusy(false);
+        if (!probe) setBusy(false);
       }
     }
   }
@@ -150,104 +288,456 @@ export function SignInPanel() {
     callback.current ??= returnedFromTelegram();
     void sync();
     return () => {
-      active.current?.abort();
+      active.current?.ctrl.abort();
       active.current = null;
     };
-  }, [me?.id]);
+  }, []);
+  useEffect(() => {
+    if (!snapshot) return;
+    const check = () => {
+      if (!document.hidden) void sync(undefined, "", "", true);
+    };
+    document.addEventListener("visibilitychange", check);
+    const timer = action || dirty ? setInterval(check, 30000) : undefined;
+    return () => {
+      document.removeEventListener("visibilitychange", check);
+      clearInterval(timer);
+    };
+  }, [snapshot, action, dirty]);
 
-  async function copyAddress(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopy(t("Скопировано", "Copied"));
-    } catch {
-      setCopy(t("Выделите адрес и скопируйте вручную.", "Select and copy the address manually."));
-    }
-  }
+  const personal = data?.linked ? "unlink" : "link";
+  const hints = {
+    link: t(
+      "Подтвердите пароль панели и выберите аккаунт в Telegram в течение 5 минут.",
+      "Confirm your panel password and choose your account in Telegram within 5 minutes.",
+    ),
+    unlink: t(
+      "Следующий вход в панель потребует пароль. Другие аккаунты сохранят свои привязки.",
+      "Use your password next time you sign in. Other accounts keep their links.",
+    ),
+    disable: t(
+      "Вход через Telegram станет недоступен для всех. Панель сохранит ключ и привязки.",
+      "Telegram sign-in will be unavailable to everyone. The panel will keep the key and account links.",
+    ),
+    enable:
+      data?.configured && client !== data.client_id
+        ? t(
+            "После смены Client ID пользователям нужно снова привязать Telegram.",
+            "After changing the Client ID, users will have to link Telegram again.",
+          )
+        : t(
+            "Настройки входа изменятся для всех пользователей панели.",
+            "This change applies to everyone on the panel.",
+          ),
+  };
   return (
-    <section className={s.root} data-engine-screen="auth" data-sign-in={data ? "ready" : error ? "error" : "loading"}>
-      <SectionIntro compact nested art="key" title={t("Способы входа", "Sign-in methods")}
-        description={t("Вход по паролю остаётся доступным. Если включена 2FA, для входа через Telegram тоже нужен код.",
-          "Password sign-in stays available. If you use 2FA, Telegram sign-in also requires a code.")}
-        actions={<Button variant="outline" type="button" disabled={busy || (!!data && dirty)}
-          onClick={() => void sync()} leftIcon={<RefreshCw size={15} />}>{t("Обновить", "Refresh")}</Button>} />
-      {error && <p className={s.alert} role="alert">{error}</p>}
-      {info && <p className={s.notice} role="status">{info}</p>}
-      {!data && !error && <InlineLoader />}
-      {data && (
-        <div className={s.columns}>
+    <section
+      className={s.root}
+      data-engine-screen="auth"
+      data-sign-in={data ? "ready" : message ? "error" : "loading"}
+      data-settings-dirty={dirty}
+    >
+      <SectionIntro
+        compact
+        nested
+        art="key"
+        title={t("Способы входа", "Sign-in methods")}
+        description={t(
+          "Свяжите свой аккаунт с Telegram. Если у вас включена 2FA, после Telegram понадобится код.",
+          "Link your Telegram account. If two-factor authentication is enabled, you’ll also need your code.",
+        )}
+        actions={
+          <Button
+            variant="outline"
+            type="button"
+            disabled={busy || !!action}
+            onClick={() => void sync()}
+            leftIcon={<RefreshCw size={15} aria-hidden />}
+          >
+            {t("Обновить", "Refresh")}
+          </Button>
+        }
+      />
+      {message && <Result code={message} />}
+      {!data && !message && <InlineLoader />}
+      {snapshot && data && (
+        <div className={s.columns} data-managed={data.can_manage}>
           <div className={s.personal}>
             <section className={s.card} data-binding={data.linked ? "linked" : "unlinked"}>
-              <header><h3><UserRound />{t("Мой Telegram", "My Telegram")}</h3>
-                <Status on={data.linked} label={data.linked ? t("Привязан", "Linked") : t("Не привязан", "Not linked")} />
+              <header>
+                <h3>
+                  <UserRound aria-hidden />
+                  {t("Мой Telegram", "My Telegram")}
+                </h3>
+                <Status
+                  on={data.linked}
+                  label={data.linked ? t("Привязан", "Linked") : t("Не привязан", "Not linked")}
+                />
               </header>
-              <p>{!ready ? t("Вход через Telegram сейчас недоступен для этой панели.", "Telegram sign-in is unavailable on this panel.")
-                : data.linked ? t("Аккаунт можно использовать для входа в панель.", "You can sign in with your linked account.")
-                : t("Подтвердите пароль панели и выберите аккаунт Telegram.", "Confirm your panel password and choose your Telegram account.")}</p>
-              {(ready || data.linked) && <Button variant={data.linked ? "outline" : "primary"} disabled={busy || dirty}
-                onClick={() => ask(data.linked ? "unlink" : "link")}>{data.linked ? titles.unlink : titles.link}</Button>}
-              {dirty && <p>{t("Сначала сохраните или сбросьте изменения входа.", "First save or discard your sign-in changes.")}</p>}
+              <dl className={s.methods}>
+                <div data-signin-method="password">
+                  <dt>{t("Пароль панели", "Panel password")}</dt>
+                  <dd>
+                    {snapshot.password === undefined
+                      ? t("Нет данных", "Unknown")
+                      : snapshot.password
+                        ? t("Задан", "Set")
+                        : t("Не задан", "Not set")}
+                  </dd>
+                </div>
+                <div data-signin-method="totp">
+                  <dt>2FA</dt>
+                  <dd>
+                    {snapshot.totp === undefined
+                      ? t("Нет данных", "Unknown")
+                      : snapshot.totp
+                        ? t("Включена", "Enabled")
+                        : t("Выключена", "Off")}
+                  </dd>
+                </div>
+                <div data-signin-method="telegram">
+                  <dt>{t("Вход через Telegram", "Telegram sign-in")}</dt>
+                  <dd>
+                    {!ready
+                      ? t("Недоступен", "Unavailable")
+                      : data.linked
+                        ? t("Доступен", "Available")
+                        : t("Нужна привязка", "Link required")}
+                  </dd>
+                </div>
+              </dl>
+              <p>
+                {noPassword
+                  ? t(
+                      "Для подтверждения действий нужен пароль панели. Проверьте настройки в профиле.",
+                      "Set a panel password in your profile to confirm changes.",
+                    )
+                  : dirty
+                    ? t(
+                        "Чтобы изменить привязку, сохраните или сбросьте правки для всей панели.",
+                        "Save or discard the panel settings before changing your link.",
+                      )
+                    : !ready
+                      ? data.linked
+                        ? t(
+                            "Привязка сохранена. Пока вход через Telegram отключён, используйте пароль.",
+                            "Your account is still linked. Use your password while Telegram sign-in is unavailable.",
+                          )
+                        : data.can_manage
+                          ? t(
+                              "Сначала настройте и включите Telegram для панели.",
+                              "Set up and enable Telegram for the panel first.",
+                            )
+                          : t(
+                              "Обратитесь к администратору панели, чтобы включить вход через Telegram.",
+                              "Ask your panel administrator to enable Telegram sign-in.",
+                            )
+                      : data.linked
+                        ? t(
+                            "Вы можете выбрать Telegram на странице входа.",
+                            "You can choose Telegram on the sign-in page.",
+                          )
+                        : t(
+                            "Подтвердите пароль панели и выберите аккаунт Telegram.",
+                            "Confirm your panel password and choose your Telegram account.",
+                          )}
+              </p>
+              {(ready || data.linked) && (
+                <Button
+                  variant={data.linked ? "outline" : "primary"}
+                  type="button"
+                  disabled={busy || dirty || noPassword}
+                  onClick={() => ask(personal)}
+                >
+                  {titles[personal]}
+                </Button>
+              )}
             </section>
-            <nav className={s.links}>
-              <a href="/new/profile"><KeyRound />{t("Пароль и 2FA", "Password and 2FA")}<ArrowUpRight /></a>
-              {operationsAccess(can).telegram &&
-                <a href="/new/settings?tab=telegram"><Send />{t("Уведомления Telegram", "Telegram alerts")}<ArrowUpRight /></a>}
+            <nav className={s.links} aria-label={t("Связанные настройки", "Related settings")}>
+              <a href="/new/profile">
+                <KeyRound aria-hidden />
+                {t("Пароль и 2FA", "Password and 2FA")}
+                <ArrowUpRight aria-hidden />
+              </a>
+              {operationsAccess(can).telegram && (
+                <a href="/new/settings?tab=telegram">
+                  <Send aria-hidden />
+                  {t("Уведомления Telegram", "Telegram alerts")}
+                  <ArrowUpRight aria-hidden />
+                </a>
+              )}
             </nav>
           </div>
-          {data.can_manage && <section className={s.card} data-provider-login={ready ? "on" : "off"}>
-            <header><h3><Send />{t("Вход для всей панели", "Panel-wide sign-in")}</h3>
-              <Status on={ready} label={ready ? t("Включён", "Enabled") : t("Выключен", "Disabled")} />
-            </header>
-            {data.callback ? <>
-              <div className={s.endpoint}>
-                <strong>{t("Адрес возврата", "Callback URL")}</strong>
-                <p>{t("В разделе Web Login бота BotFather добавьте адрес панели и ссылку ниже.",
-                  "Add the panel address and this callback URL in BotFather under Web Login.")}</p>
-                <code>{data.callback}</code>
-                <Button type="button" variant="outline" size="sm" onClick={() => copyAddress(data.callback)}
-                  leftIcon={<Copy size={14} />}>{t("Скопировать адрес", "Copy address")}</Button>
-                {copy && <p role="status">{copy}</p>}
+          {data.can_manage && (
+            <section
+              className={s.card}
+              data-provider-login={ready ? "on" : "off"}
+              data-provider-draft={conflict ? "conflict" : dirty ? "dirty" : "clean"}
+            >
+              <header>
+                <h3>
+                  <Send aria-hidden />
+                  {t("Вход для всей панели", "Panel-wide sign-in")}
+                </h3>
+                <Status
+                  on={ready}
+                  label={
+                    ready
+                      ? t("Включён", "Enabled")
+                      : data.enabled
+                        ? t("Недоступен", "Unavailable")
+                        : t("Выключен", "Disabled")
+                  }
+                />
+              </header>
+              {data.callback ? (
+                <>
+                  <div className={s.step}>
+                    <h4>
+                      <span>1</span>
+                      {t("Адреса для BotFather", "BotFather URLs")}
+                    </h4>
+                    <p>
+                      {t(
+                        "В разделе Web Login укажите адрес панели и адрес возврата.",
+                        "Enter the panel origin and callback URL in Web Login.",
+                      )}
+                    </p>
+                    <div className={s.addresses} key={data.callback}>
+                      <Address value={originFor(data.callback)} kind="origin" />
+                      <Address value={data.callback} kind="callback" />
+                    </div>
+                  </div>
+                  <div className={s.step}>
+                    <h4>
+                      <span>2</span>
+                      {t("Ключи входа", "Sign-in credentials")}
+                    </h4>
+                    <div className={s.fields}>
+                      <FormField label="Client ID" htmlFor="signin-client">
+                        <Input
+                          id="signin-client"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          disabled={busy || noPassword || conflict}
+                          value={client}
+                          onChange={(e) => edit(e.target.value.trim(), secret)}
+                          invalid={dirty && issue === "client"}
+                          aria-describedby="signin-help"
+                        />
+                      </FormField>
+                      <FormField label="Client Secret" htmlFor="signin-secret">
+                        <Input
+                          id="signin-secret"
+                          type="password"
+                          autoComplete="new-password"
+                          value={secret}
+                          disabled={busy || noPassword || conflict}
+                          onChange={(e) => edit(client, e.target.value)}
+                          invalid={dirty && issue === "secret"}
+                          aria-describedby="signin-help"
+                        />
+                      </FormField>
+                    </div>
+                    <p className={s.help} id="signin-help" aria-live="polite">
+                      {issue === "client"
+                        ? t("Client ID содержит от 4 до 24 цифр.", "Client ID must be 4 to 24 digits.")
+                        : issue === "secret"
+                          ? t(
+                              "Укажите ключ для этого Client ID. Минимум 16 байт без пробелов.",
+                              "Enter the key for this Client ID. At least 16 bytes without spaces.",
+                            )
+                          : secret
+                            ? t(
+                                "Новый ключ заменит сохранённый после подтверждения.",
+                                "The new key will be stored after confirmation.",
+                              )
+                            : t(
+                                "Ключ сохранён. Оставьте поле пустым, чтобы использовать его снова.",
+                                "Key stored. Leave blank to keep it.",
+                              )}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <p className={s.prompt}>
+                  {t(
+                    "Укажите публичный HTTPS-адрес панели в AXOTTLE_PUBLIC_URL.",
+                    "Set the public HTTPS address in AXOTTLE_PUBLIC_URL.",
+                  )}
+                </p>
+              )}
+              {dirty && (
+                <div className={s.prompt} role="status">
+                  <strong>
+                    {conflict
+                      ? t("Настройки изменились в другой вкладке.", "Settings changed elsewhere.")
+                      : t("Изменения не сохранены", "Unsaved changes")}
+                  </strong>
+                  {data.client_id && (
+                    <div>
+                      {t("Действующий Client ID", "Current client ID")} · {data.client_id}
+                    </div>
+                  )}
+                  {conflict
+                    ? t(
+                        "Сбросьте правки и проверьте новые настройки.",
+                        "Discard edits to review the updated settings.",
+                      )
+                    : data.configured && client !== data.client_id && hints.enable}
+                </div>
+              )}
+              <div className={s.actions}>
+                {data.callback && (
+                  <Button
+                    type="button"
+                    disabled={busy || noPassword || !!issue || conflict || (data.enabled && !dirty)}
+                    onClick={() => ask("enable")}
+                  >
+                    {titles.enable}
+                  </Button>
+                )}
+                {dirty ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => {
+                      setDraft(null);
+                      notify(null);
+                    }}
+                  >
+                    {t("Сбросить", "Discard")}
+                  </Button>
+                ) : (
+                  data.enabled && (
+                    <Button
+                      type="button"
+                      disabled={busy || noPassword}
+                      variant="outline"
+                      onClick={() => ask("disable")}
+                    >
+                      {titles.disable}
+                    </Button>
+                  )
+                )}
               </div>
-              <FormField label="Client ID" htmlFor="signin-client">
-                <Input id="signin-client" inputMode="numeric" autoComplete="off" disabled={busy}
-                  value={client} onChange={(e) => { setClient(e.target.value.trim()); note(""); }} />
-              </FormField>
-              <FormField label="Client Secret" htmlFor="signin-secret">
-                <Input id="signin-secret" type="password" autoComplete="new-password" value={secret}
-                  disabled={busy} onChange={(e) => { setSecret(e.target.value); note(""); }} />
-              </FormField>
-              <p className={s.help} aria-live="polite">{issue === "client" ? t("Client ID содержит от 4 до 24 цифр.", "Client ID must be 4 to 24 digits.")
-                : issue === "secret" ? t("Укажите ключ для этого Client ID. Минимум 16 байт без пробелов.", "Enter the key for this Client ID. At least 16 bytes without spaces.")
-                : secret ? t("Новый ключ ещё не сохранён.", "New key not saved yet.")
-                : t("Оставьте поле пустым, чтобы использовать сохранённый ключ.", "Key stored. Leave blank to keep it.")}</p>
-            </> : <p>{t("Укажите публичный HTTPS-адрес панели в AXOTTLE_PUBLIC_URL.", "Set the public HTTPS address in AXOTTLE_PUBLIC_URL.")}</p>}
-            <div className={s.actions}>
-              {data.callback && <Button disabled={busy || !!issue || (data.enabled && !dirty)}
-                onClick={() => ask("enable")}>{titles.enable}</Button>}
-              {dirty ? <Button variant="outline" disabled={busy} onClick={() => reset(data)}>{t("Сбросить", "Discard")}</Button>
-                : data.enabled && <Button disabled={busy} variant="outline" onClick={() => ask("disable")}>{titles.disable}</Button>}
-            </div>
-          </section>}
+            </section>
+          )}
         </div>
       )}
-      {action && <Dialog open size="sm" title={titles[action]} onClose={() => !busy && ask(null)}>
-        <form className={s.confirm} onSubmit={(event) => {
-          event.preventDefault();
-          const fields = new FormData(event.currentTarget);
-          void sync(action, String(fields.get("password")), String(fields.get("totp") || ""));
-        }}>
-          <p>{hints[action]}</p>
-          <FormField label={t("Текущий пароль", "Current password")} htmlFor="signin-password">
-            <Input required type="password" id="signin-password" name="password" autoComplete="current-password" disabled={busy} />
-          </FormField>
-          <FormField label={t("Код 2FA, если включена", "2FA code, if enabled")} htmlFor="signin-code">
-            <Input id="signin-code" name="totp" type="password" pattern="[0-9]{6}" inputMode="numeric" autoComplete="one-time-code" disabled={busy} />
-          </FormField>
-          <div className={s.actions}>
-            <Button type="button" variant="outline" onClick={() => ask(null)} disabled={busy}>{t("Отмена", "Cancel")}</Button>
-            <Button type="submit" loading={busy}>{t("Подтвердить", "Confirm")}</Button>
-          </div>
-        </form>
-      </Dialog>}
+      {action && snapshot && (
+        <Dialog open size="sm" title={titles[action]} onClose={() => !busy && ask(null)}>
+          <form
+            className={s.confirm}
+            data-signin-confirm={action}
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (busy) return;
+              const form = event.currentTarget;
+              const fields = new FormData(form);
+              form.reset();
+              void sync(action, String(fields.get("password") || ""), String(fields.get("totp") || ""));
+            }}
+          >
+            <div className={s.scope}>
+              <strong>
+                {action === "enable" || action === "disable"
+                  ? t("Вся панель", "All panel users")
+                  : t("Только мой аккаунт", "My account only")}
+              </strong>
+              {action === "enable" && <div>Client ID · {client}</div>}
+              <p>{hints[action]}</p>
+            </div>
+            <FormField label={t("Текущий пароль", "Current password")} htmlFor="signin-password">
+              <Input
+                required
+                type="password"
+                id="signin-password"
+                name="password"
+                autoComplete="current-password"
+                disabled={busy}
+              />
+            </FormField>
+            {snapshot.totp !== false && (
+              <FormField
+                label={
+                  snapshot.totp
+                    ? t("Свежий код 2FA", "Fresh 2FA code")
+                    : t("Код 2FA, если включена", "2FA code, if enabled")
+                }
+                htmlFor="signin-code"
+              >
+                <Input
+                  id="signin-code"
+                  name="totp"
+                  type="password"
+                  required={snapshot.totp === true}
+                  pattern="[0-9]{6}"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  disabled={busy}
+                />
+              </FormField>
+            )}
+            <div className={s.actions}>
+              <Button type="button" variant="outline" onClick={() => ask(null)} disabled={busy}>
+                {t("Отмена", "Cancel")}
+              </Button>
+              <Button type="submit" disabled={busy} loading={busy}>
+                {t("Подтвердить", "Confirm")}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
     </section>
+  );
+}
+
+function Address({ value, kind }: { value: string; kind: "origin" | "callback" }) {
+  const t = useText();
+  const [copy, setCopy] = useState<"ok" | "failed">();
+  const label = kind === "origin" ? t("Адрес панели", "Panel origin") : t("Адрес возврата", "Callback URL");
+  useEffect(() => {
+    if (!copy) return;
+    const timer = setTimeout(() => setCopy(undefined), 3500);
+    return () => clearTimeout(timer);
+  }, [copy]);
+  return (
+    <div className={s.address}>
+      <div>
+        <p>{label}</p>
+        <code>{value}</code>
+      </div>
+      <Button
+        type="button"
+        size="icon"
+        variant="outline"
+        data-signin-copy={kind}
+        aria-label={
+          kind === "origin"
+            ? t("Скопировать адрес панели", "Copy panel origin")
+            : t("Скопировать адрес", "Copy address")
+        }
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            setCopy("ok");
+          } catch {
+            setCopy("failed");
+          }
+        }}
+      >
+        {copy === "ok" ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
+      </Button>
+      {copy && (
+        <p role="status">
+          {copy === "ok"
+            ? t("Скопировано", "Copied")
+            : t("Выделите адрес и скопируйте вручную.", "Select and copy the address manually.")}
+        </p>
+      )}
+    </div>
   );
 }

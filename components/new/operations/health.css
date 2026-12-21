@@ -103,9 +103,9 @@
   background: var(--axo-surface-2);
   border-radius: var(--axo-radius-sm);
 }
-.hp-worker[data-state="failed"],
-.hp-worker[data-state="attention"],
-.hp-worker[data-state="stale"] {
+.hp-worker[data-state='failed'],
+.hp-worker[data-state='attention'],
+.hp-worker[data-state='stale'] {
   border-inline-start: 3px solid var(--axo-status-warn);
 }
 .hp-facts {
@@ -192,7 +192,7 @@
   border-radius: var(--axo-radius-xs);
 }
 .hp-switch:disabled {
-  opacity: .65;
+  opacity: 0.65;
   cursor: not-allowed;
 }
 .hp-switch::before,
@@ -230,7 +230,7 @@
   font-size: 13px;
   padding: 8px 12px;
 }
-.hp-feedback[role="alert"],
+.hp-feedback[role='alert'],
 .hp-callout {
   border-inline-start-color: var(--axo-status-warn);
   background: var(--axo-status-warn-soft);
@@ -281,5 +281,75 @@
   .hp-actions > button {
     flex: 1 1 92px;
     padding-inline: 8px;
+  }
+}
+
+.hp-worker[data-state='failed'] {
+  border-inline-start-color: var(--axo-status-crit);
+}
+.hp-worker:is([data-state='expired'], [data-state='invalid'], [data-state='error']) {
+  border-inline-start: 3px solid var(--axo-status-warn);
+}
+.hp-worker > .hp-note {
+  padding: 10px 12px;
+  background: var(--axo-surface);
+  border-radius: var(--axo-radius-xs);
+  color: var(--axo-text);
+}
+.hp-worker > .hp-times {
+  align-self: end;
+}
+.hp-field:focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 4px;
+  border-radius: var(--axo-radius-sm);
+}
+.hp-field[data-edited] > .hp-setting strong {
+  color: var(--axo-accent);
+}
+.hp-changes-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr));
+  gap: 12px;
+}
+.hp-changes-list button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding-inline: 12px;
+  text-align: start;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+  border: 1px solid var(--axo-border);
+  cursor: pointer;
+}
+.hp-changes-list button:hover {
+  border-color: var(--axo-accent);
+}
+.hp-changes-list span {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.hp-changes-list b {
+  color: var(--axo-accent);
+  font-weight: 600;
+}
+.hp-scope {
+  scroll-margin-block-start: var(--axo-section-gap);
+}
+.hp-scope:focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+@container hp-card (max-width: 380px) {
+  .hp-tools {
+    justify-content: space-between;
+  }
+  .hp-tools > button:first-child {
+    width: fit-content;
+    padding-inline: 0;
   }
 }

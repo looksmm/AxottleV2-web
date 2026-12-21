@@ -1,4 +1,13 @@
-.root, .personal, .columns, .card, .confirm, .links, .endpoint {
+.root,
+.personal,
+.columns,
+.card,
+.confirm,
+.links,
+.step,
+.methods,
+.scope,
+.fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
@@ -10,7 +19,10 @@
 .root {
   container-type: inline-size;
 }
-.card, .links, .alert, .notice {
+.card,
+.links,
+.alert,
+.notice {
   background: var(--axo-surface);
   color: var(--axo-text);
   border: 1px solid var(--axo-border);
@@ -18,14 +30,23 @@
   padding: clamp(16px, 2.45cqw, 26px);
   font-size: 14px;
 }
-.card header, .actions, .card h3, .links a, .status {
+.card header,
+.actions,
+.card h3,
+.card h4,
+.links a,
+.status,
+.methods > div {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
 }
-.card header {
+.card header,
+.methods > div {
   justify-content: space-between;
+}
+.card header {
   padding-bottom: 16px;
   border-bottom: 1px solid var(--axo-divider);
 }
@@ -33,17 +54,48 @@
   flex-wrap: nowrap;
   font-size: 17px;
   font-weight: 640;
-  letter-spacing: -.02em;
+  letter-spacing: -0.02em;
 }
-.root svg, .links a svg {
+.root svg,
+.links a svg {
   flex: none;
 }
-.links svg, .card h3 svg {
+.root :is(input, button, a):focus-visible,
+.confirm :is(input, button):focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+.methods {
+  gap: 12px;
+}
+.methods dt {
+  color: var(--axo-text-muted);
+}
+.methods dd {
+  font-weight: 580;
+}
+.card h4 {
+  font-weight: 630;
+  font-size: 15px;
+}
+.card h4 span {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  min-width: 24px;
+  height: 24px;
+  background: var(--axo-accent-soft, var(--axo-surface-2));
+  color: var(--axo-accent);
+  font-size: 13px;
+}
+.links svg,
+.card h3 svg {
   width: 18px;
   height: 18px;
   color: var(--axo-accent);
 }
-.card p, .confirm p {
+.card p,
+.confirm p {
   color: var(--axo-text-muted);
   font-size: 14px;
   line-height: 1.5;
@@ -64,7 +116,8 @@
   height: 7px;
   border-radius: 50%;
 }
-.status[data-on=true], .notice {
+.status[data-on="true"],
+.notice {
   color: var(--axo-status-ok);
   background: color-mix(in srgb, currentColor 8%, var(--axo-surface));
 }
@@ -84,25 +137,113 @@
 .links a + a {
   border-top: 1px solid var(--axo-divider);
 }
-.links a:hover { color: var(--axo-accent); }
-.links svg:last-child { margin-left: auto; }
-.card > button, .endpoint button { justify-self: start; }
-.root button, .confirm button { white-space: normal; max-width: 100%; }
-.endpoint {
-  background: var(--axo-surface-2);
-  border-radius: 14px;
-  padding: 16px;
-  gap: 12px;
+.links a:hover {
+  color: var(--axo-accent);
 }
-.endpoint code {
+.links svg:last-child {
+  margin-left: auto;
+}
+
+.card > button {
+  justify-self: start;
+}
+.root button,
+.confirm button {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+  min-height: 40px;
+  padding-block: 8px;
+}
+.confirm,
+.scope {
+  container-type: inline-size;
+  font-size: 14px;
+}
+.addresses,
+.scope,
+.prompt {
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-md);
+  padding: 14px;
+  min-width: 0;
+}
+.scope {
+  gap: 6px;
+}
+.prompt {
+  background: var(--axo-status-warn-soft);
+  border-inline-start: 3px solid var(--axo-status-warn);
+  font-size: 13px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.prompt strong {
+  color: var(--axo-status-warn);
+}
+.address {
+  display: grid;
+  gap: 8px 12px;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  align-items: center;
+}
+.address + .address {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--axo-divider);
+}
+.address > p {
+  grid-column: 1/-1;
+}
+.address p,
+.card .help {
+  font-size: 13px;
+}
+.address code {
+  display: block;
+  margin-top: 5px;
   user-select: all;
   font-size: 13px;
+  word-break: break-all;
   line-height: 1.5;
 }
-.card .help { font-size: 13px; margin-top: -4px; }
+.step {
+  gap: 12px;
+}
+.step + .step {
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 16px;
+}
+.confirm .actions button {
+  flex: 1 1 124px;
+}
+.root :is(input, .actions, .fields > div),
+.confirm :is(input, .actions, div) {
+  min-width: 0;
+}
 @container (min-width: 740px) {
-  .columns { grid-template-columns: minmax(0, .88fr) minmax(0, 1.3fr); }
+  .columns[data-managed="true"] {
+    grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.3fr);
+  }
+  .columns[data-managed="false"] .personal {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.88fr);
+  }
+}
+@container (min-width: 990px) {
+  .fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @container (max-width: 420px) {
-  .card > button, .actions button { width: 100%; }
+  .card > button,
+  .actions button {
+    width: 100%;
+  }
+  .methods > div {
+    gap: 6px 12px;
+  }
+  .card h3 {
+    font-size: 16px;
+  }
 }

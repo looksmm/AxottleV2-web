@@ -20,9 +20,21 @@ import s from "./general.module.css";
 
 const languages = [{ value: "ru", label: "Русский" }, { value: "en", label: "English" }];
 const popular = ["UTC", "Europe/Moscow", "Asia/Yekaterinburg", "Asia/Novosibirsk", "Europe/Berlin", "America/New_York"];
+const available = Intl.supportedValuesOf?.("timeZone") ?? [];
+const zones = [...new Set([...popular, ...available])].map(value => ({ value, label: value }));
 function zoneOptions(current: string) {
-  const available = Intl.supportedValuesOf?.("timeZone") ?? [];
-  return [...new Set([current, ...popular, ...available])].map(value => ({ value, label: value }));
+  return zones.some(z => z.value === current) ? zones : [{ value: current, label: current }, ...zones];
+}
+
+function preview(zone: string, language: string) {
+  if (!zone || zone === "Local") return "";
+  try {
+    return new Intl.DateTimeFormat(language === "en" ? "en-GB" : "ru-RU", {
+      timeZone: zone, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZoneName: "longOffset",
+    }).format(new Date());
+  } catch {
+    return "";
+  }
 }
 
 function PanelPreferences({ editor, canView }: { editor: GeneralEditor; canView: boolean }) {
@@ -53,9 +65,10 @@ function PanelPreferences({ editor, canView }: { editor: GeneralEditor; canView:
     return key === "panel.language" ? languages.find(l => l.value === value)?.label ?? value : value || "—";
   }
   const bytes = new TextEncoder().encode(name).length;
+  const example = preview(zone, language);
   const nameError = invalid === "panel.name";
   return (
-    <section className={s.card} data-general-panel="" data-state={mode} aria-labelledby="general-heading">
+    <section className={s.card} data-general-panel="" id="panel-defaults" tabIndex={-1} data-state={mode} aria-labelledby="general-heading">
       <header className={s.line}>
         <h3 id="general-heading"><Globe2 size={19} aria-hidden />{t("Для всей панели", "Panel defaults")}</h3>
         {canView && <Button type="button" variant="outline" loading={busy === "reading"} disabled={!!busy}
@@ -73,7 +86,7 @@ function PanelPreferences({ editor, canView }: { editor: GeneralEditor; canView:
             "Could not load current settings. Retry the request.")}
       </p>}
       {!saved && !error && <InlineLoader />}
-      {saved && <form className={s.stack} onSubmit={e => { e.preventDefault(); void editor.save(); }}>
+      {saved && <form className={s.stack} data-settings-dirty={changed.length > 0} onSubmit={e => { e.preventDefault(); void editor.save(); }}>
         <div className={s.scope}>
           <span>{t("Общие для всех проектов", "Shared by all projects")}</span>
           {!canEdit && <strong>{t("Только просмотр", "Read only")}</strong>}
@@ -88,6 +101,7 @@ function PanelPreferences({ editor, canView }: { editor: GeneralEditor; canView:
             onChange={e => editor.update("panel.name", e.target.value)} />
           {nameError && <p id="panel-name-error" role="alert" className={s.warning}>
             {!name.trim() ? t("Введите название панели.", "Enter a panel name.")
+              : /[\r\n]/.test(name) ? t("Укажите название в одну строку.", "Use a single line for the name.")
               : t("Сократите название до 120 байт. Буква кириллицы занимает два байта.",
                 "Shorten the name to 120 bytes. Each Cyrillic letter takes two bytes.")}
           </p>}
@@ -107,6 +121,9 @@ function PanelPreferences({ editor, canView }: { editor: GeneralEditor; canView:
             searchPlaceholder={t("Поиск по городу или региону", "Search by city or region")}
             options={zoneOptions(zone)} disabled={blocked("panel.timezone")}
             onChange={v => editor.update("panel.timezone", v)} />
+          {example && <div className={s.preview} data-timezone-preview={zone}>
+            <span>{t("Пример даты и времени", "Date and time preview")}</span><strong>{example}</strong>
+          </div>}
           {invalid === "panel.timezone" && <p className={s.warning} role="alert">
             {t("Выберите допустимый часовой пояс.", "Choose a valid time zone.")}
           </p>}
@@ -185,7 +202,7 @@ function BrowserPreferences() {
       { label: "English", icon: null, selected: lang === "en", choose: () => setLang("en") },
     ] },
   ];
-  return <section className={s.card} data-general-browser="" aria-labelledby="browser-heading">
+  return <section className={s.card} data-general-browser="" id="browser-defaults" tabIndex={-1} aria-labelledby="browser-heading">
     <h3 id="browser-heading"><Monitor size={19} aria-hidden />{t("В этом браузере", "This browser")}</h3>
     <p className={s.scope}>{t("Личные настройки применяются сразу.", "Personal choices apply immediately.")}</p>
     {groups.map(group => <div key={group.label} className={s.field}>
@@ -207,11 +224,16 @@ function General({ editor, canView }: { editor: GeneralEditor; canView: boolean 
     <SectionIntro compact nested art="settings" title={t("Параметры панели", "Panel preferences")}
       description={t("Общие параметры действуют во всех проектах. Тему, цвет и язык интерфейса каждый выбирает для себя.",
         "Panel defaults apply across projects. Each operator can choose a theme, accent and language.")} />
-    {me?.is_bootstrap_superuser && <Protection />}
+    <nav className={s.jump} aria-label={t("Разделы общих настроек", "General settings sections")}>
+      <a href="#panel-defaults">{t("Для всей панели", "Panel defaults")}</a>
+      <a href="#browser-defaults">{t("В этом браузере", "This browser")}</a>
+      {me?.is_bootstrap_superuser && <a href="#panel-protection">{t("Защита сервера", "Server protection")}</a>}
+    </nav>
     <div className={s.columns}>
       <PanelPreferences editor={editor} canView={canView} />
       <BrowserPreferences />
     </div>
+    {me?.is_bootstrap_superuser && <div id="panel-protection" tabIndex={-1}><Protection /></div>}
   </div>;
 }
 
@@ -228,13 +250,22 @@ function SettingsPage({ canView, canEdit }: { canView: boolean; canEdit: boolean
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, [workspace, presentation.state]);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!changes(editor.snapshot()).length && !document.querySelector('[data-settings-dirty="true"]')) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [editor]);
   const general = <General editor={editor} canView={canView}/>;
   const title = t("Настройки", "Settings");
   if (presentation.state === "loading") return <InlineLoader />;
   if (workspace) return <Operations title={title} general={general} auth={<SignInMethods />} />;
   return <>
     <PageHeader title={title}/>
-    <Tabs label={title} value={section} items={[
+    <div className="sc-tabs"><Tabs label={title} value={section} items={[
       { value: "general", label: t("Общие", "General") },
       { value: "updates", label: t("Обновления", "Updates") },
     ]} onChange={(key: string) => {
@@ -242,7 +273,7 @@ function SettingsPage({ canView, canEdit }: { canView: boolean; canEdit: boolean
       url.searchParams.set("tab", key);
       history.replaceState(history.state, "", url);
       setSection(key);
-    }}/>
+    }}/></div>
     {section === "updates" ? <Updates /> : section === "general" && general}
   </>;
 }

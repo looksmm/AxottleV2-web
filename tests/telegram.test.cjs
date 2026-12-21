@@ -6,51 +6,91 @@ const { pollVisible } = require('../components/new/operations/poll.cjs');
 const { validChats } = require('../components/new/operations/telegram.cjs');
 const source = fs.readFileSync(require.resolve('../components/new/operations/telegram.cjs'), 'utf8');
 const path = '/api/v1/notifications/telegram';
-const stamp = sec => new Date(Date.UTC(2026, 11, 20, 10, 0, sec)).toISOString();
+const stamp = (sec) => new Date(Date.UTC(2026, 11, 20, 10, 0, sec)).toISOString();
 const token = '100:fixture_only';
 const recipients = [{ chat: '-10000001', topic: '13' }];
 const routes = { enabled: true, health: true, abuse: true, latencylab: false, iwtsy: true };
 const watch = { at: stamp(0), fresh: true, applied: true, state: 'configured', abuse: true, probes: true };
-const view = overrides => ({
-  project: 'p', revision: 'v1', can_manage: true, configured: true, count: 1, now: stamp(0),
-  username: 'example_bot', verified: stamp(-60), recipients, watch, routes,
+const view = (overrides) => ({
+  project: 'p',
+  revision: 'v1',
+  can_manage: true,
+  configured: true,
+  count: 1,
+  now: stamp(0),
+  username: 'example_bot',
+  verified: stamp(-60),
+  recipients,
+  watch,
+  routes,
   sources: { health: true, abuse: true, latencylab: false, iwtsy: true },
   attempts: [{ recipient: 1, test: false, result: 'ok', at: stamp(0) }],
   ...overrides,
 });
 const error = (status, message = 'private details') => Object.assign(Error(message), { status });
-const h = (tag, props, ...children) => ({ tag, ...props, children: children.flat().filter(c => c != null && c !== false) });
-const all = tree => tree?.tag ? [tree, ...tree.children.flatMap(all), ...all(tree.footer)] : [];
-const text = tree => tree?.tag ? tree.children.map(text).join('') : String(tree);
+const h = (tag, props, ...children) => ({
+  tag,
+  ...props,
+  children: children.flat().filter((c) => c != null && c !== false),
+});
+const all = (tree) => (tree?.tag ? [tree, ...tree.children.flatMap(all), ...all(tree.footer)] : []);
+const text = (tree) => (tree?.tag ? tree.children.map(text).join('') : String(tree));
 
 function screen(options = {}) {
-  const calls = [], timers = new Map(), hooks = [], effects = new Map();
+  const calls = [],
+    timers = new Map(),
+    hooks = [],
+    effects = new Map();
   const page = new EventTarget();
-  let time = 0, index, tree, changed;
+  let time = 0,
+    index,
+    tree,
+    changed;
   const password = { value: '' };
-  class Clock extends Date { static now() { return Date.parse(stamp(0)) + time; } }
+  class Clock extends Date {
+    static now() {
+      return Date.parse(stamp(0)) + time;
+    }
+  }
   const clock = {
-    setTimeout(fn, delay) { timers.set(fn, time + delay); return fn; },
-    clearTimeout(id) { timers.delete(id); },
+    setTimeout(fn, delay) {
+      timers.set(fn, time + delay);
+      return fn;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
   };
   const shared = { exports: {} };
   new Function('module', 'require', 'Date', 'document', 'setTimeout', 'clearTimeout', 'performance', source)(
-    shared, () => ({ pollVisible: (fn, delay) => pollVisible(fn, delay, page, clock) }),
-    Clock, page, clock.setTimeout, clock.clearTimeout, { now: () => time });
+    shared,
+    () => ({ pollVisible: (fn, delay) => pollVisible(fn, delay, page, clock) }),
+    Clock,
+    page,
+    clock.setTimeout,
+    clock.clearTimeout,
+    { now: () => time },
+  );
   const React = {
     createElement: h,
     useState(initial) {
       const i = index++;
       if (!(i in hooks)) hooks[i] = typeof initial === 'function' ? initial() : initial;
-      return [hooks[i], next => {
-        const previous = hooks[i];
-        hooks[i] = typeof next === 'function' ? next(previous) : next;
-        if (!Object.is(previous, hooks[i])) changed = true;
-      }];
+      return [
+        hooks[i],
+        (next) => {
+          const previous = hooks[i];
+          hooks[i] = typeof next === 'function' ? next(previous) : next;
+          if (!Object.is(previous, hooks[i])) changed = true;
+        },
+      ];
     },
-    useRef(current) { return React.useState({ current })[0]; },
+    useRef(current) {
+      return React.useState({ current })[0];
+    },
     useEffect(effect, deps) {
-      const i = index++, last = effects.get(i);
+      const i = index++,
+        last = effects.get(i);
       if (last && deps.every((v, j) => v === last.deps[j])) return;
       last?.stop?.();
       effects.set(i, { deps, stop: effect() });
@@ -58,42 +98,82 @@ function screen(options = {}) {
   };
   function request(url, body, options) {
     const { promise, resolve, reject } = Promise.withResolvers();
-    calls.push({ kind: !body ? 'get' : url === path ? 'patch' : url.slice(path.length + 1), url, body, options, resolve, reject });
+    calls.push({
+      kind: !body ? 'get' : url === path ? 'patch' : url.slice(path.length + 1),
+      url,
+      body,
+      options,
+      resolve,
+      reject,
+    });
     return promise;
   }
   const props = {
-    React, api: { get: (url, opts) => request(url, undefined, opts), patch: request, post: request },
-    project: 'p', Button: 'button', StatusLabel: 'badge', Modal: 'dialog', Input: 'input', Field: 'field',
-    canViewNodes: true, canViewAbuse: true, lang: 'ru', ...options,
+    React,
+    api: { get: (url, opts) => request(url, undefined, opts), patch: request, post: request },
+    project: 'p',
+    Button: 'button',
+    StatusLabel: 'badge',
+    Modal: 'dialog',
+    Input: 'input',
+    Field: 'field',
+    canViewNodes: true,
+    canViewAbuse: true,
+    lang: 'ru',
+    ...options,
   };
   function render() {
     do {
       index = 0;
       changed = false;
       tree = shared.exports.TelegramForm(props);
-      for (const field of all(tree).filter(el => el.ref)) field.ref.current = password;
+      for (const field of all(tree).filter((el) => el.ref)) field.ref.current = password;
     } while (changed);
   }
   render();
-  const button = name => all(tree).find(el => el.tag === 'button' && (text(el) === name || el['aria-label'] === name));
-  const fields = () => all(tree).filter(el => el.tag === 'input');
+  const button = (name) =>
+    all(tree).find((el) => el.tag === 'button' && (text(el) === name || el['aria-label'] === name));
+  const fields = () => all(tree).filter((el) => el.tag === 'input');
   return {
-    calls, button, fields, password,
+    calls,
+    button,
+    fields,
+    password,
+    dirty: () => !!tree['data-settings-dirty'],
+    result: () =>
+      all(tree)
+        .filter((el) => el['data-result'])
+        .map((el) => el['data-result']),
+    recipient: () => all(tree).find((el) => el['data-recipient'] === 1),
+    filter: (value) => {
+      all(tree)
+        .find((el) => el.className === 'tg-history-filter')
+        .onChange({ target: { value } });
+      render();
+    },
+    switchProject: (project) => {
+      props.project = project;
+      render();
+    },
     text: () => text(tree),
-    snapshot: () => JSON.stringify(tree, (k, v) => k === 'ref' ? undefined : v),
+    snapshot: () => JSON.stringify(tree, (k, v) => (k === 'ref' ? undefined : v)),
     mode: () => tree['data-telegram'],
-    summary: () => all(tree).find(el => el.className === 'tg-card tg-summary')?.['data-state'],
-    source: key => all(tree).find(el => el['data-source'] === key)?.['data-state'],
-    modal: () => all(tree).find(el => el.tag === 'dialog'),
-    links: () => all(tree).filter(el => el.tag === 'a').map(el => el.href),
-    requests: kind => calls.filter(c => c.kind === kind),
+    summary: () => all(tree).find((el) => el.className === 'tg-card tg-summary')?.['data-state'],
+    source: (key) => all(tree).find((el) => el['data-source'] === key)?.['data-state'],
+    modal: () => all(tree).find((el) => el.tag === 'dialog'),
+    links: () =>
+      all(tree)
+        .filter((el) => el.tag === 'a')
+        .map((el) => el.href),
+    requests: (kind) => calls.filter((c) => c.kind === kind),
     click(label) {
       const action = button(label);
       assert.equal(action?.disabled, false, label);
-      action.onClick(); render();
+      action.onClick();
+      render();
     },
     enter(label, value) {
-      const el = fields().find(n => n['aria-label'] === label);
+      const el = fields().find((n) => n['aria-label'] === label);
       assert.equal(el?.disabled, false, label);
       if (el.type === 'password') password.value = value;
       el.onChange({ target: { value } });
@@ -105,11 +185,16 @@ function screen(options = {}) {
       for (const [fn, due] of [...timers]) if (time >= due && timers.delete(fn)) fn();
       render();
     },
-    visible(value) { page.hidden = !value; page.dispatchEvent(new Event('visibilitychange')); render(); },
+    visible(value) {
+      page.hidden = !value;
+      page.dispatchEvent(new Event('visibilitychange'));
+      render();
+    },
     async answer(data, call = calls.at(-1)) {
       if (data instanceof Error) call.reject(data);
       else call.resolve(data);
-      await new Promise(setImmediate); render();
+      await new Promise(setImmediate);
+      render();
     },
     stop() {
       for (const effect of effects.values()) effect.stop?.();
@@ -123,10 +208,22 @@ test('recipient validation matches Core integer formats and max five unique pair
   assert.equal(validChats([]), true);
   assert.equal(validChats([r('-1234567890123456', '2147483647'), r('1'), r('1', '2')]), true);
   for (const list of [
-    null, {}, [null], [r(1)], [r('1', 42)], [r('0')], [r('-0')], [r('01')], [r('1', '0')],
-    [r('1', '01')], [r('1', '2147483648')], [r('1'), r('1')], [r('12345678901234567')],
+    null,
+    {},
+    [null],
+    [r(1)],
+    [r('1', 42)],
+    [r('0')],
+    [r('-0')],
+    [r('01')],
+    [r('1', '0')],
+    [r('1', '01')],
+    [r('1', '2147483648')],
+    [r('1'), r('1')],
+    [r('12345678901234567')],
     Array.from({ length: 6 }, (_, i) => r(String(i + 1))),
-  ]) assert.equal(validChats(list), false);
+  ])
+    assert.equal(validChats(list), false);
 });
 
 for (const lang of ['ru', 'en']) {
@@ -140,7 +237,9 @@ for (const lang of ['ru', 'en']) {
     const ui = screen({ lang });
     assert.equal(ui.mode(), 'loading');
     assert.deepEqual(ui.calls[0].options, { timeout: 15000 });
-    await ui.answer(view({ token, username: token, attempts: [{ result: token, recipient: token, at: token }] }));
+    await ui.answer(
+      view({ token, username: token, attempts: [{ result: token, recipient: token, at: token }] }),
+    );
     ui.enter(tokenLabel, token);
     assert.equal(ui.fields()[0].type, 'password');
     assert.equal(ui.fields()[0].value, undefined);
@@ -171,32 +270,35 @@ for (const lang of ['ru', 'en']) {
     ui.stop();
   });
 
-  test(lang + ': saved status stays separate from edits and tests only address saved recipients', async () => {
-    const ui = screen({ lang });
-    await ui.answer(view({ watch: { ...watch, probes: false } }));
-    assert.equal(ui.summary(), 'partial');
-    assert.equal(ui.source('iwtsy'), 'adapter');
-    assert.equal(ui.source('latencylab'), 'disabled');
-    ui.click('IWTSY');
-    assert.equal(ui.source('iwtsy'), 'adapter');
-    assert.equal(ui.button(send).disabled, true);
-    assert.equal(ui.button(disconnect).disabled, true);
-    ui.click('IWTSY');
-    assert.equal(ui.mode(), 'ready');
-    const old = ui.button(send);
-    ui.click(send);
-    old.onClick();
-    assert.equal(ui.requests('test').length, 1);
-    assert.deepEqual(ui.calls.at(-1).body, { project: 'p', revision: 'v1', index: 0 });
-    assert.equal(ui.calls.at(-1).url, path + '/test');
-    await ui.answer({ ok: true });
-    assert.match(ui.text(), ru ? /Тест доставлен/ : /Test delivered/);
-    assert.equal(ui.button(send).disabled, true);
-    await ui.answer(view());
-    ui.advance(10);
-    assert.equal(ui.button(send).disabled, false);
-    ui.stop();
-  });
+  test(
+    lang + ': saved status stays separate from edits and tests only address saved recipients',
+    async () => {
+      const ui = screen({ lang });
+      await ui.answer(view({ watch: { ...watch, probes: false } }));
+      assert.equal(ui.summary(), 'partial');
+      assert.equal(ui.source('iwtsy'), 'adapter');
+      assert.equal(ui.source('latencylab'), 'disabled');
+      ui.click('IWTSY');
+      assert.equal(ui.source('iwtsy'), 'adapter');
+      assert.equal(ui.button(send).disabled, true);
+      assert.equal(ui.button(disconnect).disabled, true);
+      ui.click('IWTSY');
+      assert.equal(ui.mode(), 'ready');
+      const old = ui.button(send);
+      ui.click(send);
+      old.onClick();
+      assert.equal(ui.requests('test').length, 1);
+      assert.deepEqual(ui.calls.at(-1).body, { project: 'p', revision: 'v1', index: 0 });
+      assert.equal(ui.calls.at(-1).url, path + '/test');
+      await ui.answer({ ok: true });
+      assert.match(ui.text(), ru ? /Тест доставлен/ : /Test delivered/);
+      assert.equal(ui.button(send).disabled, true);
+      await ui.answer(view());
+      ui.advance(10);
+      assert.equal(ui.button(send).disabled, false);
+      ui.stop();
+    },
+  );
 
   test(lang + ': removing the bot needs current confirmation and explicit empty recipients', async () => {
     const ui = screen({ lang });
@@ -211,32 +313,49 @@ for (const lang of ['ru', 'en']) {
     assert.equal(ui.modal(), undefined);
     ui.click(disconnect);
     ui.click(ru ? 'Отключить' : 'Disconnect');
-    assert.deepEqual(ui.calls.at(-1).body, { project: 'p', revision: 'v2', remove: true, recipients: [], routes: { ...routes, enabled: false } });
-    await ui.answer(view({ revision: 'v3', configured: false, count: 0, recipients: [], routes: { ...routes, enabled: false } }));
+    assert.deepEqual(ui.calls.at(-1).body, {
+      project: 'p',
+      revision: 'v2',
+      remove: true,
+      recipients: [],
+      routes: { ...routes, enabled: false },
+    });
+    await ui.answer(
+      view({
+        revision: 'v3',
+        configured: false,
+        count: 0,
+        recipients: [],
+        routes: { ...routes, enabled: false },
+      }),
+    );
     assert.equal(ui.summary(), 'disconnected');
     assert.equal(ui.button(disconnect), undefined);
     ui.stop();
   });
 
-  test(lang + ': revoked management removes privileged details and controls even if a reply includes extras', async () => {
-    const ui = screen({ lang, canViewNodes: false, canViewAbuse: false });
-    await ui.answer(view());
-    ui.enter(tokenLabel, token);
-    ui.advance(20);
-    await ui.answer(view({ can_manage: false }));
-    assert.equal(ui.mode(), 'readonly');
-    assert.deepEqual(ui.links(), ['/new/settings?tab=health']);
-    assert.equal(ui.password.value, '');
-    assert.equal(ui.fields().length, 0);
-    assert.equal(ui.button(save), undefined);
-    assert.equal(ui.button('IWTSY').disabled, true);
-    assert.doesNotMatch(ui.snapshot(), /example_bot|-10000001|data-result/);
-    ui.advance(20);
-    await ui.answer(error(403));
-    assert.equal(ui.mode(), 'denied');
-    assert.equal(ui.summary(), undefined);
-    ui.stop();
-  });
+  test(
+    lang + ': revoked management removes privileged details and controls even if a reply includes extras',
+    async () => {
+      const ui = screen({ lang, canViewNodes: false, canViewAbuse: false });
+      await ui.answer(view());
+      ui.enter(tokenLabel, token);
+      ui.advance(20);
+      await ui.answer(view({ can_manage: false }));
+      assert.equal(ui.mode(), 'readonly');
+      assert.deepEqual(ui.links(), ['/new/settings?tab=health']);
+      assert.equal(ui.password.value, '');
+      assert.equal(ui.fields().length, 0);
+      assert.equal(ui.button(save), undefined);
+      assert.equal(ui.button('IWTSY').disabled, true);
+      assert.doesNotMatch(ui.snapshot(), /example_bot|-10000001|data-result/);
+      ui.advance(20);
+      await ui.answer(error(403));
+      assert.equal(ui.mode(), 'denied');
+      assert.equal(ui.summary(), undefined);
+      ui.stop();
+    },
+  );
 }
 
 test('invalid input blocks saving, duplicate pairs and length mistakes never change the request', async () => {
@@ -424,7 +543,11 @@ test('older or repeated server snapshots cannot restore access after management 
 });
 
 test('a concurrent GET revokes controls immediately during verification, even if the POST times out', async () => {
-  for (const response of [error(503), new DOMException('timeout', 'TimeoutError'), { username: 'other_bot' }]) {
+  for (const response of [
+    error(503),
+    new DOMException('timeout', 'TimeoutError'),
+    { username: 'other_bot' },
+  ]) {
     const ui = screen();
     await ui.answer(view());
     ui.enter('Токен бота', token);
@@ -462,3 +585,132 @@ test('delayed denial supersedes a save or its retry GET without reviving privile
     ui.stop();
   }
 });
+
+test('discard unsafe pasted values and block sends to the previous recipient until corrected', async () => {
+  const ui = screen();
+  await ui.answer(view());
+  assert.equal(ui.dirty(), false);
+  for (const label of ['ID чата №1', 'ID темы №1']) {
+    ui.enter(label, token);
+    assert.equal(ui.dirty(), true);
+    assert.equal(ui.recipient()['data-valid'], false);
+    assert.doesNotMatch(ui.snapshot(), /fixture_only/);
+    for (const action of ['Сохранить', 'Проверить подключение', 'Отправить тест'])
+      assert.equal(ui.button(action).disabled, true, action);
+    if (label === 'ID темы №1') {
+      ui.click('Без темы');
+      assert.equal(ui.recipient()['data-valid'], true);
+    }
+    ui.click('Сбросить');
+    assert.equal(ui.dirty(), false);
+    assert.equal(ui.recipient()['data-valid'], true);
+  }
+  assert.equal(ui.calls.length, 1);
+  ui.stop();
+});
+
+test('project switch while saving clears the edit, ignores late writes, and respects the new write lock', async () => {
+  const ui = screen();
+  await ui.answer(view({ now: stamp(80) }));
+  ui.enter('ID чата №1', '-70007');
+  ui.enter('Токен бота', token);
+  ui.click('Сохранить');
+  const old = ui.calls.at(-1);
+  ui.switchProject('q');
+  assert.equal(ui.mode(), 'loading');
+  assert.equal(ui.calls.at(-1).kind, 'get');
+  const next = view({ project: 'q', username: 'next_bot', recipients: [{ chat: '-90000', topic: '' }] });
+  await ui.answer(next);
+  assert.equal(ui.mode(), 'ready');
+  assert.equal(ui.password.value, '');
+  assert.equal(ui.dirty(), false);
+  assert.doesNotMatch(ui.snapshot(), /example_bot|-70007/);
+  ui.click('Health');
+  ui.click('Сохранить');
+  const current = ui.calls.at(-1);
+  assert.equal(current.body.project, 'q');
+  await ui.answer(error(403), old);
+  assert.equal(ui.mode(), 'busy');
+  assert.equal(ui.button('IWTSY').disabled, true);
+  await ui.answer({ ...next, revision: 'v2', routes: current.body.routes }, current);
+  assert.equal(ui.mode(), 'ready');
+  assert.equal(ui.dirty(), false);
+  assert.equal(ui.requests('patch').length, 2);
+  ui.stop();
+});
+
+test('an incomplete poll locks the draft until recovery, whereas explicit revocation discards it immediately', async () => {
+  const ui = screen();
+  await ui.answer(view());
+  ui.enter('ID чата №1', '-70007');
+  ui.enter('Токен бота', token);
+  ui.advance(20);
+  await ui.answer(view({ recipients: null }));
+  assert.equal(ui.dirty(), true);
+  assert.equal(ui.password.value, '');
+  assert.equal(ui.mode(), 'stale');
+  ui.click('Обновить');
+  await ui.answer(view({ now: stamp(21) }));
+  assert.equal(ui.mode(), 'draft');
+  assert.match(ui.snapshot(), /-70007/);
+  assert.equal(ui.button('Сохранить').disabled, true);
+  ui.enter('Токен бота', token);
+  ui.click('Сохранить');
+  await ui.answer({ can_manage: false, project: 'p' });
+  assert.equal(ui.mode(), 'denied');
+  assert.equal(ui.dirty(), false);
+  assert.doesNotMatch(ui.snapshot(), /example_bot|-70007/);
+  assert.equal(ui.password.value, '');
+  ui.switchProject('q');
+  assert.equal(ui.calls.at(-1).kind, 'get');
+  await ui.answer(view({ project: 'q' }));
+  assert.equal(ui.mode(), 'ready');
+  ui.stop();
+});
+
+test('a late sample with a slightly newer server timestamp cannot revive a stale Watch report', async () => {
+  const ui = screen();
+  await ui.answer(view());
+  ui.visible(false);
+  ui.advance(150, true);
+  ui.visible(true);
+  assert.equal(ui.summary(), 'stale');
+  await ui.answer(view({ now: stamp(1) }));
+  assert.equal(ui.summary(), 'stale');
+  ui.click('Обновить');
+  await ui.answer(view({ now: stamp(151), watch: { ...watch, at: stamp(150) } }));
+  assert.equal(ui.summary(), 'ready');
+  ui.stop();
+});
+
+for (const lang of ['ru', 'en'])
+  test(lang + ' · delivery filters are local and never alter plan or cooldown', async () => {
+    const ui = screen({ lang });
+    const send = lang === 'ru' ? 'Отправить тест' : 'Send test';
+    const attempts = [
+      { at: stamp(-1), recipient: 1, test: false, result: 'ok' },
+      { at: stamp(-4), recipient: 1, test: true, result: 'chat_rejected' },
+      { at: stamp(-10), recipient: 1, test: true, result: 'ok' },
+    ];
+    await ui.answer(view({ attempts }));
+    assert.equal(ui.button(send).disabled, true);
+    ui.filter('issues');
+    assert.deepEqual(ui.result(), ['chat_rejected']);
+    ui.filter('test');
+    assert.deepEqual(ui.result(), ['chat_rejected', 'ok']);
+    ui.filter('watch');
+    assert.deepEqual(ui.result(), ['ok']);
+    assert.equal(ui.dirty(), false);
+    ui.advance(6);
+    assert.equal(ui.button(send).disabled, false);
+    ui.click('Health');
+    ui.filter('all');
+    assert.equal(ui.dirty(), true);
+    assert.match(ui.snapshot(), /tg-plan/);
+    assert.equal(ui.button(send).disabled, true);
+    ui.click('Health');
+    assert.equal(ui.dirty(), false);
+    assert.doesNotMatch(ui.snapshot(), /tg-plan/);
+    assert.equal(ui.calls.length, 1);
+    ui.stop();
+  });

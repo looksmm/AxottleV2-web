@@ -489,3 +489,52 @@ test('without workspace tools the Updates link skips both GETs and a user withou
   assert.equal(ui.local.mode, 'light');
   assert.equal(ui.calls.length, 0);
 });
+
+test('fresh read access replaces dirty values when management is revoked, explicit grants respect session permissions', async t => {
+  const f = fixture(t);
+  for (const edit of [true, false]) {
+    const ed = f.create(true, edit);
+    const close = ed.subscribe(() => {});
+    await f.answer(report());
+    ed.update(name, 'local');
+    ed.refresh();
+    await f.answer({ ...report({ [name]: 'current' }), can_manage: false });
+    assert.equal(ed.snapshot().form[name], 'current');
+    assert.equal(ed.snapshot().canEdit, false);
+    assert.deepEqual(ed.snapshot().conflicts, []);
+    ed.refresh();
+    await f.answer(report());
+    assert.equal(ed.snapshot().canEdit, false);
+    ed.refresh();
+    await f.answer({ ...report(), can_manage: true });
+    assert.equal(ed.snapshot().canEdit, edit);
+    close();
+  }
+});
+
+test('rejects host-dependent zones and multiline names before submitting', async t => {
+  const f = fixture(t), ed = f.create();
+  ed.subscribe(() => {});
+  await f.answer(report());
+  for (const [field, value] of [[zone, 'Local'], [zone, ''], [name, 'a\nb']]) {
+    ed.update(field, value);
+    assert.equal(f.model.invalidField(ed.snapshot()), field);
+    await ed.save();
+    ed.reset();
+  }
+  assert.equal(f.calls.length, 1);
+});
+
+test('an incomplete save response cannot undo revocation through a legacy refresh', async t => {
+  const f = fixture(t), ed = f.create();
+  ed.subscribe(() => {});
+  await f.answer({ ...report(), can_manage: true });
+  ed.update(name, 'draft');
+  const done = ed.save();
+  await f.answer({ can_manage: false });
+  await f.answer(report());
+  await done;
+  assert.equal(ed.snapshot().canEdit, false);
+  assert.deepEqual(ed.snapshot().form, defaults);
+  assert.equal(ed.snapshot().notice, '');
+});

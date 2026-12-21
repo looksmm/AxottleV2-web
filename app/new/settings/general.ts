@@ -44,9 +44,10 @@ export function changes(state: Snapshot) {
 export function invalidField(state: Snapshot) {
   for (const key of changes(state)) {
     const value = state.form[key];
-    if (key === "panel.name" && (!value.trim() || new TextEncoder().encode(value).length > 120)) return key;
+    if (key === "panel.name" && (!value.trim() || /[\r\n]/.test(value) || new TextEncoder().encode(value).length > 120)) return key;
     if (key === "panel.language" && value !== "ru" && value !== "en") return key;
     if (key === "panel.timezone") {
+      if (!value || value === "Local") return key;
       try {
         new Intl.DateTimeFormat("en", { timeZone: value });
       } catch {
@@ -64,9 +65,9 @@ export class GeneralEditor {
   private read?: AbortController;
   private verify?: { reason: "changed" | "unconfirmed"; settings: Edits };
 
-  constructor(private canView: boolean, canEdit: boolean, private refreshPresentation: () => Promise<void>) {
+  constructor(private canView: boolean, private mayEdit: boolean, private refreshPresentation: () => Promise<void>) {
     this.state = {
-      saved: null, form: defaults, conflicts: [], canEdit: canView && canEdit,
+      saved: null, form: defaults, conflicts: [], canEdit: canView && mayEdit,
       error: canView ? "" : "denied", notice: "", busy: "", checking: false, presentationError: false,
     };
   }
@@ -103,6 +104,17 @@ export class GeneralEditor {
     });
   }
 
+  private permission(data: unknown) {
+    const allowed = (data as { can_manage?: unknown })?.can_manage;
+    const canEdit = this.mayEdit && (allowed === undefined ? this.state.canEdit : allowed === true);
+    // Drop a revoked draft even when the response cannot acknowledge a write.
+    if (!canEdit) {
+      this.verify = undefined;
+      this.set({ canEdit, form: this.state.saved ?? defaults, conflicts: [], checking: false, notice: "" });
+    }
+    return canEdit;
+  }
+
   refresh = async () => {
     if (!this.notify || !this.canView || this.state.busy) return;
     const controller = new AbortController();
@@ -112,6 +124,7 @@ export class GeneralEditor {
     try {
       const data = await request(endpoint, { project: "", signal: controller.signal });
       if (controller !== this.read) return;
+      const canEdit = this.permission(data);
       const saved = decode(data);
       const old = this.state;
       const form = { ...saved };
@@ -124,7 +137,7 @@ export class GeneralEditor {
       const pending = this.verify;
       const matched = pending && keys.every(k => pending.settings[k] === undefined || pending.settings[k] === saved[k]);
       this.verify = undefined;
-      this.set({ saved, form, conflicts, busy: "", checking: false, error: "", presentationError: false,
+      this.set({ saved, form, conflicts, canEdit, busy: "", checking: false, error: "", presentationError: false,
         notice: matched ? "matched" : pending?.reason ?? "" });
       if (matched || old.presentationError || (old.saved && keys.some(k => old.saved?.[k] !== saved[k])))
         this.applyPresentation();
@@ -175,15 +188,16 @@ export class GeneralEditor {
     try {
       const data = await request(endpoint, { method: "PATCH", project: "", body: { settings, expected },
         signal: controller.signal });
+      const canEdit = this.permission(data);
       const saved = decode(data, settings);
-      this.set({ saved, form: saved, busy: "", notice: "saved", presentationError: false });
+      this.set({ saved, canEdit, form: saved, busy: "", notice: "saved", presentationError: false });
       this.applyPresentation();
     } catch (e) {
       const status = e instanceof APIError ? e.status : 0;
       if (status === 401 || status === 403) this.denied();
       else if (status === 400) this.set({ busy: "", error: "invalid" });
       else {
-        this.verify = { settings, reason: status === 409 ? "changed" : "unconfirmed" };
+        if (this.state.canEdit) this.verify = { settings, reason: status === 409 ? "changed" : "unconfirmed" };
         this.set({ busy: "", checking: true });
         await this.refresh();
       }

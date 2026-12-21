@@ -213,6 +213,9 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   const t = useText();
   const [actions, setActions] = useState(null);
   const [tab, go] = useState(section || null);
+  const root = React.useRef(null);
+  const [leave, setLeave] = useState(null);
+  useEffect(() => setLeave(null), [project?.id, tab]);
   useEffect(() => {
     if (section) return;
     const read = () => {
@@ -226,7 +229,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   }, [section]);
   // Delay mounting the default tab until the deep link is resolved.
   if (!section && !tab) return <Header title={title} />;
-  if (section && !project) return <p>Выберите проект</p>;
+  if (section && !project) return <p>{t('Выберите проект', 'Select a project')}</p>;
   const allow = {
     general: !!general,
     updates: !!general,
@@ -249,9 +252,10 @@ export function Operations({ section = '', id = '', title, general, auth }) {
     .filter(([k]) => allow[k])
     .map(([value, icon]) => ({ value, icon, label: labels[value] || definitions[value][0] }));
   const v = section || (allow[tab] ? tab : items[0]?.value);
-  if (!allow[v]) return <p>Нет доступа к разделу</p>;
+  if (!allow[v]) return <p>{t('Нет доступа к разделу', 'You cannot access this section')}</p>;
   const navigate = (key) => {
     const url = new URL(location.href);
+    url.hash = '';
     url.searchParams.set('tab', key);
     url.searchParams.delete('telegram');
     if (key !== 'probes') url.searchParams.delete('provider');
@@ -261,8 +265,26 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   return (
     <>
       {!section && <Header title={title} />}
-      <section className="min-w-0 space-y-5">
-        {!section && <Tabs items={items} label={title} value={v} onChange={navigate} />}
+      <section ref={root} className="min-w-0 space-y-5">
+        {!section && <div className="sc-tabs"><Tabs items={items} label={title} value={v} onChange={key => {
+          if (key === v) return;
+          // GeneralEditor belongs to SettingsPage and survives tab changes.
+          if (v !== 'general' && root.current?.querySelector('[data-settings-dirty="true"]')) setLeave(key);
+          else navigate(key);
+        }} /></div>}
+        {!section && !allow[tab] && <p role="alert">{t('Нет доступа к запрошенной вкладке.', 'You cannot access the requested tab.')}</p>}
+        {leave && allow[leave] && <Modal open size="sm" onClose={() => setLeave(null)}
+          title={t('Перейти без сохранения?', 'Leave without saving?')}>
+          <div className="grid gap-4" data-settings-leave={leave}>
+            <p>{t('Изменения на текущей вкладке будут потеряны.', 'Your changes on this tab will be lost.')}</p>
+            <div className="flex flex-wrap gap-3">
+              <Button type="button" onClick={() => setLeave(null)}>{t('Остаться', 'Stay')}</Button>
+              <Button type="button" variant="outline" onClick={() => { setLeave(null); navigate(leave); }}>
+                {t('Перейти без сохранения', 'Leave without saving')}
+              </Button>
+            </div>
+          </div>
+        </Modal>}
         {descriptions[v] && <SectionIntro compact nested art={descriptions[v][0]}
           title={labels[v] || definitions[v][0]} description={descriptions[v][1]}
           actions={v === 'health' || v === 'abuse' ? <div ref={setActions} /> : null} />}
@@ -273,7 +295,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
         ) : v === 'auth' ? (
           auth
         ) : !project ? (
-          <p>Выберите проект</p>
+          <p>{t('Выберите проект', 'Select a project')}</p>
         ) : (
           <Operation
             key={project.id + v + (id || '')}

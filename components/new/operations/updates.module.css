@@ -135,3 +135,26 @@
   .facts { grid-template-columns: minmax(0,1fr); gap: 14px; padding: 20px 0; }
   .facts > div { border: none; padding: 0 20px; }
 }
+.path {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 15px;
+  font-weight: 580;
+  margin-block: 16px;
+}
+.path code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--axo-surface-2);
+}
+.path code:last-child { color: var(--axo-accent); }
+.confirm { min-width: 0; overflow-wrap: anywhere; }
+.confirm .path { margin-top: 0; }
+.confirm button { max-width: 100%; height: auto; min-height: 42px; white-space: normal; }
+@container (max-width: 580px) {
+  .actions { gap: 12px; }
+}
