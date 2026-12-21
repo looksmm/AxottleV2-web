@@ -16,7 +16,6 @@ import { Select } from '../select';
 import {
   directions,
   keys,
-  fields,
   list,
   label,
   names,
@@ -56,7 +55,7 @@ export function Switch({
     </label>
   );
 }
-export function Routes({ data, draft: d, edit, disabled }: Props) {
+export function Routes({ data, draft: d, edit, disabled, ask }: Props & { ask: (kind:'recommended'|'clear')=>void }) {
   const t = useText();
   const desc = [
     t('Напрямую', 'Direct connection'),
@@ -85,7 +84,7 @@ export function Routes({ data, draft: d, edit, disabled }: Props) {
       <section className={s.panel}>
         <div className={s.row}>
           <div>
-            <h2>{t('Глобальные фильтры', 'Global filters')}</h2>
+            <h2>{t('Ручные условия', 'Manual rules')}</h2>
             <p>
               {d.manual
                 ? t(
@@ -137,8 +136,9 @@ export function Routes({ data, draft: d, edit, disabled }: Props) {
                       label={j ? t('IP и подсети', 'IPs and subnets') : t('Домены', 'Domains')}
                     >
                       <Textarea
+                        placeholder={j ? '192.0.2.0/24' : 'domain:example.org'}
                         aria-label={names[key] + (j ? ' IP' : t(' домены', ' domains'))}
-                        disabled={disabled}
+                        readOnly={disabled}
                         rows={5}
                         spellCheck={false}
                         value={d.fields[k]}
@@ -153,7 +153,7 @@ export function Routes({ data, draft: d, edit, disabled }: Props) {
                     'One condition per line. Select groups in GeoAssets.',
                   )}
                 </p>
-                {!i && (
+                {!i && !!data.russian_zones && (
                   <Button size="sm" variant="outline" disabled={disabled} onClick={zones}>
                     {t('Добавить зоны .ru, .su и .рф', 'Add .ru, .su and .рф')}
                   </Button>
@@ -226,38 +226,17 @@ export function Routes({ data, draft: d, edit, disabled }: Props) {
           </div>
         </details>
       </section>
-      {!disabled && (
-        <div className={s.actions}>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              edit({
-                fields: fields(data.recommended),
-                torrent: data.recommended.torrent,
-                profile: { ...d.profile, domain_strategy: 'IPIfNonMatch' },
-                dns: { direct_dns: 'yandex', proxy_dns: 'cloudflare', fallback_dns: 'google' },
-              })
-            }
-          >
-            {t('Рекомендуемые настройки', 'Recommended settings')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              edit({ fields: fields({ ...data.recommended, domains: [], ips: [] }), torrent: false })
-            }
-          >
-            {t('Очистить фильтры', 'Clear filters')}
-          </Button>
-        </div>
-      )}
+      <div className={s.actions}>
+        {data.recommended && <Button size="sm" variant="outline" disabled={disabled}
+          onClick={() => ask('recommended')}>{t('Рекомендуемые настройки', 'Recommended settings')}</Button>}
+        <Button size="sm" variant="ghost" disabled={disabled || (!keys.some((k) => d.fields[k]) && !d.torrent)}
+          onClick={() => ask('clear')}>{t('Очистить фильтры', 'Clear filters')}</Button>
+      </div>
     </>
   );
 }
 
-export function Result({ draft: d, zones }: { draft: Draft; zones: string }) {
+export function Result({ draft: d, zones, dirty }: { draft: Draft; zones: string; dirty:boolean }) {
   const t = useText();
   const mode = Number(d.manual) + 2 * Number(d.geo);
   const manual =
@@ -269,16 +248,16 @@ export function Result({ draft: d, zones }: { draft: Draft; zones: string }) {
     ) as Action | false | undefined);
   const ip = d.geo && d.groups.find((g) => g.selector === 'geoip:ru')?.action;
   const rows: [string, Action | false | undefined][] = [
-    [t('Правило для .ru', '.ru rule'), manual],
+    [t('Домены .ru', '.ru domains'), manual],
     [t('IP из geoip:ru', 'IP in geoip:ru'), ip],
     ['BitTorrent', d.manual && d.torrent && 'direct'],
     [t('Остальной трафик', 'Other traffic'), false],
   ];
   const absent = missing(d.groups, d.release);
   return (
-    <aside className={s.panel} aria-live="polite">
+    <aside className={s.panel} data-routing-summary aria-label={t("Сводка правил", "Rule summary")}>
       <div className={s.row}>
-        <h2>{t('Что получит клиент', 'Client preview')}</h2>
+        <h2>{dirty ? t('В черновике', 'Draft rules') : t('Правила проекта', 'Project rules')}</h2>
         <FileJson size={18} />
       </div>
       <div className={s.part}>
@@ -311,7 +290,11 @@ export function Result({ draft: d, zones }: { draft: Draft; zones: string }) {
         </p>
       </div>
       <div className={s.part}>
-        <small>{t('Примеры для Xray', 'Xray examples')}</small>
+        <div className={s.totals}>
+        <div><small>{t('Условия','Conditions')}</small><b>{d.manual ? keys.reduce((n,k)=>n+list(d.fields[k]).length,0):0}</b></div>
+        <div><small>{t('Группы','Groups')}</small><b>{d.geo ? d.groups.length:0}</b></div>
+        </div>
+        <small>{t('Общие правила Xray', 'Shared Xray rules')}</small>
         {rows.map(([text, v]) => (
           <div key={text} className={s.sample}>
             <span>{text}</span>
@@ -319,6 +302,7 @@ export function Result({ draft: d, zones }: { draft: Draft; zones: string }) {
           </div>
         ))}
       </div>
+      {dirty && <div className={s.part}><p>{t('Эти изменения пока не переданы клиентам.', 'Edits have not been sent to clients yet.')}</p></div>}
       <div className={s.hint}>
         <Database size={16} />
         {d.geo

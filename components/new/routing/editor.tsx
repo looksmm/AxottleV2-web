@@ -1,156 +1,52 @@
 'use client';
-import { SectionIntro } from "@/components/new/section-intro";
-import { useEffect, useRef, useState } from 'react';
-import { Database, Route, Eye, RefreshCw } from 'lucide-react';
-import { request } from '@/lib/api';
+import { useState } from 'react';
+import { Database, Route, Eye, RefreshCw, Radio, CircleAlert, CheckCircle2 } from 'lucide-react';
 import { useText } from '@/lib/state';
+import { PanelEditor } from '../editor-host';
 import { Button } from '../button';
-import { SectionNav } from '../section-nav';
+import { SectionNav, StatusLabel } from '../section-nav';
+import { SectionIntro, Facts } from '../section-intro';
 import { Dialog } from '../dialog';
-import { draftFrom, payload, keys, list, missing, type Draft, type Release, type Snapshot } from './model';
+import { keys, list, type Tab } from './model';
 import { Routes, Result } from './routes';
 import { Assets } from './assets';
-import { Subscriptions, type Operation } from './subscriptions';
+import { Subscriptions } from './subscriptions';
+import { useEditor } from './use-editor';
 import s from './routing.module.css';
 
-type Review = { snapshot: Snapshot; publish: boolean };
-export function RoutingEditor({ project }: { project: string }) {
+export function RoutingEditor({ project, name }: { project: string; name: string }) {
   const t = useText();
-  const [data, setData] = useState<Snapshot>();
-  const [draft, setDraft] = useState<Draft>();
-  const [busy, setBusy] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [tab, setTab] = useState<'manual' | 'geo'>('manual');
-  const [review, setReview] = useState<Review>();
-  const [op, setOp] = useState<Operation>();
-  const task = useRef<AbortController | null>(null);
-  function close() {
-    setReview(undefined);
-    setOp(undefined);
-  }
-  function accept(v: Snapshot) {
-    if (v.project_id !== project || !v.settings)
-      throw Error(t('Обновите панель и повторите запрос.', 'Update the panel and retry.'));
-    setData(v);
-    setDraft(draftFrom(v));
-    setDirty(false);
-  }
-  async function run(work: (signal: AbortSignal) => Promise<void>) {
-    if (task.current) return;
-    const c = new AbortController();
-    task.current = c;
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      await work(c.signal);
-    } catch (err) {
-      if (!c.signal.aborted) {
-        close();
-        setError((err as Error).message);
-        window.scrollTo(0, 0);
-      }
-    } finally {
-      if (task.current === c) {
-        task.current = null;
-        setBusy(false);
-      }
-    }
-  }
-  const api = <T,>(signal: AbortSignal, path = '', body?: unknown, method = body ? 'POST' : 'GET') =>
-    request<T>('geo-assets/direct' + path, { project, body, method, signal });
-  const load = () => run(async (signal) => accept(await api<Snapshot>(signal)));
-  useEffect(() => {
-    load();
-    return () => {
-      task.current?.abort();
-      task.current = null;
-    };
-  }, [project]);
-  useEffect(() => {
-    if (!dirty) return;
-    const guard = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', guard);
-    return () => window.removeEventListener('beforeunload', guard);
-  }, [dirty]);
-  if (!draft || !data)
-    return error ? (
-      <div role="alert">
-        {error}{' '}
-        <Button variant="outline" onClick={load}>
-          {t('Повторить', 'Retry')}
-        </Button>
-      </div>
-    ) : (
-      <p>{t('Загружаем настройки…', 'Loading settings…')}</p>
-    );
-  const d = draft,
-    saved = data;
-  const editable = !!(saved.manage && saved.assign && saved.routing?.allowed);
-  function edit(value: Partial<Draft>) {
-    if (!editable) return;
-    setDraft((prev) => ({ ...prev!, ...value }));
-    setDirty(true);
-    setNotice('');
-    setError('');
-  }
-  const props = { data: saved, draft: d, edit, disabled: busy || !editable };
-  const check = (tag: string) =>
-    run(async (signal) => {
-      const release = await api<Release>(signal, '/check', { tag });
-      if (signal.aborted) return;
-      const absent = missing(d.groups, release);
-      if (absent.length)
-        throw Error(
-          t('Версия не изменена. В новой базе отсутствуют ', 'Version unchanged. Missing groups ') +
-            absent.map((g) => g.selector).join(', '),
-        );
-      edit({ release });
-      setNotice(
-        t(
-          'Оба файла проверены. Выберите группы и проверьте изменения.',
-          'Both files verified. Select groups and review the changes.',
-        ),
-      );
-    });
-  const preview = (publish = false) =>
-    run(async (signal) => {
-      const snapshot = await api<Snapshot>(signal, '/preview', payload(saved, d, publish));
-      if (snapshot.project_id !== project) throw Error(t('Проект изменился.', 'Project changed.'));
-      setReview({ snapshot, publish });
-    });
-  const apply = () =>
-    run(async (signal) => {
-      if (!review) return;
-      const v = await api<Snapshot>(signal, '', payload(saved, d, review.publish), 'PUT');
-      accept(v);
-      close();
-      if (v.routing?.failed)
-        setError(v.routing.message || t('Не удалось подтвердить синхронизацию.', 'Could not verify sync.'));
-      else if (review.publish) {
-        try {
-          const result = await api<{ skipped?: string[] }>(signal, '/clients', {
-            action: 'publish',
-            version: v.version,
-          });
-          setNotice(
-            [t('Правила выдачи подключены.', 'Delivery connected.'), ...(result.skipped || [])].join(' '),
-          );
-        } catch (e) {
-          setError(
-            t('Настройки сохранены. Проверьте выдачу. ', 'Settings saved. Check delivery. ') +
-              (e as Error).message,
-          );
-        }
-        accept(await api<Snapshot>(signal));
-      } else setNotice(v.routing?.message || t('Изменения сохранены.', 'Saved.'));
-      window.scrollTo(0, 0);
-    });
+  const [tab, setTab] = useState<Tab>('manual');
+  const { data: saved, draft: d, dirty, writing, disabled, editable, job, error, denied, notice, review,
+    question: op, invalid, blocked, newer, close, ask, edit, load, check, preview, confirm, act } = useEditor(project);
+  const title = t('Маршрутизация', 'Routing');
+  const busy = !!job;
+  if (!d || !saved) return (
+    <div data-routing={denied ? 'denied' : error ? 'error' : 'loading'} aria-busy={busy}>
+      <SectionIntro art="network" context={name} title={title}
+        description={denied ? <span role="alert">{t('Доступ к маршрутизации закрыт. Проверьте права в этом проекте.', 'Routing access denied. Check your permissions for this project.')}</span>
+          : error ? <span role="alert">{error}</span> : <span role="status">{t('Загружаем настройки…', 'Loading settings…')}</span>}
+        actions={(error || denied) && <Button variant="outline" loading={busy} onClick={load}>{t('Повторить', 'Retry')}</Button>} />
+    </div>
+  );
+  const props = { data: saved, draft: d, edit, disabled };
+  const labels = { manual: t('Маршруты','Routes'), geo: 'GeoAssets', subscriptions: t('Подписки','Subscriptions') };
+  const tabs = { manual: Route, geo: Database, subscriptions: Radio };
+  const info = review?.snapshot;
+  const syncFailed = saved.routing?.failed || saved.templates?.current === false;
+  const delivery = saved.clients;
+  const publication = !saved.routing?.allowed ? t('Нет данных','Unavailable') :
+    delivery?.pending ? t('Нужен откат','Rollback needed') :
+    !delivery ? t('Не подключена','Not connected') :
+    !delivery.current ? t('Не обновлена','Out of sync') :
+    delivery.options.auto ? t('Синхронизирована','In sync') : t('На паузе','Paused');
+  const progress = {
+    load: t('Сверяем настройки…','Checking settings…'),
+    preview: t('Проверяем шаблоны Xray…','Checking Xray templates…'),
+    check: t('Проверяем файлы…','Checking files…'),
+    save: t('Сохраняем настройки…','Saving settings…'),
+    clients: t('Проверяем состояние выдачи…','Checking delivery…')
+  };
   const prompts = {
     rollback: t(
       'Убрать добавленные правила выдачи и их копии шаблонов?',
@@ -165,144 +61,73 @@ export function RoutingEditor({ project }: { project: string }) {
       'Ежедневно проверять новую версию и обновлять выдачу при наличии всех групп?',
       'Check daily and update only if all groups exist?',
     ),
-    publish: '',
+
+    discard: newer
+      ? t('Загрузить настройки сервера вместо черновика? Все местные правки будут потеряны.', 'Load the server settings and discard all local edits?')
+      : t('Вернуться к сохранённым настройкам? Правки во всех трёх разделах будут потеряны.', 'Restore saved settings? Edits across all three sections will be lost.'),
+    clear: t('Будут очищены все шесть списков и выключен BitTorrent Direct.', 'Clear all six lists and switch off BitTorrent Direct?'),
+    recommended: t('Все ручные списки, DNS, стратегия доменов и BitTorrent заменятся рекомендуемыми настройками.', 'Replace all manual lists, DNS, domain strategy and BitTorrent with recommended settings?')
   };
-  function act(action: Operation) {
-    if (action === 'publish') preview(true);
-    else setOp(action);
-  }
-  const execute = () =>
-    run(async (signal) => {
-      if (!op || dirty) return;
-      if (op === 'legacy') {
-        const info = { version: saved.version, connection: saved.routing?.connection };
-        const prev = await api<{ routing?: { link?: string }; revision: string }>(signal, '/routing', {
-          ...info,
-          action: 'inspect',
-        });
-        if (prev.routing?.link)
-          await api(signal, '/routing', {
-            ...info,
-            action: 'rollback',
-            link: prev.routing.link,
-            revision: prev.revision,
-          });
-      } else await api(signal, '/clients', { action: op, version: saved.version, link: saved.clients?.link });
-      close();
-      accept(await api<Snapshot>(signal));
-      setNotice(t('Выдача обновлена.', 'Delivery updated.'));
-    });
-  const info = review?.snapshot;
-  const invalid = (d.geo && (!d.release || !d.groups.length)) || d.dns.proxy_dns === d.dns.fallback_dns;
-  const status =
-    saved.templates && !saved.templates.current
-      ? t(
-          'Изменения сохранены, но сверка шаблонов не завершена. Повторите сохранение.',
-          'Templates need reconciliation. Save again.',
-        )
-      : '';
-  return (
-    <div className={s.root}>
-      <SectionIntro art={tab === "manual" ? "network" : "globe"} className="mb-5"
-        title={t('Маршрутизация', 'Routing')}
-        description={tab === "manual" ? t("Правила выбора маршрута для клиентских подключений.", "Choose routing rules for client connections.") :
-          t("Версии геобаз и правила для групп.", "Geo database versions and group rules.")}
-        actions={editable && (
-          <div className={s.actions}>
-            {dirty && (
-              <Button
-                variant="ghost"
-                disabled={busy}
-                onClick={() => {
-                  accept(saved);
-                  setNotice('');
-                  setError('');
-                }}
-              >
-                {t('Отменить правки', 'Discard changes')}
-              </Button>
-            )}
-            <Button leftIcon={<Eye size={16} />} disabled={busy || invalid} onClick={() => preview()}>
-              {t('Предпросмотр', 'Preview')}
-            </Button>
-          </div>
-        )}
-      />
-      <SectionNav aria-label={t('Разделы маршрутизации', 'Routing sections')}>
-        {(['manual', 'geo'] as const).map((k) => (
-          <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>
-            {k === 'manual' ? (
-              <>
-                <Route size={16} />
-                {t('Маршруты', 'Routes')}
-              </>
-            ) : (
-              <>
-                <Database size={16} />
-                GeoAssets
-              </>
-            )}
-            <i data-on={d[k]} />
-          </button>
-        ))}
+  return <PanelEditor tag="div" project={project} hasChanges={dirty} saving={writing}>
+    <div className={s.root} data-routing={editable ? 'ready' : 'readonly'} data-dirty={dirty} data-busy={busy}>
+      <SectionIntro className={s.intro} art={tab === 'geo' ? 'globe' : 'network'} compact
+        context={<><span>{name}</span><StatusLabel tone={dirty || blocked ? 'warn' : 'muted'}>{blocked ? t('Нужна сверка','Check required') :
+          dirty ? t('Черновик', 'Draft') : !editable ? t('Только просмотр','Read only') : saved.version ? t('Версия ', 'Version ') + saved.version : t('Первая настройка','Initial setup')}</StatusLabel></>}
+        title={title}
+        actions={<>
+          {editable && <Button leftIcon={<Eye size={16}/>} disabled={disabled || !!invalid} onClick={() => preview()}>{t('Предпросмотр', 'Preview')}</Button>}
+          {dirty ? !blocked && <Button variant="outline" disabled={disabled} onClick={() => ask('discard')}>{t('Отменить правки', 'Discard changes')}</Button>
+            : !blocked && <Button variant="outline" disabled={busy} leftIcon={<RefreshCw size={15}/>} onClick={load}>{t('Обновить','Refresh')}</Button>}
+        </>}
+        footer={<Facts items={[
+          [t('Маршруты','Routes'), saved.settings.routes_enabled ? t('Включены','Enabled') : t('Выключены','Off')],
+          ['GeoAssets', saved.settings.geo_enabled ? saved.settings.tag : t('Выключены','Off')],
+          [t('Шаблоны Xray','Xray templates'), !saved.templates ? t('Нет данных','Unavailable') : saved.templates.current ? t('Проверено ', 'Checked ') + saved.templates.total : t('Нужна сверка','Check required')],
+          [t('Выдача','Delivery'), publication],
+        ]}/>}/>
+      <SectionNav className={s.tabs} aria-label={t('Разделы маршрутизации', 'Routing sections')}>
+        {(Object.keys(tabs) as Tab[]).map((key) => {
+          const Icon = tabs[key];
+          return <button key={key} type="button" aria-pressed={tab === key} data-routing-tab={key} onClick={() => setTab(key)}>
+            <Icon aria-hidden size={16}/>{labels[key]}
+          </button>;
+        })}
       </SectionNav>
-      {(error || status || saved.routing?.failed) && (
-        <div className={s.message} role="alert">
-          {error || status || saved.routing?.message}{' '}
-          <Button
-            disabled={busy}
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              if (dirty) {
-                accept(saved);
-                setError('');
-              } else load();
-            }}
-          >
-            {dirty ? t('Отменить изменения', 'Discard') : t('Обновить', 'Reload')}
-          </Button>
-        </div>
-      )}
-      {(busy || notice || !editable || dirty) && (
-        <div role="status" className={s.message}>
-          {busy ? (
-            <>
-              <RefreshCw size={16} />
-              {t('Проверяем настройки…', 'Checking settings…')}
-            </>
-          ) : (
-            notice ||
-            (!editable
-              ? t(
-                  'Только просмотр. Для изменений нужны права управления Flow, GeoAssets, Remnawave и публикации подписок.',
-                  'Read only. Editing requires Flow, GeoAssets, Remnawave and publishing permissions.',
-                )
-              : t(
-                  'Есть несохранённые изменения. Проверьте их перед сохранением.',
-                  'Review changes before saving.',
-                ))
-          )}
-        </div>
-      )}
+      {!editable && <div className={s.message} role="status">
+        <CircleAlert size={18}/><span>{t('Для редактирования нужен доступ к управлению GeoAssets и Remnawave, изменению Flow и публикации подписок.', 'Editing requires permission to manage GeoAssets and Remnawave, edit Flows and publish subscriptions.')}</span>
+      </div>}
+      {syncFailed && !blocked && <div className={s.message} role="alert"><CircleAlert size={18}/>
+        <span>{saved.routing?.allowed ?
+          t('Синхронизация не подтверждена. Проверьте шаблоны и выдачу, затем повторите сохранение.', 'Sync unconfirmed. Check templates and delivery, then save again.') :
+          t('Не удалось проверить подключение Remnawave. Обновите данные.', 'Could not verify Remnawave. Refresh the settings.')}</span>
+      </div>}
+      {(error || blocked) && <div className={s.message} role="alert" data-routing-blocked={blocked}>
+        <CircleAlert size={18}/><span>
+          {error || (newer ? t('На сервере изменились настройки или выдача. Версия ', 'Server settings or delivery changed. Version ') + newer.version : t('Проверьте состояние на сервере.', 'Check the server state.'))}
+          {dirty && ' ' + t('Черновик сохранён в этой вкладке.', 'Your draft is still in this tab.')}
+        </span>
+        {blocked && <Button disabled={busy} variant="outline" size="sm" onClick={newer ? () => ask('discard') : load}>
+          {newer ? t('Загрузить с сервера','Load server version') : t('Сверить с сервером', 'Check server state')}
+        </Button>}
+      </div>}
+      {invalid && !blocked && <div className={s.message} role="alert"><CircleAlert size={18}/><span>{invalid.text}</span>
+        {invalid.tab !== tab && <Button size="sm" variant="outline" onClick={() => setTab(invalid.tab)}>{labels[invalid.tab]}</Button>}
+      </div>}
+      {(job || notice) && <div role="status" className={s.message}>{job ? <RefreshCw size={16}/> : <CheckCircle2 size={16}/>}<span>{job ? progress[job] : notice}</span></div>}
       <div className={s.layout}>
         <div className={s.stack}>
-          <div className={s.stack} hidden={tab !== 'manual'}>
-            <Routes {...props} />
-          </div>
-          <div className={s.stack} hidden={tab !== 'geo'}>
-            <Assets {...props} check={check} busy={busy} />
-          </div>
-          <Subscriptions {...props} dirty={dirty} act={act} />
+          <div className={s.stack} hidden={tab !== 'manual'}><Routes {...props} ask={ask} /></div>
+          <div className={s.stack} hidden={tab !== 'geo'}><Assets {...props} check={check} busy={job === 'check'} /></div>
+          <div className={s.stack} hidden={tab !== 'subscriptions'}><Subscriptions {...props} dirty={dirty} act={act} invalid={!!invalid}/></div>
         </div>
-        <Result draft={d} zones={data.russian_zones} />
+        <Result draft={d} zones={saved.russian_zones} dirty={dirty} />
       </div>
       <Dialog
         open={!!review || !!op}
         onClose={() => {
           if (!busy) close();
         }}
-        title={op ? t('Управление выдачей', 'Delivery') : t('Проверка изменений', 'Review changes')}
+        panelClassName={s.dialog} title={op === 'discard' ? t('Отменить правки?', 'Discard changes?') : op === 'clear' || op === 'recommended' ? t('Заменить фильтры?', 'Replace filters?') : op ? t('Управление выдачей', 'Delivery') : t('Проверка изменений', 'Review changes')}
         footer={
           <>
             <Button variant="outline" disabled={busy} onClick={close}>
@@ -310,12 +135,12 @@ export function RoutingEditor({ project }: { project: string }) {
             </Button>
             <Button
               loading={busy}
-              variant={op === 'rollback' ? 'danger' : 'primary'}
-              onClick={op ? execute : apply}
+              variant={op && ['rollback','legacy','discard','clear'].includes(op) ? 'danger' : 'primary'}
+              onClick={confirm}
             >
-              {op
+              {op === 'discard' ? t('Сбросить', 'Discard') : op
                 ? t('Подтвердить', 'Confirm')
-                : review?.publish
+                : review?.body.save_only
                   ? t('Сохранить и подключить', 'Save and publish')
                   : t('Сохранить', 'Save')}
             </Button>
@@ -334,6 +159,9 @@ export function RoutingEditor({ project }: { project: string }) {
                 )}
               </p>
               <div className={s.review}>
+                <div>
+                  {t('Профиль', 'Profile')}<b>{info.profile.name}</b>
+                </div>
                 <div>
                   {t('Изменится шаблонов', 'Changed templates')}
                   <b>
@@ -361,6 +189,9 @@ export function RoutingEditor({ project }: { project: string }) {
                   DNS<b>{d.manual ? Object.values(d.dns).join(' · ') : t('По Flow', 'Flow')}</b>
                 </div>
               </div>
+              {saved.version > 0 && !saved.all_flows && (
+                <p>{t('Сейчас правила охватывают только выбранные Flow. После сохранения они станут общими для всего проекта.', 'Saving will extend these rules from selected Flows to the entire project.')}</p>
+              )}
               {d.geo && (
                 <p>
                   {t(
@@ -369,7 +200,7 @@ export function RoutingEditor({ project }: { project: string }) {
                   )}
                 </p>
               )}
-              {review?.publish ? (
+              {review?.body.save_only ? (
                 <p>
                   {t(
                     'Правила подписок Remnawave обновятся для выбранных приложений.',
@@ -400,5 +231,5 @@ export function RoutingEditor({ project }: { project: string }) {
         )}
       </Dialog>
     </div>
-  );
+  </PanelEditor>;
 }

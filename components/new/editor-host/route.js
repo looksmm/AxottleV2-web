@@ -2,7 +2,7 @@
 // the lifetime of each editor and the panel's native confirmation dialog.
 function createEditorRoute({ React, Button, Modal, Input }) {
   const h = React.createElement;
-  function Editor({ tag, project, hasChanges, children }) {
+  function Editor({ tag, project, hasChanges, saving, lang, children }) {
     const el = React.useRef(null);
     const pending = React.useRef(null);
     const [question, setQuestion] = React.useState(null);
@@ -15,17 +15,23 @@ function createEditorRoute({ React, Button, Modal, Input }) {
     }, []);
     React.useLayoutEffect(() => {
       if (typeof hasChanges === 'boolean') el.current.dirty = hasChanges;
-    }, [hasChanges]);
+      if (typeof saving === 'boolean') el.current.saving = saving;
+    }, [hasChanges, saving]);
     React.useLayoutEffect(() => {
       const host = el.current;
-      host.confirmAction = (message, action, verify = '', danger = false) => {
-        if (pending.current || !host.isConnected || sessionStorage.getItem('axo.workspace') !== project)
-          return Promise.resolve(false);
+      function currentProject() {
+        try {
+          return host.isConnected && sessionStorage.getItem('axo.workspace') === project;
+        } catch {
+          return false;
+        }
+      }
+      host.confirmAction = (message, action, verify = '', danger = false, kind = 'action') => {
+        if (pending.current || !currentProject()) return Promise.resolve(false);
         return new Promise((resolve) => {
-          pending.current = (yes) =>
-            resolve(yes && host.isConnected && sessionStorage.getItem('axo.workspace') === project);
+          pending.current = (yes) => resolve(yes && currentProject());
           setAnswer('');
-          setQuestion({ message, action, verify, danger });
+          setQuestion({ message, action, verify, danger, kind });
         });
       };
       // Project changes and Next links can unmount the element without
@@ -35,14 +41,27 @@ function createEditorRoute({ React, Button, Modal, Input }) {
       const index = window.navigation?.currentEntry?.index;
       let leaving = false;
       const dirty = () => !leaving && host.isConnected && !!(host.dirty || host.saving);
-      const warning = 'На странице есть несохранённые изменения. При выходе они будут потеряны.';
+      // Read the active language at the time of the event. Changing language
+      // must not remount a custom element or drop its unsaved inputs.
+      const english = () => (host.lang || document.documentElement.lang) === 'en';
+      const warning = () => english()
+        ? 'Leaving this page will discard your unsaved changes.'
+        : 'При выходе со страницы несохранённые изменения будут потеряны.';
+      const savingNotice = () => host.confirmAction(
+        english() ? 'Wait for the server to confirm the save before leaving.' : 'Дождитесь ответа сервера перед выходом со страницы.',
+        english() ? 'Saving changes' : 'Сохраняем изменения', '', false, 'saving',
+      );
       const proceed = async (resume) => {
-        if (await host.confirmAction(warning, 'Уйти без сохранения', '', true)) {
+        // A request already in progress cannot be discarded locally.
+        if (host.saving) return savingNotice();
+        if (await host.confirmAction(warning(), english() ? 'Discard and leave' : 'Уйти без сохранения', '', true, 'leave')) {
+          if (host.saving) return savingNotice();
           leaving = true;
-          resume();
-          setTimeout(() => {
+          try {
+            resume();
+          } finally {
             leaving = false;
-          }, 0);
+          }
         }
       };
       function click(e) {
@@ -72,7 +91,7 @@ function createEditorRoute({ React, Button, Modal, Input }) {
         });
       }
       function change(e) {
-        if (!dirty()) return;
+        if (!dirty() || typeof e.detail !== 'function') return;
         e.preventDefault();
         void proceed(e.detail);
       }
@@ -83,7 +102,8 @@ function createEditorRoute({ React, Button, Modal, Input }) {
       }
       function back(e) {
         if (!dirty() || location.pathname === new URL(current).pathname) return;
-        if (window.confirm(warning)) return;
+        if (host.saving) void savingNotice();
+        else if (window.confirm(warning())) return;
         e.stopImmediatePropagation();
         const pos = window.navigation?.currentEntry?.index;
         if (Number.isInteger(index) && Number.isInteger(pos) && index !== pos) history.go(index - pos);
@@ -106,7 +126,7 @@ function createEditorRoute({ React, Button, Modal, Input }) {
     return h(
       React.Fragment,
       null,
-      h(tag, { ref: el, 'data-project': project }, children),
+      h(tag, { ref: el, 'data-project': project, lang }, children),
       question &&
         h(
           Modal,
@@ -121,9 +141,11 @@ function createEditorRoute({ React, Button, Modal, Input }) {
               h(
                 Button,
                 { variant: 'outline', onClick: () => finish(false) },
-                question.action === 'Уйти без сохранения' ? 'Остаться' : 'Отмена',
+                question.kind === 'action'
+                  ? (lang === 'en' ? 'Cancel' : 'Отмена')
+                  : (lang === 'en' ? 'Stay' : 'Остаться'),
               ),
-              h(
+              question.kind !== 'saving' && h(
                 Button,
                 {
                   variant: question.danger ? 'danger' : 'primary',
@@ -139,7 +161,7 @@ function createEditorRoute({ React, Button, Modal, Input }) {
             ? h(
                 'label',
                 { className: 'block mt-4 text-sm break-all' },
-                'Введите домен ' + question.verify,
+                (lang === 'en' ? 'Enter the domain ' : 'Введите домен ') + question.verify,
                 h(Input, { value: answer, autoComplete: 'off', onChange: (e) => setAnswer(e.target.value) }),
               )
             : null,

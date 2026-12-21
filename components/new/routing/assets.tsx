@@ -14,13 +14,13 @@ import { useText } from '@/lib/state';
 import { Button } from '../button';
 import { Select } from '../select';
 import { Input, FormField } from '../input';
-import { directions, missing, names, type Action, type Props } from './model';
+import { canEdit, directions, missing, names, type Action, type Props } from './model';
 import { Switch } from './routes';
 import s from './routing.module.css';
 
 export function Assets({
   draft: d,
-  disabled,
+  data, disabled,
   edit,
   check,
   busy,
@@ -95,14 +95,15 @@ export function Assets({
                   placeholder={t('Последняя версия', 'Latest release')}
                   disabled={disabled}
                   value={tag}
-                  maxLength={12}
-                  onChange={(e) => setTag(e.target.value.replace(/[^0-9]/g, ''))}
+                  aria-label={t('Версия Runet Freedom', 'Runet Freedom release')}
+                  aria-invalid={!!tag && !/^\d{12}$/.test(tag)}
+                  onChange={(e) => setTag(e.target.value.trim())}
                 />
               </FormField>
               <Button
                 variant="outline"
                 loading={busy}
-                disabled={disabled || (!!tag && tag.length !== 12)}
+                disabled={disabled || (!!tag && !/^\d{12}$/.test(tag))}
                 onClick={() => {
                   setChoice('');
                   check(tag);
@@ -112,6 +113,7 @@ export function Assets({
                 {t('Проверить файлы', 'Check files')}
               </Button>
             </div>
+            {!!tag && !/^\d{12}$/.test(tag) && <p role="alert">{t('Введите 12 цифр или оставьте поле пустым для последней версии.', 'Enter 12 digits or leave blank for the latest release.')}</p>}
             <p>
               {t(
                 'Проверяем контрольные суммы и состав групп. Выбор версии вступит в силу после сохранения.',
@@ -177,10 +179,11 @@ export function Assets({
                 edit({ groups: d.groups.map((a, j) => (j === i ? { ...a, action: v as Action } : a)) })
               }
             />
-            {!disabled && (
+            {canEdit(data) && (
               <Button
                 size="icon"
                 variant="ghost"
+                disabled={disabled}
                 aria-label={t('Удалить ', 'Remove ') + g.selector}
                 onClick={() => edit({ groups: d.groups.filter((_, j) => j !== i) })}
               >
@@ -199,10 +202,12 @@ export function Assets({
             </p>
           </div>
         ) : (
-          !disabled && (
+          canEdit(data) && (
             <div className={s.part}>
               <FormField label={t('Найти группу в проверенных базах', 'Find a verified group')}>
                 <Input
+                  disabled={disabled}
+                  aria-label={t("Найти группу в проверенных базах", "Find a verified group")}
                   value={query}
                   onChange={(e) => {
                     setQuery(e.target.value);
@@ -227,13 +232,14 @@ export function Assets({
                 <Select
                   ariaLabel={t('Действие', 'Action')}
                   options={actions}
+                  disabled={disabled}
                   value={action}
                   onChange={(v) => setAction(v as Action)}
                 />
                 <Button
                   variant="outline"
                   leftIcon={<Plus size={16} />}
-                  disabled={!selected}
+                  disabled={disabled || !selected || d.groups.length >= 192}
                   onClick={() => {
                     edit({ groups: [...d.groups, { action, selector: selected }] });
                     setQuery('');
@@ -243,6 +249,7 @@ export function Assets({
                   {t('Добавить', 'Add')}
                 </Button>
               </div>
+              {d.groups.length >= 192 && <p>{t("Выбрано 192 группы. Удалите одну, чтобы добавить другую.", "192 groups selected. Remove a group before adding another.")}</p>}
               {options.length === 100 && (
                 <p>
                   {t(

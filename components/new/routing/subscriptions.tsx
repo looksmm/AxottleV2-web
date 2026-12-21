@@ -1,9 +1,9 @@
-import { ChevronDown, RefreshCw } from 'lucide-react';
+import { Radio } from 'lucide-react';
 import { useText } from '@/lib/state';
 import { Button } from '../button';
 import { Input, FormField } from '../input';
 import { Select } from '../select';
-import { apps, type Props, type Delivery } from './model';
+import { apps, hasConnection, type Props, type Delivery } from './model';
 import { Switch } from './routes';
 import s from './routing.module.css';
 
@@ -14,14 +14,14 @@ export function Subscriptions({
   disabled,
   edit,
   act,
-  dirty,
-}: Props & { dirty: boolean; act: (v: Operation) => void }) {
+  dirty, invalid,
+}: Props & { dirty: boolean; invalid: boolean; act: (v: Operation) => void }) {
   const t = useText(),
     pub = data.clients,
     pubOpts = pub?.options,
     prefs = d.delivery,
     rights = data.routing;
-  const set = (opts: Partial<Delivery>) => edit({ delivery: { ...prefs, ...opts }, deliveryChanged: true });
+  const set = (opts: Partial<Delivery>) => edit({ delivery: { ...prefs, ...opts } });
   const connection = rights?.connections || [];
   const desc = pub?.pending
     ? t('Требуется откат', 'Rollback required')
@@ -30,26 +30,26 @@ export function Subscriptions({
         ? t('Настройки синхронизированы', 'In sync')
         : t('Требуется обновление', 'Update required')
       : t('Выдача не подключена', 'Not connected');
-  if (!rights?.allowed) return null;
+  if (!rights?.allowed) return <section className={s.panel}><div className={s.part}>
+    <h2>{t('Выдача подписок', 'Subscription delivery')}</h2>
+    <p>{t('Для просмотра выдачи нужны права управления Remnawave, GeoAssets и публикации подписок.', 'Viewing delivery requires Remnawave and GeoAssets management and subscription publishing access.')}</p>
+  </div></section>;
+  const connected = hasConnection(data,d);
   return (
-    <section className={s.panel}>
-      <details open={pub?.pending || (!!pub && !pub.current)}>
-        <summary>
-          <span className={s.icon}>
-            <RefreshCw size={17} />
-          </span>
-          <span className={s.grow}>
-            <b>{t('Подписки', 'Subscriptions')}</b>
-            <small>{desc}</small>
-          </span>
-          <ChevronDown size={16} />
-        </summary>
+    <section className={s.panel} data-delivery={pub ? pub.pending ? 'pending' : pub.current ? 'current' : 'outdated' : 'off'}>
+      <div className={s.row}>
+        <span className={s.icon}><Radio size={18}/></span>
+        <div className={s.grow}>
+          <h2>{t('Выдача подписок','Subscription delivery')}</h2>
+          <p>{desc}{pub && !pubOpts?.auto && !pub.pending && t(' · Синхронизация на паузе', ' · Sync paused')}</p>
+        </div>
+      </div>
         <div className={s.pad}>
           <FormField label={t('Имя клиентского профиля', 'Client profile name')}>
             <Input
-              maxLength={64}
+              aria-label={t("Имя клиентского профиля", "Client profile name")}
               value={d.profile.name}
-              disabled={disabled}
+              readOnly={disabled}
               onChange={(e) => edit({ profile: { ...d.profile, name: e.target.value } })}
             />
           </FormField>
@@ -62,10 +62,8 @@ export function Subscriptions({
           {pub && pubOpts ? (
             <>
               <b>{(pubOpts.clients || []).map((k) => apps[k as keyof typeof apps] || k).join(' · ')}</b>
-              {pub.note && <p>{pub.note}</p>}
-              {pub.skipped?.map((msg) => (
-                <p key={msg}>{msg}</p>
-              ))}
+              {pub.note && <p>{t('При последней синхронизации появились замечания. Проверьте состояние подписок.', 'The last sync reported issues. Check subscriptions.')}</p>}
+              {!!pub.skipped?.length && <p>{t('Пропущено при публикации ', 'Skipped during publication ')}{pub.skipped.length}</p>}
               {dirty && (
                 <p>
                   {t(
@@ -140,7 +138,7 @@ export function Subscriptions({
                     value={prefs.connection}
                     disabled={disabled}
                     options={connection.map((c) => ({ value: c.id, label: c.name }))}
-                    onChange={(v) => set({ connection: v, sources: {} })}
+                    onChange={(v) => set(v === data.delivery?.connection ? { connection:v, sources:data.delivery.sources || {}, page:data.delivery.page } : { connection: v, sources: {}, page:undefined })}
                   />
                 </FormField>
               ) : (
@@ -151,17 +149,18 @@ export function Subscriptions({
                   )}
                 </p>
               )}
+              {!!connection.length && !connected && <p>{t('Выберите действующее подключение Remnawave для публикации.', 'Choose an available Remnawave connection to publish.')}</p>}
               <div className={s.row}>
                 {t('Все совместимые приложения', 'All supported clients')}
                 <Switch
                   name={t('Все приложения', 'All apps')}
                   disabled={disabled}
                   on={prefs.all}
-                  change={(all) => set({ all, clients: all ? Object.keys(apps) : prefs.clients })}
+                  change={(all) => set({ all })}
                 />
               </div>
               {!prefs.all && (
-                <div className={s.actions}>
+                <div className={s.apps}>
                   {Object.entries(apps).map(([id, name]) => (
                     <label key={id}>
                       <input
@@ -193,7 +192,7 @@ export function Subscriptions({
               <div className={s.actions}>
                 <Button
                   variant="outline"
-                  disabled={disabled || !prefs.connection || !prefs.clients.length}
+                  disabled={disabled || invalid || !connected || (!prefs.all && !prefs.clients.length)}
                   onClick={() => act('publish')}
                 >
                   {t('Подключить выдачу', 'Connect subscriptions')}
@@ -207,7 +206,6 @@ export function Subscriptions({
             </>
           )}
         </div>
-      </details>
     </section>
   );
 }
