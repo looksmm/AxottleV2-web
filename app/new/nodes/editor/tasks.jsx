@@ -7,7 +7,6 @@ import { StatusLabel } from '@/components/new/section-nav';
 import { unavailable } from '@/components/new/workspace/node-workspace.mjs';
 import { taskRows, taskFilter } from './detail-model.mjs';
 import s from './detail.module.css';
-import { Card } from '@/components/new/card';
 import { Select } from '@/components/new/select';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 
@@ -70,31 +69,43 @@ export function InstallStatus({ api, base, node, agent, onDenied }) {
   }, [api, base]);
   const step = recipe?.steps?.find((s) => s.status === 'failed' || s.status === 'running');
   if (!error && (!recipe || recipe.status === 'success')) return null;
+  const remnanode = step?.type === 'remnanode.install';
   return (
-    <Card className="space-y-2">
-      <strong>
-        {t('Установка · ', 'Installation · ')}
-        {recipe?.status === 'running'
-          ? t('в процессе', 'running')
-          : labels[recipe?.status] || recipe?.status || t('нет данных', 'unknown')}
-      </strong>
-      {step?.title && <div>{step.title}</div>}
-      <p>
-        {t('Агент · ', 'Agent · ')}
-        {agent.label}
-      </p>
-      {step?.type === 'remnanode.install' && (
-        <p>
-          {agent.tone === 'good'
-            ? t(
-                'Сверьте состояние Remnanode с журналом задач перед повторной установкой.',
-                'Check Remnanode and the task log before reinstalling.',
-              )
-            : t(
-                'Результат установки нельзя подтвердить без связи с агентом. Дождитесь его отчёта перед повтором.',
-                'Wait for the agent to confirm installation before retrying.',
-              )}
-        </p>
+    <section className={s.install} data-node-install={recipe?.status || 'unknown'}>
+      <header>
+        <h2>
+          {t('Установка · ', 'Installation · ')}
+          {recipe?.status === 'running'
+            ? t('в процессе', 'running')
+            : labels[recipe?.status] || recipe?.status || t('нет данных', 'unknown')}
+        </h2>
+        <StatusLabel tone={agent.tone}>
+          {t('Агент · ', 'Agent · ')}
+          {agent.label}
+        </StatusLabel>
+      </header>
+      {(step?.title || remnanode) && (
+        <div className={s.installInfo}>
+          {step?.title && (
+            <dl data-install-step="">
+              <dt>{t('Этап установки', 'Installation step')}</dt>
+              <dd>{step.title}</dd>
+            </dl>
+          )}
+          {remnanode && (
+            <p data-install-note="">
+              {agent.tone === 'good'
+                ? t(
+                    'Сверьте состояние Remnanode с журналом задач перед повторной установкой.',
+                    'Check Remnanode and the task log before reinstalling.',
+                  )
+                : t(
+                    'Результат установки нельзя подтвердить без связи с агентом. Дождитесь его отчёта перед повтором.',
+                    'Wait for the agent to confirm installation before retrying.',
+                  )}
+            </p>
+          )}
+        </div>
       )}
       {!step?.error && recipe?.error && <p role="alert">{recipe.error}</p>}
       {error && (
@@ -115,7 +126,7 @@ export function InstallStatus({ api, base, node, agent, onDenied }) {
           {t('Состояние сайта', 'Website status')}
         </a>
       )}
-    </Card>
+    </section>
   );
 }
 export function Tasks({ api, base, node, onDenied }) {

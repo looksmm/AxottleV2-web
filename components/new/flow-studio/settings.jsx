@@ -655,7 +655,7 @@ export function createFlowPanels({
             {doc.recommended && (
               <section className="axo-cfg-presets">
                 <strong>{t('Рекомендованные настройки', 'Recommended settings')}</strong>
-                <p className="xj-muted">{api.summary(doc.recommended, modes)}</p>
+                <p className="xj-muted">{api.summary(doc.recommended, modes, t)}</p>
                 <div className="axo-studio-bar">
                   <Button disabled={locked} onClick={() => act('recommend')}>
                     {t('Использовать рекомендации', 'Use recommended settings')}
@@ -667,7 +667,7 @@ export function createFlowPanels({
                   )}
                 </div>
                 <p className="xj-muted">
-                  {t('Сохранено в Flow', 'Saved in this flow')} · {api.summary(doc, modes)}
+                  {t('Сохранено в Flow', 'Saved in this flow')} · {api.summary(doc, modes, t)}
                 </p>
                 <p className="xj-muted">
                   {t(
@@ -709,7 +709,7 @@ export function createFlowPanels({
                         {t('Удалить', 'Delete')}
                       </Button>
                     </div>
-                    <p className="xj-muted">{api.summary(preset, modes)}</p>
+                    <p className="xj-muted">{api.summary(preset, modes, t)}</p>
                     {confirm && (
                       <Modal
                         open

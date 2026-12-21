@@ -32,9 +32,11 @@ const roleRU = {
 const state = (tone, label) => ({ tone, label });
 const unknown = (t) => state('muted', t('Нет данных', 'No data'));
 export const metricLabel = (r, t) => t(r.name, { cpu: 'CPU', memory: 'RAM', disk: 'Disk' }[r.key]);
-function age(asOf, when) {
-  const seconds = (Date.parse(asOf) - Date.parse(when)) / 1000;
-  return !Number.isFinite(seconds) || seconds < -60 ? null : Math.max(0, Math.floor(seconds));
+function age(evidence, when, delay = evidence.delay) {
+  const seconds = (Date.parse(evidence.as_of) - Date.parse(when)) / 1000;
+  // A timestamp outside the allowed skew at collection must never become
+  // a valid observation by sitting in the browser for another minute.
+  return !Number.isFinite(seconds) || seconds < -60 ? null : Math.floor(Math.max(0, seconds) + delay);
 }
 const recent = (elapsed, limit) => elapsed !== null && elapsed <= limit;
 const ru = (label, _english) => label;
@@ -52,8 +54,11 @@ export function percent(value, t = ru) {
 }
 function loads(evidence, t) {
   const m = evidence.metrics;
-  const elapsed = age(evidence.as_of, m?.measured_at);
-  const fresh = recent(elapsed, ttl.metrics) && recent(age(evidence.as_of, m?.received_at), ttl.metrics);
+  const elapsed = age(evidence, m?.measured_at);
+  const fresh =
+    !evidence.unavailable &&
+    recent(elapsed, ttl.metrics) &&
+    recent(age(evidence, m?.received_at), ttl.metrics);
   const metrics = resources.map((r) => {
     const x = m?.[r.key];
     const value = fresh && Number.isFinite(x) && x >= 0 && x <= 100 ? x : null;
@@ -68,7 +73,15 @@ function loads(evidence, t) {
 }
 function agentStatus(row, e, t) {
   if (row.management_mode === 'unmanaged') return state('muted', t('Не управляется', 'Unmanaged'));
-  const elapsed = age(e.as_of, e.heartbeat_at);
+  const elapsed = age(e, e.heartbeat_at);
+  if (
+    e.unavailable ||
+    e.delay > ttl.heartbeat ||
+    (row.agent_status === 'online' &&
+      elapsed > ttl.heartbeat &&
+      recent(age(e, e.heartbeat_at, 0), ttl.heartbeat))
+  )
+    return { ...state('muted', t('Данные устарели', 'Outdated data')), stale: true };
   if (row.agent_status === 'offline' || (row.agent_status === 'online' && elapsed > ttl.heartbeat))
     return state('bad', t('Нет связи', 'Offline'));
   if (e.has_agent === false || row.agent_status === 'not_installed')
@@ -79,7 +92,7 @@ function agentStatus(row, e, t) {
 }
 function remnanode(e, t) {
   const report = e.remnanode;
-  if (!recent(age(e.as_of, report?.at), ttl.service)) return unknown(t);
+  if (e.unavailable || !recent(age(e, report?.at), ttl.service)) return unknown(t);
   if (report.state === 'absent') return state('bad', t('Не установлен', 'Not installed'));
   if (report.state === 'activating') return state('muted', t('Запускается', 'Starting'));
   if (report.state === 'active') return state('good', t('Работает', 'Active'));
@@ -89,7 +102,7 @@ function remnanode(e, t) {
 }
 function snapshot(row, e, t) {
   if (row.remnawave_status === 'disabled') return state('muted', t('Отключена', 'Disabled'));
-  if (!recent(age(e.as_of, row.remnawave_status_updated_at), ttl.snapshot)) return unknown(t);
+  if (e.unavailable || !recent(age(e, row.remnawave_status_updated_at), ttl.snapshot)) return unknown(t);
   if (row.remnawave_status === 'connected') return state('good', t('На связи', 'Connected'));
   return row.remnawave_status === 'disconnected' ? state('bad', t('Нет связи', 'Offline')) : unknown(t);
 }
@@ -98,7 +111,7 @@ function inspect(e, t) {
   if (!r) return unknown(t);
   if (r.state === 'disabled') return state('muted', t('Отключён', 'Disabled'));
   if (r.state !== 'verified') return state('muted', t('Настраивается', 'Configuring'));
-  if (!recent(age(e.as_of, r.checked_at), ttl.relay)) return unknown(t);
+  if (e.unavailable || !recent(age(e, r.checked_at), ttl.relay)) return unknown(t);
   if (r.verified === true) return state('good', t('Мост доступен', 'Bridge reachable'));
   return r.verified === false ? state('bad', t('Сбой моста', 'Bridge failed')) : unknown(t);
 }
@@ -160,9 +173,14 @@ function diagnose(n, t) {
     add(
       'muted',
       agent.label,
-      t('Агент ещё не подтвердил связь с панелью.', 'The agent has not confirmed connectivity yet.'),
+      agent.stale
+        ? t(
+            'Обновите данные ноды, чтобы проверить связь с агентом.',
+            'Refresh the node to check agent connectivity.',
+          )
+        : t('Агент ещё не подтвердил связь с панелью.', 'The agent has not confirmed connectivity yet.'),
     );
-  if (n.elapsed != null && !n.fresh)
+  if (!agent.stale && n.elapsed != null && !n.fresh)
     add(
       'muted',
       t('Замер устарел', 'Stale metrics'),
@@ -247,9 +265,11 @@ function countryLabel(code, lang) {
   return countries.get(lang).of(code.toUpperCase());
 }
 
-export function nodeRow(row, canViewFlows, lang = 'ru') {
+export function nodeRow(row, canViewFlows, lang = 'ru', now = 0, unavailable = false) {
   const t = (ru, en) => (lang === 'en' ? en : ru);
-  const e = row.directory || {},
+  const asOf = Date.parse(row.directory?.as_of);
+  const delay = Number.isFinite(asOf) ? Math.max(0, now - asOf) / 1000 : 0;
+  const e = { ...row.directory, delay, unavailable },
     isRelay = row.node_type === 'relay';
   const managed = row.management_mode === 'axottle_managed';
   const agentless = row.management_mode === 'agentless';
@@ -283,9 +303,7 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
   const routed = flows.length > 0 || row.in_use === true;
   const expectRW = !expectRelay && Boolean(row.remnawave_node_id);
   const expectService =
-    !isRelay &&
-    managed &&
-    Boolean(expectRW || routed || (e.remnanode && e.remnanode.state !== 'absent'));
+    !isRelay && managed && Boolean(expectRW || routed || (e.remnanode && e.remnanode.state !== 'absent'));
   const relay = isRelay ? e.relay : null;
   const service = isRelay ? inspect(observations, t) : remnanode(observations, t);
   const { metrics, elapsed, fresh } = loads(observations, t);
@@ -345,9 +363,9 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
     elapsed,
     missing,
     fresh,
-    heartbeat: age(e.as_of, observations.heartbeat_at),
-    checked: age(e.as_of, isRelay ? observations.relay?.checked_at : observations.remnanode?.at),
-    snapshot: age(e.as_of, row.remnawave_status_updated_at),
+    heartbeat: age(e, observations.heartbeat_at),
+    checked: age(e, isRelay ? observations.relay?.checked_at : observations.remnanode?.at),
+    snapshot: age(e, row.remnawave_status_updated_at),
   };
   n.search = [
     name,

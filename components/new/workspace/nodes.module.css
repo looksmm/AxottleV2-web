@@ -90,7 +90,7 @@
   text-align: left;
   gap: 12px;
   padding: 12px 20px;
-  grid-template-columns: 1.06fr 1.5fr 1.04fr 1.19fr 2.15fr 0.64fr 16px;
+  grid-template-columns: 1.65fr 1.32fr 0.95fr 1.19fr 1.83fr 0.64fr 16px;
   min-height: 72px;
 }
 .row > *,
@@ -202,12 +202,23 @@
 }
 .details {
   display: grid;
-  grid-template-columns: 1fr 1.14fr 1fr;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  grid-template-rows: min-content auto;
   border-top: 1px solid var(--axo-divider);
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.5;
 }
 .group {
   padding: 20px;
+}
+@container (min-width:876px) {
+  .details > .group:first-child {
+    grid-row: span 2;
+    border-inline-end: 1px solid var(--axo-divider);
+  }
+  .details > .group:last-child {
+    border-top: 1px solid var(--axo-divider);
+  }
 }
 .nodeActions {
   display: flex;
@@ -221,15 +232,15 @@
 .nodeActions > button {
   min-width: 0;
   max-width: 100%;
-  min-height: 32px;
+  min-height: 38px;
   height: auto;
   padding-block: 6px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .group h3 {
-  font-size: 15px;
-  font-weight: 500;
+  font-size: 16px;
+  font-weight: 600;
 }
 .group p,
 .group dl > div,
@@ -239,11 +250,17 @@
 .group dl > div,
 .identity {
   justify-content: space-between;
+  gap: 12px;
+}
+.identity > span {
+  font-weight: 600;
 }
 .identity a {
   max-width: 100%;
   color: var(--axo-accent);
   gap: 4px;
+  font-weight: 500;
+  flex: none;
 }
 .identity a:hover {
   text-decoration: underline;
@@ -285,7 +302,7 @@
   .head {
     padding-inline: 12px;
     gap: 8px;
-    grid-template-columns: 1.05fr 1.38fr 1.04fr 1.12fr 1.8fr 0.64fr 16px;
+    grid-template-columns: 1.46fr 1.24fr 1fr 1.18fr 1.57fr 0.64fr 16px;
   }
   .load {
     gap: 12px;
@@ -380,6 +397,18 @@
     min-width: 0;
   }
 }
+@container (max-width:420px) {
+  .row {
+    grid-template-areas: 'ident ident arrow' 'place place place' 'health age age' 'load load load';
+  }
+  .row[data-agentless='true'] {
+    grid-template-areas: 'ident ident arrow' 'place place place' 'health health health';
+  }
+  .health,
+  .modeSummary {
+    max-width: 100%;
+  }
+}
 @container (max-width:680px) {
   .heading h1 {
     font-size: 24px;
@@ -442,13 +471,6 @@
   }
   .row {
     column-gap: 4px;
-  }
-  .row[data-agentless='true'] {
-    grid-template-columns: minmax(0, 1fr) 16px;
-    grid-template-areas: 'ident arrow' 'place place' 'health health';
-  }
-  .modeSummary {
-    max-width: 100%;
   }
   .name {
     gap: 6px;

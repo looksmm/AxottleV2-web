@@ -43,6 +43,58 @@
 .content > [role='alert'] {
   color: var(--axo-status-crit);
 }
+.install,
+.installInfo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.install {
+  padding: clamp(14px, 2cqw, 20px);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  background: var(--axo-surface);
+  overflow-wrap: anywhere;
+}
+.install header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+}
+.install h2 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.install [role='alert'] {
+  color: var(--axo-status-crit);
+  border-inline-start: 3px solid currentColor;
+  padding-inline-start: 12px;
+}
+.installInfo {
+  align-items: center;
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 16px;
+}
+.installInfo dt {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+}
+.installInfo dd {
+  font-weight: 600;
+  margin-top: 4px;
+}
+.installInfo p {
+  padding: 12px 14px;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+}
+@container (min-width:640px) {
+  .installInfo:has(dl + p) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  }
+}
 .top,
 .top a,
 .top button,
@@ -119,9 +171,8 @@
 .title button > span[title],
 .sub > * > span {
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .title > span {
   font-size: 13px;
@@ -156,20 +207,20 @@
   min-width: 0;
   text-align: left;
 }
-.sub > * + *:before {
-  content: '';
-  margin: 0 12px 0 4px;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--axo-border-strong);
-  flex: none;
-}
 .sub button {
-  gap: 0;
+  gap: 8px;
+  padding: 5px 10px;
+  min-height: 36px;
+  color: var(--axo-text);
+  background: var(--axo-surface-2);
+  border: 1px solid var(--axo-divider);
+  border-radius: var(--axo-radius-sm);
+}
+.sub button:hover {
+  border-color: var(--axo-accent);
 }
 .sub button svg {
-  margin-left: 8px;
+  color: var(--axo-text-muted);
 }
 .nav {
   margin-bottom: var(--axo-section-gap);
@@ -595,9 +646,6 @@ button.event:hover {
   }
   .sub > * {
     min-height: 24px;
-  }
-  .sub > * + *:before {
-    display: none;
   }
   .headerActions button:first-child:not(:only-child) {
     padding: 0 8px;

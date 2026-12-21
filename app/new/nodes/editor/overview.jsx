@@ -18,6 +18,7 @@ import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { Routes } from './node-header';
 import {
   checkRows,
+  validAvailability,
   diagnosis,
   eventTarget,
   number,
@@ -30,7 +31,8 @@ import s from './detail.module.css';
 
 // One failing source should never clear the other panels. Discard old results
 // after navigation, permissions changes or a switch to a different interval.
-function useReport(api, path, refresh) {
+function useReport(api, path, refresh, scope) {
+  const { id, project, mode } = scope || {};
   const [report, set] = useState({});
   useEffect(() => {
     if (!path) return;
@@ -38,23 +40,19 @@ function useReport(api, path, refresh) {
     const stop = pollVisible(async () => {
       try {
         const data = await api.get(path, { timeout: 16000 });
-        if (
-          path.includes('availability') &&
-          (!Array.isArray(data?.nodes) || data.nodes.some((n) => !n?.id))
-        )
-          throw Error();
+        if (id && !validAvailability(data, id, project, mode)) throw Error();
         if (path.includes('/events?') && !Array.isArray(data?.events)) throw Error();
-        if (live) set({ path, data });
+        if (live) set({ path, mode, data });
       } catch (error) {
-        if (live) set({ path, error });
+        if (live) set({ path, mode, error });
       }
     }, 30000);
     return () => {
       live = false;
       stop();
     };
-  }, [api, path, refresh]);
-  return path && path === report.path ? report : { loading: !!path };
+  }, [api, path, refresh, id, project, mode]);
+  return path && path === report.path && mode === report.mode ? report : { loading: !!path };
 }
 export function Panel({ title, action, children }) {
   return (
@@ -80,15 +78,13 @@ function Checks({ rows, canHealth, health, go, canRelay }) {
   return (
     <Panel
       title={t('Проверки', 'Checks')}
-      action={
-        canHealth && <Jump onClick={() => go('monitoring')}>{t('Доступность', 'Availability')}</Jump>
-      }
+      action={canHealth && <Jump onClick={() => go('monitoring')}>{t('Доступность', 'Availability')}</Jump>}
     >
       {rows.map((r) => {
         const content = (
           <>
             <span>{r.name}</span>
-            <span className={s.status} data-tone={r.tone}>
+            <span className={s.status} data-node-source={r.source} data-tone={r.tone}>
               <i />
               {r.label}
             </span>
@@ -122,9 +118,9 @@ function Checks({ rows, canHealth, health, go, canRelay }) {
     </Panel>
   );
 }
-function Notice({ n, rows, go, items }) {
+function Notice({ n, rows, go, items, healthError }) {
   const t = useText();
-  const { tone, title, body, tab } = diagnosis(n, rows, t);
+  const { tone, title, body, tab } = diagnosis(n, rows, t, healthError);
   const Icon = tone === 'good' ? CircleCheck : ['muted', 'idle'].includes(tone) ? Info : CircleAlert;
   const action = items.find(([k]) => k === tab);
   return (
@@ -216,9 +212,7 @@ export function Events({ items, sections, go, all = false, loading, error }) {
       title={all ? t('События', 'Events') : t('Последние события', 'Recent events')}
       action={!all && <Jump onClick={() => go('events')}>{t('Все события', 'All events')}</Jump>}
     >
-      {error && (
-        <p className={s.empty}>{t('Не удалось прочитать журнал ноды', 'Node log unavailable')}</p>
-      )}
+      {error && <p className={s.empty}>{t('Не удалось прочитать журнал ноды', 'Node log unavailable')}</p>}
       {items.length === 0 && !error && (
         <div className={s.emptySection}>
           <b>{loading ? t('Загружаем…', 'Loading…') : t('Событий пока нет', 'No events yet')}</b>
@@ -260,7 +254,7 @@ export function Events({ items, sections, go, all = false, loading, error }) {
     </Panel>
   );
 }
-export function Overview({ api, row, node: n, active, go, canView, readAvailability, items, refresh }) {
+export function Overview({ api, row, node: n, now, active, go, canView, readAvailability, items, refresh }) {
   const t = useText();
   const [hours, setHours] = useState(1),
     [series, setSeries] = useState('network');
@@ -282,16 +276,17 @@ export function Overview({ api, row, node: n, active, go, canView, readAvailabil
     api,
     canHealth ? '/health/availability?node_id=' + encodeURIComponent(n.id) : '',
     refresh,
+    { id: n.id, project: n.project, mode: row.management_mode },
   );
   const events = timeline(journal.data?.events, health.data, n.id, t);
-  const rows = checkRows(n, health.data, row.directory?.as_of, t);
+  const rows = checkRows(n, health.data, now || row.directory?.as_of, t);
   const log = (
     <Events
       items={events}
       sections={items}
       go={go}
       all={active === 'events'}
-      loading={journal.loading}
+      loading={journal.loading || health.loading}
       error={journal.error}
     />
   );
@@ -321,8 +316,8 @@ export function Overview({ api, row, node: n, active, go, canView, readAvailabil
       </div>
       <div className={s.side}>
         {metrics && resources}
-        <Notice n={n} rows={rows} items={items} go={go} />
-        {rows.length > 0 && (
+        <Notice n={n} rows={rows} items={items} go={go} healthError={!!health.error} />
+        {(rows.length > 0 || health.error) && (
           <Checks
             rows={rows}
             health={health}

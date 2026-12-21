@@ -5,6 +5,7 @@ import { useSession, useText } from '@/lib/state';
 import { request, readResource } from '@/lib/api';
 import { Installation } from '../operations/install';
 import { FleetPanel } from './embedded';
+import { clockSample, useNodeClock } from './node-clock.mjs';
 import { NodeBoard } from './node-board';
 import { NodeCountry } from './node-country';
 import { Dialog } from '../dialog';
@@ -43,19 +44,24 @@ function NodeDirectory({ project }) {
     [saved, mark] = useState(0),
     [uncertain, check] = useState(false);
   const pending = useRef(null);
+  const [now, observe] = useNodeClock();
   const refresh = useCallback(() => bump((n) => n + 1), []);
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
     const controller = new AbortController();
     set((old) => ({ ...old, loading: true }));
-    readResource('nodes?view=directory', {
-      project,
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
-    })
-      .then((raw) => {
-        if (!controller.signal.aborted) set({ data: readDirectory(raw, project), loading: false });
-      })
-      .catch((e) => {
+    async function read() {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', read);
+      const start = clockSample();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+      try {
+        const raw = await readResource('nodes?view=directory', { project, signal });
+        signal.throwIfAborted();
+        const data = readDirectory(raw, project);
+        observe(data.items[0]?.directory?.as_of, start);
+        set({ data, loading: false });
+      } catch (e) {
         if (controller.signal.aborted) return;
         const denied = [401, 403].includes(e.status);
         set({ loading: false, error: e, denied });
@@ -65,9 +71,15 @@ function NodeDirectory({ project }) {
           pending.current?.abort();
           lock(false);
         }
-      });
-    return () => controller.abort();
-  }, [project, revision]);
+      }
+    }
+    if (document.hidden) document.addEventListener('visibilitychange', read);
+    else void read();
+    return () => {
+      controller.abort();
+      document.removeEventListener('visibilitychange', read);
+    };
+  }, [project, revision, observe]);
   const dirty = !!draft && Object.values(draft).some(Boolean);
   const field = (name) => ({
     name,
@@ -97,8 +109,7 @@ function NodeDirectory({ project }) {
         signal: AbortSignal.any([c.signal, AbortSignal.timeout(30000)]),
       });
       if (c.signal.aborted) return;
-      if (!validNode(created, project) || created.name !== body.name || created.ip !== body.ip)
-        throw Error();
+      if (!validNode(created, project) || created.name !== body.name || created.ip !== body.ip) throw Error();
       edit(null);
       mark((n) => n + 1);
       report(
@@ -138,7 +149,7 @@ function NodeDirectory({ project }) {
     <PanelEditor tag="axo-node-directory" project={project} hasChanges={dirty} saving={busy}>
       <NodeBoard
         project={project}
-        listing={{ ...state, refresh, error: state.error && unavailable(state.error, t) }}
+        listing={{ ...state, now, refresh, error: state.error && unavailable(state.error, t) }}
         saved={saved}
         busy={busy || !!draft}
         create={

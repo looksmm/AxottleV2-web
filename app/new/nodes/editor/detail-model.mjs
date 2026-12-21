@@ -25,15 +25,10 @@ export function tabName(search) {
 
 // Independent availability results and history survive a change to agentless.
 export function supportsTab(node, key) {
-  if (
-    key === 'monitoring' &&
-    node?.management_mode === 'axottle_managed' &&
-    node.node_type === 'bot_runner'
-  )
+  if (key === 'monitoring' && node?.management_mode === 'axottle_managed' && node.node_type === 'bot_runner')
     return false;
   return (
-    node?.management_mode !== 'agentless' ||
-    !['agent', 'metrics', 'services', 'warp', 'relay'].includes(key)
+    node?.management_mode !== 'agentless' || !['agent', 'metrics', 'services', 'warp', 'relay'].includes(key)
   );
 }
 
@@ -66,8 +61,7 @@ export function chartWindow(data, hours, channel) {
     if (!pt) continue;
     for (const [key] of channel.axes) {
       const value = sample[key];
-      if (Number.isFinite(value) && value >= 0 && (channel.id === 'network' || value <= 100))
-        pt[key] = value;
+      if (Number.isFinite(value) && value >= 0 && (channel.id === 'network' || value <= 100)) pt[key] = value;
     }
   }
   const values = points.flatMap((pt) => channel.axes.map(([key]) => pt[key]).filter(Number.isFinite));
@@ -95,6 +89,19 @@ export function segments(points, key, max) {
   return paths;
 }
 
+export function validAvailability(data, id, project, mode) {
+  const node = data?.nodes?.[0];
+  return (
+    Array.isArray(data?.nodes) &&
+    data.nodes.length === 1 &&
+    node?.id === id &&
+    (!data.project || data.project === project) &&
+    (!node.project_id || node.project_id === project) &&
+    (!node.management_mode || node.management_mode === mode) &&
+    (!data.now || Number.isFinite(Date.parse(data.now)))
+  );
+}
+
 export function checkRows(n, health, asOf, t = ru) {
   const rows = [];
   function add(name, v, age, tab) {
@@ -102,17 +109,25 @@ export function checkRows(n, health, asOf, t = ru) {
   }
   if (!n.agentless) add(t('Агент Axottle', 'Axottle agent'), n.agent, n.heartbeat, 'agent');
   if (n.isRelay && !n.agentless) {
-    const backend =
-      { nginx: 'Nginx Stream', systemd: 'systemd' }[n.relay?.backend] || t('Мост', 'Bridge');
+    const backend = { nginx: 'Nginx Stream', systemd: 'systemd' }[n.relay?.backend] || t('Мост', 'Bridge');
     add([backend, n.relay?.target].filter(Boolean).join(' → '), n.service, n.checked, 'relay');
   } else {
     if (!n.agentless && (n.expectService || n.checked != null))
       add('Remnanode', n.service, n.checked, 'services');
-    if (n.expectRW || n.snapshot != null)
-      add('Remnawave', n.rw, n.snapshot, n.agentless ? null : 'services');
+    if (n.expectRW || n.snapshot != null) add('Remnawave', n.rw, n.snapshot, n.agentless ? null : 'services');
   }
   if (!health) return rows;
   const v = health.nodes?.find((row) => row.id === n.id);
+  const directoryTime = typeof asOf === 'number' ? asOf : Date.parse(asOf);
+  // A fresh directory can arrive before (or instead of) the next health report.
+  // Age the cached result too, without modifying its historical samples.
+  const recorded = Date.parse(health.now) || directoryTime;
+  const now = Math.max(recorded, directoryTime || 0);
+  const updated = Date.parse(v?.updated_at);
+  const expired =
+    v?.updated_at !== undefined
+      ? !Number.isFinite(updated) || updated > recorded + 60000 || now - updated > 180000
+      : now - recorded > 180000;
   for (const [key, name] of [
     ['core', t('HTTPS с панели', 'HTTPS from panel')],
     ['xray', t('Туннели Xray', 'Xray tunnels')],
@@ -122,10 +137,16 @@ export function checkRows(n, health, asOf, t = ru) {
     // Tunnel probes are attributed to the actual ingress. A standby or
     // relay may have no Xray sample of its own.
     if (key === 'xray' && !r && (n.standby || n.isRelay || n.routed === false)) continue;
-    const age = r?.at ? Math.floor(Date.parse(health.now || asOf) / 1000 - r.at) : null;
+    const age = Number.isSafeInteger(r?.at) && r.at > 0 ? Math.floor(now / 1000 - r.at) : null;
     const off = health.scheduler === false || v?.paused || (key === 'core' && health.https === false);
     const unsupported = key === 'core' && v?.supported === false && !r;
-    const stale = v?.stale || r?.stale || !Number.isFinite(age) || age < -60;
+    const stale =
+      expired ||
+      v?.stale ||
+      r?.stale ||
+      !Number.isFinite(age) ||
+      r.at * 1000 > recorded + 60000 ||
+      (n.agentless && now - r.at * 1000 > 180000);
     // Older reports did not expose per-source incident confirmation.
     const state = Array.isArray(v?.incident_sources) ? availabilityReadingState(v, key, health) : null;
     const valid =
@@ -133,7 +154,11 @@ export function checkRows(n, health, asOf, t = ru) {
       !stale &&
       (state
         ? ['ok', 'incident', 'pending', 'recovering'].includes(state)
-        : r?.total > 0 && r.ok >= 0 && r.ok <= r.total);
+        : Number.isSafeInteger(r?.total) &&
+          r.total > 0 &&
+          Number.isSafeInteger(r.ok) &&
+          r.ok >= 0 &&
+          r.ok <= r.total);
     const progress = valid && (state === 'pending' || state === 'recovering');
     const success = valid && (state ? state === 'ok' : r.ok === r.total && r.code === 'ok');
     let value;
@@ -160,7 +185,7 @@ export function checkRows(n, health, asOf, t = ru) {
   return rows;
 }
 
-export function diagnosis(n, rows, t = ru) {
+export function diagnosis(n, rows, t = ru, healthError = false) {
   const failed = rows.filter((r) => r.tone === 'bad');
   const primary = failed[0],
     issue = n.notices[0] || n.agent;
@@ -191,8 +216,7 @@ export function diagnosis(n, rows, t = ru) {
     return {
       tone: 'bad',
       title: primary.name + ' ' + primary.label.toLowerCase(),
-      body:
-        reasons.join('. ') || t('Проверьте результаты последнего опроса.', 'Check the latest results.'),
+      body: reasons.join('. ') || t('Проверьте результаты последнего опроса.', 'Check the latest results.'),
       tab: primary.tab,
     };
   }
@@ -216,6 +240,16 @@ export function diagnosis(n, rows, t = ru) {
       tone: 'muted',
       title: t('Проверки неполны', 'Incomplete checks'),
       body: incomplete.map((r) => r.name + ' · ' + r.label.toLowerCase()).join('. '),
+      tab: 'monitoring',
+    };
+  if (healthError && issue.tone === 'good')
+    return {
+      tone: 'muted',
+      title: t('Проверки неполны', 'Incomplete checks'),
+      body: t(
+        'Доступность ноды не подтверждена. Обновите результаты проверок.',
+        'Node availability is unconfirmed. Refresh the check results.',
+      ),
       tab: 'monitoring',
     };
   if (n.agentless && !n.notices.length)
@@ -286,9 +320,7 @@ export function timeline(events, health, id, t = ru) {
       tone: ok ? 'good' : 'bad',
       tab: 'monitoring',
       label:
-        name +
-        ' · ' +
-        (ok ? t('проверка пройдена', 'check passed') : r.ok + t(' из ', ' of ') + r.total),
+        name + ' · ' + (ok ? t('проверка пройдена', 'check passed') : r.ok + t(' из ', ' of ') + r.total),
       marker: ok ? t('Восстановление', 'Recovery') : t('Сбой проверки', 'Check failed'),
     });
   }
@@ -298,9 +330,7 @@ export function timeline(events, health, id, t = ru) {
 }
 
 function siteAge(site, now) {
-  const start = Date.parse(
-    site.metadata?.last_install_scheduled_at || site.updated_at || site.created_at,
-  );
+  const start = Date.parse(site.metadata?.last_install_scheduled_at || site.updated_at || site.created_at);
   return Number.isFinite(start) ? Math.max(0, now - start) : null;
 }
 export function siteDelay(site, now = Date.now()) {
@@ -313,10 +343,7 @@ export function siteWait(site, now = Date.now(), t = ru) {
     return t('Нет времени старта. Проверьте задачу агента', 'No start time. Check the agent task');
   return (
     (age >= 720000
-      ? t(
-          'Подтверждение задерживается. Откройте задачу агента',
-          'Confirmation overdue. Open the agent task',
-        )
+      ? t('Подтверждение задерживается. Откройте задачу агента', 'Confirmation overdue. Open the agent task')
       : t('Ожидаем подтверждения агента', 'Waiting for agent confirmation')) +
     ' · ' +
     Math.floor(age / 60000) +
@@ -328,9 +355,7 @@ export function siteWait(site, now = Date.now(), t = ru) {
 
 export function taskFilter(search) {
   const status = new URLSearchParams(search).get('status');
-  return ['pending', 'leased', 'running', 'failed', 'succeeded', 'canceled'].includes(status)
-    ? status
-    : '';
+  return ['pending', 'leased', 'running', 'failed', 'succeeded', 'canceled'].includes(status) ? status : '';
 }
 export function taskRows(result, node, id, status) {
   const tasks = id ? [result] : result?.tasks;

@@ -154,11 +154,7 @@ function Details({ project, node: n, canView, onFlow, remember, listing }) {
   const link =
     '/new/nodes/' + encodeURIComponent(n.id) + (['site', 'tasks'].includes(tab) ? location.search : '');
   return (
-    <section
-      id="node-details"
-      className={s.details}
-      aria-label={t('Сведения о ', 'Details for ') + n.name}
-    >
+    <section id="node-details" className={s.details} aria-label={t('Сведения о ', 'Details for ') + n.name}>
       <div className={s.group}>
         <div className={s.identity}>
           <span>{n.domain || n.ip || n.name}</span>
@@ -167,13 +163,10 @@ function Details({ project, node: n, canView, onFlow, remember, listing }) {
             <ArrowUpRight size={15} aria-hidden />
           </a>
         </div>
-        <p className={s.mobileMeta}>
-          {[n.role, roleSummary(n, canView, t)].filter(Boolean).join(' · ')}
-        </p>
+        <p className={s.mobileMeta}>{[n.role, roleSummary(n, canView, t)].filter(Boolean).join(' · ')}</p>
         {n.description && <p>{n.description}</p>}
         {n.notices.map((notice, i) => {
-          const Icon =
-            notice.tone === 'good' ? CheckCircle2 : notice.tone === 'muted' ? Info : CircleAlert;
+          const Icon = notice.tone === 'good' ? CheckCircle2 : notice.tone === 'muted' ? Info : CircleAlert;
           return (
             <p className={s.reason} key={i} data-tone={notice.tone}>
               <Icon aria-hidden size={16} />
@@ -191,10 +184,7 @@ function Details({ project, node: n, canView, onFlow, remember, listing }) {
         <h3>{t('Маршруты', 'Routes')}</h3>
         {!canView ? (
           <p>
-            {t(
-              'Для просмотра Flow нужны права на конфиги.',
-              'You need configuration access to view flows.',
-            )}
+            {t('Для просмотра Flow нужны права на конфиги.', 'You need configuration access to view flows.')}
           </p>
         ) : n.flows.length ? (
           <div className={s.links}>
@@ -232,6 +222,7 @@ function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember,
         type="button"
         className={s.row}
         data-agentless={n.agentless}
+        data-agent-state={n.agent.tone}
         onClick={toggle}
         aria-expanded={open}
         aria-controls={open ? 'node-details' : undefined}
@@ -303,7 +294,7 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
   const { can, scope: key } = useSession();
   const { lang } = useI18n();
   const canView = can('connection_units.view');
-  const { data, error, loading, refresh } = listing;
+  const { data, error, loading, refresh, now } = listing;
   // The return link and browser Back both restore the list for this tab.
   // Never reuse a saved search after a project, account or access change.
   function remember() {
@@ -335,8 +326,8 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
   const [expanded, setExpanded] = useState(false);
   const rows = useMemo(
     () =>
-      (data?.items || []).filter((n) => n.project_id === project).map((n) => nodeRow(n, canView, lang)),
-    [data, project, canView, lang],
+      (data?.items || []).filter((n) => n.project_id === project).map((n) => nodeRow(n, canView, lang, now)),
+    [data, project, canView, lang, now],
   );
   const { groups, display } = useMemo(() => selectNodes(rows, view), [rows, view]);
   const agents = agentCounts(rows);
@@ -503,9 +494,7 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
               </Button>
             </div>
             {!rows.length ? (
-              <div className="p-5">
-                {t('В этом проекте пока нет нод.', 'No nodes in this project yet.')}
-              </div>
+              <div className="p-5">{t('В этом проекте пока нет нод.', 'No nodes in this project yet.')}</div>
             ) : !display.length ? (
               <div className="p-5">
                 <p>{t('Подходящих нод нет', 'No matches')}</p>

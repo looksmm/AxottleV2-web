@@ -16,6 +16,7 @@ import { createRelayService } from '@/components/new/relay-service';
 import { Operations, useProjectAPI } from '@/components/new/operations/host';
 import { canReadAvailability } from '@/components/new/operations/availability.cjs';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
+import { clockSample, useNodeClock } from '@/components/new/workspace/node-clock.mjs';
 import { nodeRow, percent } from '@/components/new/workspace/node-model.mjs';
 import { NodeHeader, Host, sections, Pair } from './node-header';
 import { Tasks, TaskLink, InstallStatus } from './tasks';
@@ -57,7 +58,9 @@ function NodePage({ project, id, can }) {
   const content = useRef(null);
   const api = useProjectAPI(project),
     base = '/nodes/' + encodeURIComponent(id);
+  const [now, observeTime] = useNodeClock();
   const [node, show] = useState(null),
+    [unconfirmed, markUnconfirmed] = useState(false),
     [tab, setTab] = useState(() => tabName(location.search)),
     [data, set] = useState(null),
     [error, fail] = useState(''),
@@ -76,20 +79,24 @@ function NodePage({ project, id, can }) {
   // dashboard. The relay component still requires the loaded, authorized tab.
   const active = (!node && tab === 'relay') || items.some(([k]) => k === tab) ? tab : 'overview';
   const dashboard = ['overview', 'metrics', 'events'].includes(active);
+  // Overview, resources and events share the same directory request. Switching
+  // between them must not reset a pending read or start a second poll.
+  const readSection = dashboard ? 'overview' : active;
   const templates = can('selfsteal.manage');
-  const current = node ? nodeRow(node, canView, lang) : null;
+  const current = node ? nodeRow(node, canView, lang, now, unconfirmed) : null;
   const agentEdit = edit && !current?.agentless && node?.status === 'active';
   useEffect(() => {
     function back() {
-      set(null);
+      const next = tabName(location.search);
+      if (next !== tab) set(null);
       report('');
       linkTask('');
-      reload((i) => i + 1);
-      setTab(tabName(location.search));
+      if (next === 'tasks') reload((i) => i + 1);
+      setTab(next);
     }
     window.addEventListener('popstate', back);
     return () => window.removeEventListener('popstate', back);
-  }, []);
+  }, [tab]);
   function go(key) {
     if (busy || key === active || !items.some(([k]) => k === key)) return;
     const url = new URL(location.href);
@@ -138,34 +145,36 @@ function NodePage({ project, id, can }) {
     set(null);
     async function read() {
       if (inFlight || sending.current || !live || !hasAccess() || document.hidden) return;
+      clearTimeout(timer);
       inFlight = true;
       loading(true);
       let header = false;
       try {
+        const started = clockSample();
         const n = await api.get(base + '?view=directory', { timeout: 18000 });
         if (!live || !hasAccess()) return;
         if (!validNode(n, project, id)) throw Object.assign(Error(), { status: 404 });
+        const at = observeTime(n.directory?.as_of, started);
+        markUnconfirmed(false);
         header = true;
         if (n.management_mode === 'agentless') select('');
         show(n);
         // A deep link or a fresh directory response may switch the visible tab.
-        if (!sections(can, n, t).some(([k]) => k === active)) return;
+        if (!sections(can, n, t).some(([k]) => k === readSection)) return;
         const agentless = n.management_mode === 'agentless';
-        const r = path[active] ? await api.get(base + '/' + path[active], { timeout: 20000 }) : {};
+        const r = path[readSection] ? await api.get(base + '/' + path[readSection], { timeout: 20000 }) : {};
         if (!live || !hasAccess()) return;
-        if (active === 'site' && templates && !agentless) {
+        if (readSection === 'site' && templates && !agentless) {
           const catalog = await api.get('/decoy/templates', { timeout: 15000 });
           if (!live || !hasAccess()) return;
-          r.templates = (catalog.templates || []).filter((t) =>
-            ['active', 'available'].includes(t.status),
-          );
+          r.templates = (catalog.templates || []).filter((t) => ['active', 'available'].includes(t.status));
         }
-        if (active === 'site') {
+        if (readSection === 'site') {
           if (!r.validation) throw Error();
-          observe(Date.now());
+          observe(at || Date.now());
           failures = 0;
           if (!agentless && r.deployment?.deploy_status === 'installing') {
-            timer = setTimeout(read, siteDelay(r.deployment));
+            timer = setTimeout(read, siteDelay(r.deployment, at));
           }
         }
         if (!live || !hasAccess()) return;
@@ -175,18 +184,19 @@ function NodePage({ project, id, can }) {
           typeof r !== 'object' ||
           Array.isArray(r) ||
           (r.node_id && r.node_id !== id) ||
-          (active === 'warp' &&
+          (readSection === 'warp' &&
             (!Array.isArray(r.tasks) ||
               r.tasks.some((x) => x?.node_id !== id || typeof x.kind !== 'string'))) ||
-          (active === 'network' && !Array.isArray(r.addresses)) ||
-          (active === 'site' && !r.validation) ||
-          (['services', 'domains'].includes(active) && (!r[active] || typeof r[active] !== 'object'))
+          (readSection === 'network' && !Array.isArray(r.addresses)) ||
+          (readSection === 'site' && !r.validation) ||
+          (['services', 'domains'].includes(readSection) &&
+            (!r[readSection] || typeof r[readSection] !== 'object'))
         )
           throw Error();
         set(r);
         block(false);
         if (
-          active === 'warp' &&
+          readSection === 'warp' &&
           r.tasks?.some(
             (t) => t.kind?.startsWith('warp.') && ['pending', 'running', 'leased'].includes(t.status),
           )
@@ -199,12 +209,13 @@ function NodePage({ project, id, can }) {
             return;
           }
           set(null);
-          if (active === 'site' && ![401, 403, 404].includes(e.status)) {
+          if (!header) markUnconfirmed(true);
+          if (readSection === 'site' && ![401, 403, 404].includes(e.status)) {
             fail(t('Не удалось обновить состояние сайта.', 'Could not refresh the website.'));
             if (++failures <= 5) timer = setTimeout(read, Math.min(30000, 4000 * failures));
             return;
           }
-          if (!header && !draftRef.current) show(null);
+          if (!header && !dashboard && !draftRef.current) show(null);
           fail(unavailable(e, t));
         }
       } finally {
@@ -231,7 +242,7 @@ function NodePage({ project, id, can }) {
       document.removeEventListener('visibilitychange', visible);
       clearTimeout(timer);
     };
-  }, [active, base, api, project, id, dashboard, refresh, templates, canView]);
+  }, [readSection, base, api, project, id, dashboard, refresh, templates, canView, observeTime]);
   async function send(action, body, title, method = 'post') {
     if (busy || blocked || sending.current || !confirm(title + ' · ' + node.name + '?')) return;
     sending.current = true;
@@ -313,13 +324,8 @@ function NodePage({ project, id, can }) {
     : [];
   const waiting = busy || blocked || reading;
   return (
-    <PanelEditor
-      tag="axo-node-editor"
-      project={project}
-      hasChanges={!!draft || !!template}
-      saving={busy}
-    >
-      <div ref={content} className={s.root} data-node-section={active}>
+    <PanelEditor tag="axo-node-editor" project={project} hasChanges={!!draft || !!template} saving={busy}>
+      <div ref={content} className={s.root} data-node-section={active} data-agent-state={current.agent.tone}>
         <NodeHeader
           node={current}
           row={node}
@@ -381,6 +387,7 @@ function NodePage({ project, id, can }) {
               api={api}
               readAvailability={canReadAvailability(can)}
               node={current}
+              now={now}
               row={node}
               active={active}
               items={items}
@@ -389,9 +396,7 @@ function NodePage({ project, id, can }) {
               refresh={refresh}
             />
           ) : (
-            !data &&
-            !error &&
-            active !== 'settings' && <p role="status">{t('Загружаем…', 'Loading…')}</p>
+            !data && !error && active !== 'settings' && <p role="status">{t('Загружаем…', 'Loading…')}</p>
           )}
           {data && active === 'agent' && (
             <Panel
@@ -488,7 +493,7 @@ function NodePage({ project, id, can }) {
                     deployed: t('Сайт установлен', 'Website deployed'),
                     installing: current.agentless
                       ? t('Управление сайтом приостановлено', 'Website management paused')
-                      : data.deployment && siteDelay(data.deployment) === 30000
+                      : data.deployment && siteDelay(data.deployment, now || undefined) === 30000
                         ? t('Нет подтверждения установки', 'Deployment unconfirmed')
                         : t('Устанавливаем сайт…', 'Deploying website…'),
                     failed: t('Ошибка установки', 'Deployment failed'),
@@ -499,7 +504,7 @@ function NodePage({ project, id, can }) {
                 {!current.agentless && data.deployment?.deploy_status === 'installing' && (
                   <>
                     <p>
-                      {siteWait(data.deployment, Date.now(), t)} ·{' '}
+                      {siteWait(data.deployment, now || Date.now(), t)} ·{' '}
                       {t('Данные обновлены', 'Last refreshed')}{' '}
                       {new Date(observed).toLocaleTimeString(t('ru-RU', 'en-GB'))}
                     </p>
@@ -522,12 +527,7 @@ function NodePage({ project, id, can }) {
                       placeholder={t('Шаблон сайта', 'Website template')}
                     />
                     {template && (
-                      <Button
-                        variant="outline"
-                        type="button"
-                        disabled={waiting}
-                        onClick={() => select('')}
-                      >
+                      <Button variant="outline" type="button" disabled={waiting} onClick={() => select('')}>
                         {t('Сбросить выбор', 'Clear selection')}
                       </Button>
                     )}
@@ -540,11 +540,7 @@ function NodePage({ project, id, can }) {
                         data.deployment?.deploy_status === 'installing'
                       }
                       onClick={() =>
-                        send(
-                          'selfsteal',
-                          { template_id: template },
-                          t('Установить сайт', 'Deploy website'),
-                        )
+                        send('selfsteal', { template_id: template }, t('Установить сайт', 'Deploy website'))
                       }
                     >
                       {data.deployment?.deploy_status === 'deployed'
@@ -578,11 +574,7 @@ function NodePage({ project, id, can }) {
                     variant="outline"
                     disabled={waiting}
                     onClick={() =>
-                      send(
-                        'network/refresh',
-                        {},
-                        t('Запросить сетевые адреса', 'Request network addresses'),
-                      )
+                      send('network/refresh', {}, t('Запросить сетевые адреса', 'Request network addresses'))
                     }
                   >
                     {t('Запросить адреса', 'Request addresses')}
