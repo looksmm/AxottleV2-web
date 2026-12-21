@@ -7,7 +7,7 @@ import { Installation } from '../operations/install';
 import { FleetPanel } from './embedded';
 import { clockSample, useNodeClock } from './node-clock.mjs';
 import { NodeBoard } from './node-board';
-import { NodeSSHAccess } from './node-ssh';
+import { NodeSSHAccess } from './node-ssh.jsx';
 import { NodeCountry } from './node-country';
 import { Dialog } from '../dialog';
 import { Input, FormField } from '../input';
