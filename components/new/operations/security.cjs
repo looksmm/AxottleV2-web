@@ -13,7 +13,7 @@ function currentRuntime(policy, runtime, overviewNow) {
 }
 
 const { SecurityEvents } = require('./events.cjs');
-const { Guard } = require('./guard.cjs');
+const { Guard, currentEgress, egressExpiry } = require('./guard.cjs');
 const { Infrastructure } = require('./infrastructure.cjs');
 const { ServiceRepair, readingExpires, reportClock } = require('./repair.cjs');
 const { Readiness } = require('./readiness.cjs');
@@ -429,13 +429,15 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     return view;
   }
   function denyEvents() {
-    // All three reads share the same project access. A denial invalidates
-    // sibling requests even if they would return a successful response later.
-    for (const name of ['signals', 'incidents', 'summary']) requests.current.delete(name);
+    // Pending registry and event reads share the same project access.
+    // Invalidate all of them before any late reply can restore old data.
+    requests.current.clear();
     eventAccess.current = { ...eventAccess.current };
     const denied = { denied: true, can_manage: false };
     set(prev => !prev?.abuse || prev.project !== expectedProject ? prev : {
-      ...prev, summary: null, signals: denied, incidents: denied, eventsAccess: (prev.eventsAccess || 0) + 1,
+      ...prev, summary: null, signals: denied, incidents: denied,
+      policy: null, runtime: denied, 'service-identities': denied, 'qos-overrides': denied,
+      eventsAccess: (prev.eventsAccess || 0) + 1,
     });
   }
   function loadDetails(view, names) {
@@ -447,6 +449,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       const token = {};
       requests.current.set(name, token);
       const events = name === 'signals' || name === 'incidents';
+      const compact = events || name === 'runtime' || name === 'service-identities' || name === 'qos-overrides';
       const apply = (value, denied = false) => {
         if (requests.current.get(name) !== token) return;
         requests.current.delete(name);
@@ -458,12 +461,12 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         });
       };
       // Older servers omit project and still return the legacy list shape.
-      api.get(ab + name + (events ? '?view=items' : ''), { timeout: 20000 }).then(result => {
-        if (events && result?.project != null && result.project !== project) apply(null, true);
+      api.get(ab + name + (compact ? '?view=items' : ''), { timeout: 20000 }).then(result => {
+        if (compact && result?.project != null && result.project !== project) apply(null, true);
         else apply(result ?? null);
       }, err => {
         if (requests.current.get(name) !== token) return;
-        if ((events || name === 'summary') && [401, 403].includes(err?.status)) denyEvents();
+        if ([401, 403].includes(err?.status)) denyEvents();
         else apply(null);
       });
     }
@@ -540,7 +543,13 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       load();
     }
   }, [viewEvents, manageEvents]);
-  const nodes = hasInventory ? data.nodes.filter(managedNode) : [];
+  // Use one point in time for the overview, tab count, filters and node cards.
+  const comparedAt = data?.clock?.() ?? Date.parse(data?.now);
+  const minutes = data?.schedule?.revision ? data.schedule.minutes : null;
+  const nodes = hasInventory ? data.nodes.filter(managedNode).map(n => {
+    const egress = currentEgress(n, comparedAt, minutes);
+    return egress === n.egress ? n : { ...n, egress };
+  }) : [];
   const pending = nodes.some(isPending);
   React.useEffect(() => {
     const hiddenAtStart = document.hidden;
@@ -560,10 +569,18 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   // the tab has been suspended longer than the report's validity window.
   const [, expire] = React.useState(0);
   React.useEffect(() => {
-    if (!data?.clock || !Array.isArray(data.nodes) || (tab && tab !== 'nodes')) return;
-    const deadlines = data.nodes.filter(n => n.recovery && managedNode(n))
-      .flatMap(n => [readingExpires(n), Date.parse(n.recovery.cooldown_until)])
-      .filter(Number.isFinite).sort((a, b) => a - b);
+    if (!data?.clock || !Array.isArray(data.nodes)) return;
+    const deadlines = [];
+    for (const n of data.nodes) {
+      if (!managedNode(n)) continue;
+      const end = egressExpiry(n, minutes);
+      if (Number.isFinite(end)) deadlines.push(end + 1);
+      if (n.recovery && (!tab || tab === 'nodes')) {
+        for (const at of [readingExpires(n), Date.parse(n.recovery.cooldown_until)])
+          if (Number.isFinite(at)) deadlines.push(at);
+      }
+    }
+    deadlines.sort((a, b) => a - b);
     if (!deadlines.length) return;
     let timer;
     function scheduleExpiry() {
@@ -580,7 +597,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     scheduleExpiry();
     document.addEventListener('visibilitychange', tick);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', tick); };
-  }, [data?.clock, data?.nodes, tab]);
+  }, [data?.clock, data?.nodes, minutes, tab]);
   const row = (...children) => h('div', { className: 'sc-row' }, ...children);
   const stack = (...children) => h('div', { className: 'sc-stack' }, ...children);
   const note = (...children) => h('div', { className: 'sc-note' }, ...children);
@@ -981,7 +998,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       case 'infra':
         return h(Infrastructure, { key: project, React, data, runtimeState, reload: refreshed, ui });
       case 'egress':
-        return h(Guard, { key: project, React, now: data.now, nodes, hasInventory, checkAction, schedule, canCheck: can_check, change, ui });
+        return h(Guard, { key: project, React, now: data.now, clock: data.clock, nodes, hasInventory, checkAction, schedule, canCheck: can_check, change, ui });
       case 'signals':
       case 'cases':
         return h(SecurityEvents, {

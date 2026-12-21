@@ -466,3 +466,230 @@ test('inspection does not renew manual HTTPS samples and pausing suppresses a pr
   assert.doesNotMatch(paused, /TCP 777 ms/);
   ui.stop();
 });
+
+const dataControl = (root, attr, value) => by(root, n => n.props['data-' + attr] === value)[0];
+const cards = root => elements(root, 'article');
+const state = card => card.props['data-state'];
+
+for (const lang of ['ru', 'en']) {
+  const ru = lang === 'ru';
+  test(lang + ' · page, search by role, draft filter, conflicting refresh and save stay local to the same node', async () => {
+    const nodes = Array.from({ length: 11 }, (_, i) =>
+      item({ id: String(i), name: 'Edge ' + i, live: i !== 4, paused: i === 6 }));
+    const ui = screen(report(...nodes, item({ id: 'other', name: 'WL-2', management_mode: 'agentless' })), { lang });
+    const first = await ui.settle();
+    assert.equal(cards(first).length, 8);
+    assert.equal(dataControl(first, 'page', 'previous').props.disabled, true);
+    assert.equal(dataControl(first, 'filter', 'all').props['aria-pressed'], true);
+    dataControl(first, 'page', 'next').props.onClick();
+    const second = ui.render();
+    assert.deepEqual(cards(second).map(n => n.props['data-node-id']), ['8', '9', '10']);
+    change(elements(cards(second)[1], 'select')[0], 'transit');
+    const selectFilter = key => {
+      const control = dataControl(ui.render(), 'filter', key);
+      assert.equal(control.props.disabled, false);
+      control.props.onClick();
+      const next = ui.render();
+      assert.equal(dataControl(next, 'filter', key).props['aria-pressed'], true);
+      return next;
+    };
+    assert.deepEqual(cards(selectFilter('attention')).map(n => n.props['data-node-id']), ['4']);
+    assert.deepEqual(cards(selectFilter('paused')).map(n => n.props['data-node-id']), ['6']);
+    change(elements(selectFilter('all'), 'input')[0], ru ? 'ТРАНЗИТ' : 'TRANSIT');
+    assert.deepEqual(cards(ui.render()).map(n => n.props['data-node-id']), ['9']);
+    change(elements(ui.render(), 'input')[0], '');
+    const draft = selectFilter('drafts');
+    assert.equal(cards(draft).length, 1);
+    assert.equal(elements(draft, 'details')[0].props.open, true);
+    assert.equal(elements(draft, 'select')[0].props.value, 'transit');
+    assert.equal(ui.calls.length, 1);
+    ui.handlers.get = () => report(...nodes.map((r, i) => i === 9 ? item(r.node, { role: 'standby' }) : r));
+    const conflict = await ui.click(ru ? 'Обновить данные' : 'Refresh data');
+    assert.match(text(conflict), ru ? /Роль изменилась/ : /Role changed/);
+    await ui.click(ru ? 'Вернуть черновик' : 'Restore draft');
+    ui.handlers.post = req => ({ role: req.role });
+    const saved = await ui.click(ru ? 'Сохранить роль' : 'Save role');
+    assert.deepEqual(ui.calls.at(-1).data, { project: 'p', action: 'role', node_id: '9', role: 'transit', previous: 'standby' });
+    assert.match(text(saved), ru ? /Роль сохранена/ : /Role saved/);
+    assert.equal(cards(saved).length, 0);
+    assert.equal(cards(await ui.click(ru ? 'Показать все' : 'Show all')).length, 8);
+  });
+
+  test(lang + ' · confirmed and absent evidence, a paused incident and unavailable sources have different states', async () => {
+    const withCore = (id, r) => item({ id, state: { signal: { status: 'ok' }, sources: { core: r, xray: reading } } });
+    const ui = screen({ ...report(
+      item(), withCore('empty', null), withCore('stale', { ...reading, stale: true }),
+      withCore('future', { ...reading, at: at + 90 }), withCore('bad', { ...reading, code: 'failed' }),
+      item({ id: 'paused', paused: true, state: { signal: { status: 'incident' }, sources: { xray: reading, core: reading } } }),
+      item({ id: 'mismatch' }, {}, { region: { state: 'done', codes: { Google: 'DE' } } }),
+      item({ id: 'issue', state: { signal: { status: 'incident' }, sources: {
+        core: { ...reading, code: 'tcp', alarm: true, ok: 0 }, xray: reading,
+      } } })
+    ), now: at, can_check: true, iw_available: true }, { lang });
+    const root = await ui.settle();
+    const all = cards(root);
+    assert.deepEqual(all.map(state), ['observed', 'waiting', 'waiting', 'waiting', 'waiting', 'paused', 'attention', 'attention']);
+    assert.match(text(root), ru ? /Инциденты доступности 1/ : /Availability incidents 1/);
+    assert.doesNotMatch(text(all[5]), ru ? /Инцидент доступности|Доступно/ : /Availability incident|Available/);
+    assert.match(text(area(all[3], 'core')), ru ? /устарел/ : /Stale/);
+    assert.doesNotMatch(text(area(all[4], 'core')), ru ? /Доступно/ : /Available/);
+    assert.match(text(area(all[6], 'region')), ru ? /Страны расходятся/ : /Country mismatch/);
+    assert.equal(elements(all[7], 'a')[0].props.href, '/new/nodes/issue');
+    ui.handlers.get = () => ({ ...report(item({}, {}, {
+      iw: { status: 'ok', at, ok: 1, total: 1 }, region: { state: 'unavailable' },
+    })), now: at + 1, iw_available: false });
+    const unavailable = await ui.click(ru ? 'Обновить данные' : 'Refresh data');
+    assert.equal(state(cards(unavailable)[0]), 'waiting');
+    assert.match(text(unavailable), ru ? /Данные IWTSY недоступны/ : /IWTSY data unavailable/);
+    assert.match(text(area(unavailable, 'region')), ru ? /Данные региона недоступны/ : /Region data unavailable/);
+    assert.equal(button(unavailable, ru ? 'Проверить регион' : 'Check region').props.disabled, true);
+    assert.doesNotMatch(text(unavailable), /400|Завершено|Complete/);
+  });
+}
+
+test('replaying the same snapshot does not renew its age or lose the draft, even when returning to a slow GET', async t => {
+  const timer = clock(t);
+  const apiReport = { ...report(item()), now: at, can_check: true };
+  const ui = screen(apiReport);
+  change(elements(await ui.settle(), 'select')[0], 'transit');
+  ui.render();
+  timer.advance(60000);
+  assert.equal(state(cards(await ui.settle())[0]), 'observed');
+  const delayed = Promise.withResolvers();
+  ui.handlers.get = () => delayed.promise;
+  timer.hide(true);
+  timer.advance(125000);
+  timer.hide(false);
+  assert.equal(cards(ui.render()).length, 0);
+  delayed.resolve(apiReport);
+  assert.match(text(await ui.settle()), /Ответ устарел/);
+  ui.handlers.get = () => ({ ...apiReport, now: at - 60 });
+  assert.equal(cards(await ui.click('Обновить данные')).length, 0);
+  ui.handlers.get = () => ({ ...apiReport, now: at + 185 });
+  const fresh = await ui.click('Обновить данные');
+  assert.equal(elements(fresh, 'select')[0].props.value, 'transit');
+  assert.deepEqual(ui.calls.map(call => call.method), Array(5).fill('get'));
+  ui.stop();
+});
+
+test('server permission downgrade clears both inspections and drafts, including malformed replies', async t => {
+  const timer = clock(t);
+  for (const nodes of [[item()], null]) {
+    const ui = screen();
+    change(elements(await ui.settle(), 'select')[0], 'transit');
+    ui.render();
+    await ui.click('Проверить доступы');
+    ui.handlers.get = () => ({ ...report(), nodes, can_check: false });
+    timer.advance(60000);
+    const denied = await ui.settle();
+    assert.doesNotMatch(text(denied), /UFW активен|Ограничить|Проверить доступы|Не сохранено/);
+    assert.equal(elements(denied, 'select').length, 0);
+    if (nodes) assert.match(text(denied), /Только просмотр/);
+    ui.handlers.get = () => report(item());
+    const restored = await ui.click('Обновить данные');
+    assert.equal(elements(restored, 'select')[0].props.value, 'entry');
+    assert.doesNotMatch(text(restored), /UFW активен|Ограничить/);
+    ui.stop();
+  }
+});
+
+test('one open access confirmation cannot be silently replaced by refresh or navigation', async () => {
+  const nodes = Array.from({ length: 9 }, (_, i) => item({ id: String(i) }));
+  const ui = screen(report(...nodes));
+  await ui.settle();
+  await ui.click('Проверить доступы');
+  const editing = await ui.click('Ограничить SSH');
+  assert.equal(button(editing, 'Обновить данные').props.disabled, true);
+  assert.equal(button(editing, 'Проверить регион').props.disabled, true);
+  assert.equal(dataControl(editing, 'page', 'next').props.disabled, true);
+  assert.equal(dataControl(editing, 'filter', 'waiting').props.disabled, true);
+  assert.equal(elements(editing, 'input')[0].props.disabled, true);
+  await button(editing, 'Обновить данные').props.onClick();
+  assert.equal(ui.calls.length, 2);
+  assert.equal(button(await ui.click('Отмена'), 'Обновить данные').props.disabled, false);
+});
+
+test('an explicit role error is never a successful acknowledgment and registration changes discard inspections', async t => {
+  const timer = clock(t);
+  const ui = screen();
+  change(elements(await ui.settle(), 'select')[0], 'transit');
+  ui.render();
+  ui.handlers.post = ({ action, role }) => action === 'role' ? { ok: false, role } : inspect;
+  const failed = await ui.click('Сохранить роль');
+  assert.match(text(failed), /Сохранение не подтверждено/);
+  assert.equal(elements(failed, 'select')[0].props.value, 'transit');
+  assert.equal(button(failed, 'Сохранить роль').props.disabled, true);
+  await ui.click('Проверить доступы');
+  ui.handlers.get = () => report(item({ state: { ...item().node.state, agent: 'replacement' } }));
+  timer.advance(61000);
+  assert.doesNotMatch(text(await ui.settle()), /UFW активен|Ограничить/);
+  ui.stop();
+});
+
+test('IWTSY uses the configured reachability convention, rejects contradictory data and expires late samples', async () => {
+  const withIW = (id, fields) => item({ id }, {}, { iw: {
+    status: 'ok', at, next: at + 3600, ok: 4, total: 5, ...fields,
+  } });
+  const ui = screen({ ...report(
+    withIW('ok', {}), withIW('partial', { ok: 3 }), withIW('old', { at: at - 600, next: at - 200 }),
+    withIW('alert', { status: 'closed', ok: 0, alert: true }),
+  ), now: at, iw_available: true });
+  const [ok, bad, old, alert] = cards(await ui.settle());
+  assert.equal(state(ok), 'observed');
+  assert.match(text(ok), /Завершено 4 \/ 5/);
+  assert.match(text(bad), /Некорректный ответ/);
+  assert.match(text(old), /Замер устарел/);
+  assert.equal(state(alert), 'attention');
+  for (const n of [bad, old, alert]) assert.doesNotMatch(text(n), /Завершено|Доступность подтверждена/);
+});
+
+test('a barely newer timestamp cannot revive a frozen inventory after a background interval', async t => {
+  const timer = clock(t);
+  const base = { ...report(item()), now: at };
+  const ui = screen(base);
+  await ui.settle();
+  timer.hide(true);
+  timer.advance(185000);
+  ui.handlers.get = () => ({ ...base, now: at + 1 });
+  timer.hide(false);
+  assert.match(text(await ui.settle()), /Ответ устарел/);
+  ui.handlers.get = () => ({ ...base, now: at + 185 });
+  assert.equal(state(cards(await ui.click('Обновить данные'))[0]), 'observed');
+  ui.stop();
+});
+
+test('inventory ages from the start of a delayed GET even before the next response arrives', async t => {
+  const timer = clock(t);
+  const base = { ...report(item()), now: at };
+  const ui = screen(base);
+  await ui.settle();
+  const slow = Promise.withResolvers();
+  ui.handlers.get = () => slow.promise;
+  timer.advance(61000);
+  timer.hide(true);
+  timer.advance(145000);
+  slow.resolve({ ...base, now: at + 61 });
+  assert.equal(state(cards(await ui.settle())[0]), 'observed');
+  const pending = Promise.withResolvers();
+  ui.handlers.get = () => pending.promise;
+  timer.advance(46000);
+  timer.hide(false);
+  assert.equal(cards(ui.render()).length, 0);
+  pending.resolve({ ...base, now: at + 252 });
+  assert.equal(state(cards(await ui.settle())[0]), 'observed');
+  ui.stop();
+});
+
+test('after correcting a device clock, only advancing Core time may reinstate the inventory', async t => {
+  const timer = clock(t);
+  const base = { ...report(item()), now: at };
+  const ui = screen(base);
+  await ui.settle();
+  timer.advance(3600000);
+  assert.equal(cards(await ui.settle()).length, 0);
+  timer.advance(-3600000);
+  assert.equal(cards(await ui.click('Обновить данные')).length, 0);
+  ui.handlers.get = () => ({ ...base, now: at + 3 });
+  assert.equal(state(cards(await ui.click('Обновить данные'))[0]), 'observed');
+  ui.stop();
+});

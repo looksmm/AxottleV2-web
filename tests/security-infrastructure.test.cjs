@@ -205,3 +205,245 @@ test('filter by reached thresholds excludes paused and disconnected nodes', () =
   view().items.find(item=>item['aria-pressed']===false).onClick();
   assert.deepEqual(view().nodes.map(row=>row['data-node-id']),['b']);
 });
+
+const tagged = (root, key, value) => all(root).find((item) => item[key] === value);
+const find = (root, query) => tagged(root, 'type', 'search').onChange({ target: { value: query } });
+const entries = (root) =>
+  all(root)
+    .filter((item) => item['data-record'])
+    .map((item) => item['data-record']);
+
+for (const lang of ['ru', 'en']) {
+  const ru = lang === 'ru';
+  test(lang + ' · search and threshold filters cover the whole report, including nodes outside page one', () => {
+    const react = hooks();
+    const rows = [
+      ...Array.from({ length: 13 }, (_, i) => node('agent-' + i, { paused: true })),
+      node('edge', { name: 'Съёмка', snapshot: 'udp_only', counts: { udp_dest_fanout: 1000 } }),
+      node('quiet', { online: false }),
+      node('new', { project: '', snapshot: 'waiting', online: false }),
+    ];
+    const view = (list = rows) => screen({ runtime: { ...runtime, nodes: list } }, lang, 'current', react);
+    const initial = view();
+    assert.equal(initial.nodes.length, 12);
+    tagged(initial.coverage, 'data-more', 'nodes').onClick();
+    assert.equal(view().nodes.length, 16);
+    assert.equal(view([...rows]).nodes.length, 16);
+    tagged(view().coverage, 'data-filter', 'threshold').onClick();
+    assert.deepEqual(
+      view().nodes.map((el) => el['data-node-id']),
+      ['edge'],
+    );
+    assert.equal(view().nodes[0]['data-alerts'], 3);
+    assert.equal(view().nodes[0]['data-quality'], 'partial');
+    tagged(view().coverage, 'data-filter', 'partial').onClick();
+    assert.deepEqual(
+      view().nodes.map((el) => el['data-node-id']),
+      ['edge', 'new'],
+    );
+    find(view().coverage, 'сЪЕМ');
+    assert.deepEqual(
+      view().nodes.map((el) => el['data-node-id']),
+      ['edge'],
+    );
+    tagged(view().coverage, 'data-filter', 'offline').onClick();
+    assert.match(text(view().coverage), ru ? /Совпадений нет/ : /No matches/);
+    find(view().coverage, '');
+    assert.deepEqual(
+      view().nodes.map((el) => el['data-node-id']),
+      ['quiet'],
+    );
+    assert.deepEqual(view().calls, []);
+  });
+  test(lang + ' · independent account and QoS searches include groups, assigned nodes and the loaded scope', () => {
+    const react = hooks();
+    const users = Array.from({ length: 15 }, (_, i) => ({
+      id: 's' + i,
+      username: 'operator-' + i,
+      service_role: 'ops-' + i,
+      internal_squad_name: i === 14 ? 'Дальний' : 'Nearby',
+    }));
+    const limits = Array.from({ length: 14 }, (_, i) => ({
+      id: 'q' + i,
+      user_username: 'user-' + i,
+      node_id: 'nn' + i,
+      node_name: i === 13 ? 'Somewhere-else' : 'Here',
+      rate_kbps: 100,
+      expires_at: null,
+    }));
+    const view = () =>
+      screen(
+        {
+          'service-identities': { items: users, total: 120, project: 'p' },
+          'qos-overrides': { items: limits, total: 14, project: 'p' },
+        },
+        lang,
+        'current',
+        react,
+      );
+    const first = view();
+    assert.equal(entries(first.accounts).length, 12);
+    assert.equal(entries(first.limits).length, 12);
+    assert.match(
+      text(first.accounts),
+      ru ? /Загружено 15 из 120.*среди загруженных/ : /Loaded 15 of 120.*loaded entries/,
+    );
+    tagged(first.limits, 'data-more', 'qos').onClick();
+    assert.equal(entries(view().limits).length, 14);
+    assert.equal(entries(view().accounts).length, 12);
+    find(view().accounts, 'ДАЛЬНИЙ');
+    find(view().limits, 'somewhere-else');
+    assert.deepEqual(entries(view().accounts), ['s14']);
+    assert.deepEqual(entries(view().limits), ['q13']);
+    find(view().accounts, 'OPS-12');
+    assert.deepEqual(entries(view().accounts), ['s12']);
+    assert.deepEqual(entries(view().limits), ['q13']);
+    find(view().limits, 'unknown-node');
+    assert.match(text(view().limits), ru ? /Совпадений нет/ : /No matches/);
+    assert.doesNotMatch(text(view().limits), ru ? /Записей нет/ : /No entries/);
+    assert.deepEqual(view().calls, []);
+  });
+}
+
+test('registry navigation focuses the chosen heading, even when its query has failed', () => {
+  const view = screen({ 'service-identities': null });
+  const calls = [];
+  for (const [key, root] of [
+    ['nodes', view.coverage],
+    ['accounts', view.accounts],
+    ['qos', view.limits],
+  ]) {
+    const title = all(root).find((el) => el.tag === 'h2');
+    assert.equal(title.tabIndex, -1);
+    title.ref.current = { focus: () => calls.push(key), scrollIntoView: () => calls.push('scroll') };
+    view.items.find((el) => el['data-jump'] === key).onClick();
+  }
+  assert.deepEqual(calls, ['nodes', 'scroll', 'accounts', 'scroll', 'qos', 'scroll']);
+});
+
+test('denied, unscoped or inconsistent replies do not expose references or masquerade as empty registries', () => {
+  const entry = { id: 'private', username: 'hidden', user_username: 'hidden' };
+  for (const bad of [
+    { project: 'other' },
+    { denied: true },
+    { items: [{ ...entry, project: 'other' }] },
+    { items: [{ ...entry, project_id: 'other' }] },
+    { items: null },
+    { items: [], total: 1 },
+    { total: 0 },
+  ]) {
+    const source = { project: 'p', items: [entry], total: 1, overrides: [entry], ...bad };
+    const out = screen({ 'service-identities': source, 'qos-overrides': source }, 'en');
+    for (const root of [out.accounts, out.limits]) {
+      assert.equal(tagged(root, 'role', 'alert').tag, 'div');
+      assert.doesNotMatch(text(root), /private|hidden|No entries/);
+    }
+  }
+  for (const key of ['policy', 'runtime']) {
+    const out = screen({ [key]: { denied: true } });
+    assert.equal(out.coverage['data-coverage'], 'denied');
+    assert.equal(out.nodes.length, 0);
+    assert.equal(
+      out.items.some((el) => el.tag === 'a'),
+      false,
+    );
+  }
+});
+
+test('report quality, missing limits and threshold rounding never turn partial evidence into complete coverage', () => {
+  const rows = [
+    node('a', { window: false }),
+    node('b', { rates: false }),
+    node('c', { snapshot: 'partial' }),
+    node('d', { snapshot: 'incomplete' }),
+    node('e', { online: null }),
+    node('f', { peak_mbps: 199.999999 }),
+  ];
+  const view = screen({ runtime: { ...runtime, nodes: rows } }, 'en');
+  assert.deepEqual(
+    view.nodes.map((el) => el['data-quality']),
+    ['partial', 'partial', 'partial', 'partial', 'partial', 'complete'],
+  );
+  assert.equal(view.nodes.at(-1)['data-alerts'], 5);
+  assert.match(text(view.nodes.at(-1)), /< 200 Mbps/);
+  const broken = screen({ policy: { ...policy, monitor: { ...monitor, peak_mbps: null } } }, 'en');
+  assert.equal(broken.nodes[0]['data-quality'], 'partial');
+  assert.match(text(broken.nodes[0]), /Unknown threshold/);
+  assert.equal(hits(broken.nodes[0]).length, 5);
+});
+
+test('a report from the future remains unusable even with a newer overview, and missing time is not a first cycle', () => {
+  const later = '2026-12-19T13:45:00Z';
+  const future = screen({ now: later, runtime: { ...runtime, at: later } }, 'en');
+  assert.equal(future.coverage['data-coverage'], 'stale');
+  assert.equal(future.nodes.length, 0);
+  assert.equal(screen({ runtime: { ...runtime, at: 'not-a-date', revision: '' } }).coverage['data-coverage'], 'error');
+  const view = screen(
+    { runtime: null, 'qos-overrides': { items: [{ id: 'one', node_name: 'Edge', expires_at: later }] } },
+    'en',
+  );
+  assert.match(text(view.limits), /Expiry unconfirmed/);
+  assert.match(text(future.coverage), /ahead of Core time/);
+  assert.doesNotMatch(text(future.coverage), /Age · 0 s/);
+});
+
+test('a report and QoS row expire at their own boundaries between regular clock ticks', (t) => {
+  const react = hooks();
+  react.useEffect = (setup) => setup();
+  let elapsed = 0;
+  const delays = [];
+  t.mock.method(Date, 'now', () => elapsed);
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(global, 'setTimeout', (_fn, delay) => delays.push(delay));
+  const at = new Date(Date.parse(stamp) - 115000).toISOString();
+  const expires = new Date(Date.parse(stamp) + 2000).toISOString();
+  const view = () =>
+    screen(
+      {
+        runtime: { ...runtime, at },
+        'qos-overrides': { items: [{ id: 'one', expires_at: expires }] },
+      },
+      'en',
+      'current',
+      react,
+    );
+  const initial = view();
+  assert.equal(initial.coverage['data-coverage'], 'current');
+  assert.equal(tagged(initial.limits, 'data-record', 'one')['data-expired'], false);
+  assert.deepEqual(delays, [2000]);
+  elapsed = 2000;
+  assert.equal(tagged(view().limits, 'data-record', 'one')['data-expired'], true);
+  assert.deepEqual(delays, [2000, 3001]);
+  elapsed = 5001;
+  assert.equal(view().coverage['data-coverage'], 'stale');
+  assert.deepEqual(delays, [2000, 3001]);
+});
+
+test('denial erases registry searches even if a stale response still carries items', () => {
+  const react = hooks();
+  react.useEffect = (setup) => setup();
+  const items = [
+    { id: 'old', username: 'prior' },
+    { id: 'new', username: 'other' },
+  ];
+  const view = (denied) => screen({ 'service-identities': { items, denied } }, 'en', 'current', react).accounts;
+  find(view(false), 'prior');
+  assert.deepEqual(entries(view(false)), ['old']);
+  const out = view(true);
+  assert.doesNotMatch(text(out), /prior|other/);
+  assert.deepEqual(entries(view(false)), ['old', 'new']);
+  assert.equal(tagged(view(false), 'type', 'search').value, '');
+});
+
+test('a very small nonzero rate stays distinct from zero and revoked QoS rows cannot be shown as active', () => {
+  const view = screen(
+    {
+      runtime: { ...runtime, nodes: [node('small', { peak_mbps: 0.00001 })] },
+      'qos-overrides': { project: 'p', total: 1, items: [{ id: 'one', state: 'revoked', user_username: 'wrong' }] },
+    },
+    'en',
+  );
+  assert.match(text(view.nodes[0]), /< 0\.001 Mbps/);
+  assert.doesNotMatch(text(view.limits), /wrong/);
+  assert.match(text(view.limits), /Registry unavailable/);
+});

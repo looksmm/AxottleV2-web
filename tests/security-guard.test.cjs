@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Guard } = require('../components/new/operations/guard.cjs');
+const { Guard, currentEgress, egressExpiry } = require('../components/new/operations/guard.cjs');
 
 function hooks() {
   const slots = [];
@@ -168,4 +168,169 @@ test('filtering by drift preserves the original control ID and counts verified d
   filtered.items.find(item => item.tag === 'input').onChange({target:{value:'no match'}});
   assert.equal(render().nodes.length, 0);
   assert.match(text(render().root), /No matching nodes/);
+});
+
+const shift = seconds => new Date(Date.parse(stamp) + seconds * 1000).toISOString();
+test('summary and Guard expire comparisons at the first elapsed task or measurement deadline', () => {
+  for (const egress of ['applied', 'drift']) {
+    for (const minutes of [0, 15, 30, 60, 180, 360]) {
+      for (const measured of [-15, 15, null]) {
+        const n = node({ egress, egress_measured_at: measured == null ? undefined : shift(measured) });
+        const expiry = Date.parse(stamp) + ((minutes || 30) + 5) * 60000 + Math.min(0, measured) * 1000;
+        assert.equal(egressExpiry(n, minutes), expiry);
+        assert.equal(currentEgress(n, expiry, minutes), egress);
+        assert.equal(currentEgress(n, expiry + 1, minutes), 'stale');
+        const screenState = screen([n], 'en', { clock: () => expiry + 1, schedule: { revision: 'r', minutes } });
+        assert.equal(screenState.nodes[0]['data-state'], 'stale');
+        assert.equal(n.egress, egress);
+      }
+    }
+  }
+});
+
+test('summary ageing preserves other states and does not infer a deadline from invalid or missing timestamps', () => {
+  const now = Date.parse(shift(3600));
+  for (const clock of [undefined, null, NaN, Infinity]) assert.equal(currentEgress(node(), clock, 15), 'applied');
+  for (const minutes of [undefined, null, -1, 21, '15']) assert.equal(currentEgress(node(), now, minutes), 'applied');
+  for (const patch of [
+    { egress: 'failed' }, { egress: 'pending' }, { egress: 'stale' }, { egress_at: null },
+    { egress_at: 'invalid' }, { egress_measured_at: shift(61) }, { egress_measured_at: 'invalid' },
+  ]) {
+    const n = node(patch);
+    assert.ok(Number.isNaN(egressExpiry(n, 15)));
+    assert.equal(currentEgress(n, now, 15), n.egress);
+  }
+  assert.equal(currentEgress({ egress: 'drift', egress_at: stamp }, now, 15), 'stale');
+});
+
+test('searching for a rule past the preview shows every match outside the collapsed group', () => {
+  const ui = hooks();
+  const members = [
+    node({ node_id: 'one' }), node({ node_id: 'two' }),
+    node({ node_id: 'three', rules: Array.from({ length: 6 }, (_, i) => rule('route-' + i)) }),
+  ];
+  const render = () => screen(members, 'en', { React: ui.reset() });
+  const find = value => render().items.find(item => item.tag === 'input').onChange({ target: { value } });
+  const preview = card => rules(card.children.find(item => item.tag === 'ul')).map(row => row['data-rule']);
+  const initial = preview(render().nodes[2]);
+  assert.deepEqual(initial, ['route-0', 'route-1', 'route-2', 'route-3']);
+  find(' ROUTE-5 ');
+  const filtered = render();
+  assert.deepEqual(filtered.nodes.map(card => card['data-node-id']), ['three']);
+  assert.ok(preview(filtered.nodes[0]).includes('route-5'));
+  assert.equal(rules(filtered.nodes[0]).length, 6);
+  find('route-');
+  assert.equal(preview(render().nodes[0]).length, 6);
+  find('');
+  assert.deepEqual(preview(render().nodes[2]), initial);
+});
+
+test('a late task completion cannot make a stale measurement current', () => {
+  const { nodes: [entry] } = screen([node({ egress_measured_at: shift(-35 * 60 - 1) })], 'ru', { now: stamp });
+  assert.equal(entry['data-state'], 'stale');
+  assert.equal(rules(entry)[0]['data-diff'], 'unknown');
+  assert.doesNotMatch(text(entry), /Правила совпадают|Совпадение подтверждено/);
+});
+
+test('a malformed timestamp or payload cannot confirm a matching policy', () => {
+  for (const change of [
+    { egress_at: 2026 }, { egress_measured_at: 'yesterday' }, { egress_measured_at: shift(61) },
+    { observed: [rule('smtp', { ports:[80] })] },
+  ]) assert.equal(screen([node(change)], 'en', { now: stamp }).nodes[0]['data-state'], 'invalid');
+});
+
+test('an unconfirmed connection is not online and intentionally unmanaged nodes are not checked', () => {
+  const result = screen([node({ online: 'false' }), node({ node_id:'wl', management_mode:'agentless' })]);
+  assert.equal(result.nodes.length, 1);
+  assert.match(text(result.root), /Связь неизвестна/);
+  assert.doesNotMatch(text(result.root), /На связи|Правила совпадают/);
+});
+
+test('age keeps advancing from the overview clock across a tab change', () => {
+  const result = screen([node()], 'en', { now:stamp, clock:()=>Date.parse(shift(2101)) });
+  assert.equal(result.nodes[0]['data-state'], 'stale');
+});
+
+for (const language of ['ru', 'en']) {
+  const ru = language === 'ru';
+  test(language + ' · the reference, timestamp source and expiry are separate, including manual schedules', () => {
+    const options = { now:stamp, schedule:{ minutes:0, revision:'r1' } };
+    const recent = screen([node({ egress_measured_at:shift(-2100) })], language, options);
+    assert.equal(recent.nodes[0]['data-state'], 'applied');
+    assert.equal(recent.items.find(el=>el['data-eg-time'])['data-eg-time'], 'measurement');
+    assert.equal(recent.items.find(el=>el['data-eg-age'] != null)['data-eg-age'], 2100);
+    assert.match(text(recent.nodes[0]), ru ? /35 мин назад/ : /35 min ago/);
+    const task = screen([node({ egress_at:shift(-60) })], language, options);
+    assert.equal(task.items.find(el=>el['data-eg-time'])['data-eg-time'], 'task');
+    assert.match(text(task.nodes[0]), ru ? /Время замера не подтверждено/ : /Measurement time unconfirmed/);
+    const stale = screen([node({ egress_at:shift(-2101) })], language, options);
+    assert.equal(stale.nodes[0]['data-state'], 'stale');
+    assert.equal(stale.items.find(el=>el['data-eg-reference'])['data-eg-reference'], 'ready');
+    const inconsistent = screen([node({ egress:'stale',egress_measured_at:shift(-15) })], language, options);
+    assert.equal(inconsistent.nodes[0]['data-state'],'stale');
+    const noClock = screen([node({ egress_at:shift(-90) })], language);
+    assert.match(text(noClock.root),ru ? /Возраст неизвестен/ : /Age unknown/);
+  });
+  test(language + ' · only actual differences are counted; removed and added ports are explicit', () => {
+    const { items, root } = screen([node({
+      egress:'drift', observed:[rule('smtp', { ports:[587, 587, 25, 2525], protocol:'udp', action:'drop' })],
+    })], language);
+    assert.deepEqual(items.filter(el=>el['data-difference']).map(text), [ru ? 'Изменено · 1' : 'Changed · 1']);
+    const deltas = items.filter(el=>el['data-eg-delta']);
+    assert.deepEqual(Object.fromEntries(deltas.map(el=>[el['data-eg-delta'],text(el.children[1])])), {
+      protocol:'TCP → UDP', action:'reject → drop', removed:'465', added:'2525',
+    });
+    assert.match(text(root), ru ? /Порты только в эталоне465/ : /Ports only in reference465/);
+    const same = screen([node({ egress:'drift', observed:[rule('smtp')] })], language);
+    assert.equal(same.items.some(el=>el['data-difference']), false);
+    assert.match(text(same.root), ru ? /агент сообщил о расхождении/ : /agent reported a discrepancy/);
+  });
+}
+
+test('disjoint totals never count pending, unsupported and offline as policy matches', () => {
+  const rows = [
+    node({egress:'drift'}), node({egress:'unknown'}), node({egress:'stale'}),
+    node({egress:'unsupported',rules:undefined}), node({online:false}), node({egress:'pending'}),
+    node({egress:'no_reference',rules:undefined}), node(), node({rules:[]}),
+    node({rules:[rule('bad',{ports:[]})]}), node({management_mode:'agentless'}),
+  ].map((v,i)=>({...v,node_id:'id'+i}));
+  const { items, nodes }=screen(rows);
+  const stats=items.filter(el=>el['data-eg-stat']).map(el=>[el['data-eg-stat'],el['data-count']]);
+  assert.deepEqual(Object.fromEntries(stats),{drift:1,unavailable:6,pending:1,no_reference:1,applied:1});
+  assert.equal(nodes.length,10);
+  const reference = id => all(nodes.find(el=>el['data-node-id']===id)).find(el=>el['data-eg-reference'])['data-eg-reference'];
+  assert.equal(reference('id3'),'unknown');
+  assert.equal(reference('id4'),'ready');
+  assert.equal(reference('id6'),'absent');
+  assert.equal(reference('id9'),'invalid');
+});
+
+test('filtering across the entire inventory, limiting cards, and preserving action IDs after a reorder', () => {
+  const members=Array.from({length:27},(_,i)=>node({node_id:'id'+i,node_name:'POP '+i}));
+  members[25]=node({node_id:'slow',node_name:'Delayed',egress:'stale'});
+  members[26]=node({node_id:'last',node_name:'Last',egress:'drift',observed:[rule('zz-new')]});
+  const ui=hooks();
+  const render=()=>screen(members,'en',{React:ui.reset(),now:stamp});
+  const choose=value=>render().items.find(el=>el.tag==='select').onChange({target:{value}});
+  const find=value=>render().items.find(el=>el.tag==='input').onChange({target:{value}});
+  const ids = () => render().nodes.map(el=>el['data-node-id']);
+  assert.equal(ids().length,12);
+  assert.deepEqual(ids().slice(0,2),['last','slow']);
+  assert.ok(all(render().nodes[0]).some(el=>el['aria-describedby']==='reason-26'));
+  render().items.find(el=>el['data-eg-more']).onClick();
+  assert.equal(ids().length,24);
+  find('POP 24');
+  assert.deepEqual(ids(),['id24']);
+  choose('attention');
+  assert.equal(ids().length,0);
+  find('ZZ-NEW');
+  assert.deepEqual(ids(),['last']);
+  find('');
+  assert.deepEqual(ids(),['last','slow']);
+  choose('stale');
+  assert.deepEqual(ids(),['slow']);
+  members[25]=node({node_id:'slow',node_name:'Delayed'});
+  assert.equal(ids().length,0);
+  render().items.find(el=>el.tag==='button' && text(el)==='Clear').onClick();
+  assert.equal(ids().length,12);
 });

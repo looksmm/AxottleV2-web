@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { SecurityEvents } = require('../components/new/operations/events.cjs');
+const { Infrastructure } = require('../components/new/operations/infrastructure.cjs');
 const { Guard } = require('../components/new/operations/guard.cjs');
 const { ServiceRepair } = require('../components/new/operations/repair.cjs');
 const { currentRuntime, SecurityCenter } = require('../components/new/operations/security.cjs');
@@ -825,7 +826,7 @@ test('read only the selected Anti-abuse section and discard a response for a pre
   change('infra');
   await render();
   assert.deepEqual(calls.slice(4).map(c => c[1].split('/').at(-1)),
-    ['policy', 'runtime', 'service-identities', 'qos-overrides']);
+    ['policy', 'runtime?view=items', 'service-identities?view=items', 'qos-overrides?view=items']);
 });
 
 test('the same unresolved list is reused and can revoke permissions across refreshes', async (t) => {
@@ -1157,4 +1158,76 @@ test('repeated recovery overview does not reset freshness and still applies stri
   data.now = new Date(Date.parse(checked) + 122000).toISOString();
   const next = await refresh();
   assert(next.clock() >= Date.parse(data.now));
+});
+
+for (const name of ['summary', 'runtime', 'service-identities', 'qos-overrides']) {
+  test('infrastructure clears pending registries on denial by ' + name, async (t) => {
+    location.searchParams.set('tab', 'infra');
+    const { api, render, tick } = pollingScreen(t, [node('n')], { abuse: true });
+    const slow = Promise.withResolvers();
+    const get = api.get;
+    const registries = ['runtime', 'service-identities', 'qos-overrides'];
+    const page = { project: 'p', total: 1, items: [{ id: 'active' }] };
+    const props = root => byType(root, Infrastructure)[0].props.data;
+    let revoke = false;
+    api.get = async path => {
+      if (path.endsWith('/overview')) return get(path);
+      const key = path.split('/').at(-1).split('?')[0];
+      if (!revoke) return key === 'summary' ? { open_incidents: 4 } : page;
+      if (key === name) throw { status: 403 };
+      return slow.promise;
+    };
+    await render();
+    const loaded = props(await tick(30000));
+    for (const key of registries) assert.equal(loaded[key], page);
+    revoke = true;
+    const denied = props(await tick(30000));
+    assert.equal(denied.summary, null);
+    for (const key of registries) assert.equal(denied[key].denied, true);
+    slow.resolve({ ...page, open_incidents: 8 });
+    const late = props(await render());
+    assert.equal(late.summary, null);
+    for (const key of registries) assert.equal(late[key].denied, true);
+    revoke = false;
+    const restored = props(await tick(30000));
+    for (const key of registries) assert.equal(restored[key], page);
+  });
+}
+
+test('infrastructure ignores a successful registry from a different project', async t => {
+  location.searchParams.set('tab', 'infra');
+  const { api, render, tick } = pollingScreen(t, [node('n')], { abuse: true });
+  const get = api.get;
+  api.get = path => path.includes('?view=items')
+    ? Promise.resolve({ project: 'q', items: [{ id: 'foreign' }] })
+    : get(path);
+  await render();
+  const data = byType(await tick(30000), Infrastructure)[0].props.data;
+  for (const key of ['runtime', 'service-identities', 'qos-overrides']) assert.equal(data[key], null);
+});
+
+test('the node summary and Egress Guard age the same measurement during a pending read', async t => {
+  let wall = Date.now();
+  t.mock.method(Date, 'now', () => wall);
+  const sample = Date.parse(compared);
+  const completed = new Date(sample + 60000).toISOString();
+  const values = { egress_measured_at: compared, egress_at: completed };
+  const page = pollingScreen(t, [node('a', values), node('b', { ...values, egress: 'drift' })],
+    { now: completed });
+  const first = await page.render();
+  assert.match(text(stats(first)[2]), /1 \/ 2/);
+  const delayed = Promise.withResolvers();
+  page.api.get = () => delayed.promise;
+  wall += 34 * 60000 + 100;
+  document.dispatchEvent(new Event('visibilitychange'));
+  const expired = await page.render();
+  const totals = text(stats(expired)[2]);
+  assert.match(totals, /0 \/ 2/);
+  assert.match(totals, /Отчёт устарел · 2/);
+  assert.doesNotMatch(totals, /Правила расходятся/);
+  for (const card of byClass(expired, 'sc-node')) assert.match(text(card), /Отчёт устарел/);
+  byType(expired, 'Tabs')[0].props.onChange('egress');
+  const panel = byType(await page.render(), Guard)[0].props;
+  assert.deepEqual(panel.nodes.map(n => n.egress), ['stale', 'stale']);
+  delayed.resolve(page.data);
 });
