@@ -7,17 +7,18 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useI18n } from "@/lib/i18n";
 import {
-  APIError,
   onAPIMutation,
   readResource,
-  request,
-  WORKSPACE_KEY,
   type Account,
   type Project,
 } from "./api";
+
+import { WorkspaceStore } from "./workspace";
+export { openWorkspaceList } from "./workspace";
 
 const RESOURCE_CACHE_MAX = 32;
 const RESOURCE_CACHE_TTL_MS = 60_000;
@@ -64,88 +65,37 @@ interface Session {
   ready: boolean;
   error: string;
   can: (p: string) => boolean;
-  choose: (id: string) => void;
+  notice: string;
+  choose: (id: string) => boolean;
   refresh: () => Promise<void>;
-}
-// A dirty editor can veto navigation. Only commit the project in the
-// destination document, after checking membership in the projects response.
-const PENDING_WORKSPACE = WORKSPACE_KEY + ".pending";
-export function openWorkspaceList(path: string, id: string) {
-  const hash =
-    "#workspace-" + crypto.getRandomValues(new Uint32Array(4)).join("-");
-  try {
-    sessionStorage.setItem(PENDING_WORKSPACE, JSON.stringify({ hash, id }));
-  } catch {
-    window.location.replace(path);
-    return;
-  }
-  window.location.replace(path + hash);
-}
-function pendingWorkspace() {
-  const pending = sessionStorage.getItem(PENDING_WORKSPACE);
-  if (!pending) return "";
-  sessionStorage.removeItem(PENDING_WORKSPACE);
-  const { hash, id } = JSON.parse(pending);
-  if (!hash || hash !== location.hash) return "";
-  history.replaceState(history.state, "", location.pathname + location.search);
-  return id;
 }
 const Context = createContext<Session | null>(null);
 export function SessionProvider({ children }: { children: React.ReactNode }) {
-  const [me, setMe] = useState<Account | null>(null),
-    [projects, setProjects] = useState<Project[]>([]),
-    [id, setID] = useState(""),
-    [ready, setReady] = useState(false),
-    [error, setError] = useState("");
-  const choose = useCallback((value: string) => {
-    setID(value);
-    try {
-      sessionStorage.setItem(WORKSPACE_KEY, value);
-      localStorage.setItem(WORKSPACE_KEY, value);
-    } catch {}
-  }, []);
-  const refresh = useCallback(async () => {
-    const data = await request<{ projects: Project[] }>("projects");
-    setProjects(data.projects);
-    let saved = "";
-    try {
-      saved =
-        sessionStorage.getItem(WORKSPACE_KEY) ||
-        localStorage.getItem(WORKSPACE_KEY) ||
-        "";
-      saved = pendingWorkspace() || saved;
-    } catch {}
-    choose(
-      data.projects.some((p) => p.id === saved)
-        ? saved
-        : data.projects[0]?.id || "",
-    );
-  }, [choose]);
-  useEffect(() => {
-    let current = true;
-    const abort = new AbortController();
-    (async () => {
-      try {
-        const account = await request<Account>("auth/me", {
-          signal: abort.signal,
-        });
-        if (!current) return;
-        setMe(account);
-        await refresh();
-      } catch (err) {
-        if (!current) return;
-        if (err instanceof APIError && err.status === 401)
-          window.location.replace("/login/");
-        else setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (current) setReady(true);
-      }
-    })();
-    return () => {
-      current = false;
-      abort.abort();
-    };
-  }, [refresh]);
+  const [store] = useState(() => new WorkspaceStore(clearResourceCache));
+  const { me, projects, id, ready, error: issue, notice: info } =
+    useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  const { choose, refresh } = store;
+  const text = useText();
+  const storage = text(
+    "Браузер не смог сохранить выбор проекта для этой вкладки. Разрешите сайту сохранять данные.",
+    "This tab could not save the selected project. Allow this site to store data.",
+  );
+  const error = {
+    "": "",
+    storage,
+    unavailable: text("Не удалось загрузить данные аккаунта и проектов.", "Could not load your account and projects."),
+    access: text("Доступ к панели закрыт. Проверьте права или войдите заново.", "Access denied. Check your permissions or sign in again."),
+    invalid: text("Данные аккаунта или проектов неполные. Попробуйте ещё раз.", "Account or project data is incomplete. Try again."),
+    timeout: text("Сервер не ответил за 15 секунд.", "The server did not respond within 15 seconds."),
+  }[issue];
+  const notice = {
+    "": "",
+    storage,
+    missing: text("Этот проект больше недоступен.", "This project is no longer available."),
+    changed: id
+      ? text("Прежний проект недоступен. Выбран первый доступный проект.", "The previous project is unavailable. The first available project was selected.")
+      : text("У вас больше нет доступных проектов.", "You no longer have access to any projects."),
+  }[info];
   const can = useCallback(
     (p: string) =>
       Boolean(
@@ -174,17 +124,19 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         me?.id,
         me?.role,
         me?.is_bootstrap_superuser,
+        me?.global_projects,
         [...(me?.permissions || [])].sort(),
       ]),
       projects,
       project,
       ready,
       error,
+      notice,
       can,
       choose,
       refresh,
     }),
-    [me, projects, project, ready, error, can, choose, refresh],
+    [me, projects, project, ready, error, notice, can, choose, refresh],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

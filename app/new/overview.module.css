@@ -1,0 +1,227 @@
+.root {
+  container: overview / inline-size;
+  color: var(--axo-text);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.root, .card, .steps, .identity, .team, .copy, .summary {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--axo-space-4);
+}
+.root :where(h1, h2, h3, ul, li, p, a, button, details, summary, progress, strong, div, span, section) {
+  min-width: 0;
+}
+.card {
+  container: overview-card / inline-size;
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  background: var(--axo-surface);
+  padding: clamp(16px, 2.3cqw, 26px);
+}
+.root :is(a, button, summary):focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+  border-radius: var(--axo-radius-xs);
+}
+.root button {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 40px;
+  padding-block: 9px;
+  line-height: 1.4;
+}
+.root :is(h2, .summary strong) {
+  font-size: 18px;
+  font-weight: 630;
+  letter-spacing: -.015em;
+  line-height: 1.3;
+}
+.root h3, .identity strong {
+  font-size: 15px;
+  font-weight: 580;
+  line-height: 1.4;
+}
+.identity span, .copy p, .line > p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--axo-text-muted);
+}
+.description summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 8px;
+  color: var(--axo-accent);
+  font-weight: 550;
+}
+.description p {
+  white-space: pre-line;
+  margin-top: 6px;
+}
+.columns {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1.8fr) minmax(275px, 1fr);
+  gap: var(--axo-space-4);
+  align-items: start;
+}
+.columns[data-overview-layout="disabled"] { grid-template-columns: minmax(0, 1fr); }
+.projects, .title, .link, .line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.projects, .line { flex-wrap: wrap; }
+.projects { gap: 4px 12px; }
+.line { justify-content: space-between; }
+.root .link {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--axo-accent);
+  font-size: 14px;
+  font-weight: 570;
+  gap: 6px;
+  min-height: 36px;
+}
+.root .link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.title svg, .link svg, .warning svg, .shortcuts svg {
+  flex: none;
+  color: var(--axo-accent);
+}
+.shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(174px, 100%), 1fr));
+  gap: 12px;
+}
+.shortcuts a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 14px 10px;
+  background: var(--axo-surface);
+  color: var(--axo-text);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+  line-height: 1.35;
+  font-weight: 550;
+}
+.shortcuts a:hover {
+  border-color: var(--axo-accent);
+  background: color-mix(in srgb, var(--axo-accent) 6%, var(--axo-surface));
+}
+.shortcuts a svg:last-child, .summary svg:last-child { color: var(--axo-text-muted); }
+.summary {
+  list-style: none;
+  cursor: pointer;
+  gap: 12px;
+}
+.summary::-webkit-details-marker { display: none; }
+.summary .title svg:last-child { margin-left: auto; }
+details[open] > .summary .title svg:last-child { transform: rotate(180deg); }
+.progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.progress progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: var(--axo-radius-pill);
+  overflow: hidden;
+  appearance: none;
+  accent-color: var(--axo-status-ok);
+  background: var(--axo-meter-track);
+}
+.progress progress::-webkit-progress-bar { background: transparent; }
+.progress progress::-webkit-progress-value { background: var(--axo-status-ok); border-radius: inherit; }
+.progress progress::-moz-progress-bar { background: var(--axo-status-ok); border-radius: inherit; }
+.steps {
+  list-style: none;
+  padding: 0;
+  margin: 18px 0 0;
+  gap: 12px;
+}
+.step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 15px;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+}
+.icon {
+  margin-top: 3px;
+  color: var(--axo-text-muted);
+}
+.step[data-done="true"] .icon { color: var(--axo-status-ok); }
+.copy, .identity { gap: 7px; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.4;
+  border-radius: var(--axo-radius-pill);
+  background: var(--axo-surface-3);
+  color: var(--axo-text-muted);
+}
+[data-done="true"] .badge {
+  color: var(--axo-status-ok);
+  background: var(--axo-status-ok-soft);
+}
+[data-overview-step="totp"][data-done="false"] .badge {
+  color: var(--axo-status-warn);
+  background: var(--axo-status-warn-soft);
+}
+.team {
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 16px;
+  gap: 10px;
+}
+.warning {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 14px;
+  color: var(--axo-status-warn);
+  background: var(--axo-status-warn-soft);
+  border-radius: var(--axo-radius-sm);
+}
+.warning svg { color: inherit; }
+.warning p { flex: 1 1 180px; }
+/* Six shortcuts fit in one row from 1104px. Keep two balanced rows
+   below that width and leave room for the longest translated label. */
+@container overview (min-width: 555px) and (max-width: 1103px) {
+  .shortcuts:has(> a:nth-child(6)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container overview (max-width: 760px) {
+  .columns { grid-template-columns: minmax(0, 1fr); }
+}
+@container overview (max-width: 554px) {
+  .shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shortcuts a { padding: 12px; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .shortcuts a svg:last-child { display: none; }
+  .projects { display: grid; }
+  .projects svg:first-child { display: none; }
+}
+@container overview-card (max-width: 370px) {
+  .title { gap: 8px; }
+  .step { padding: 12px; gap: 9px; }
+  .line { gap: 8px; }
+  .line button, .warning button { width: 100%; }
+  .warning svg { display: none; }
+}

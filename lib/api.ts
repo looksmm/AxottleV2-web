@@ -137,6 +137,9 @@ export interface Project {
   description: string;
   created_at: string;
   updated_at: string;
+  versioned?: boolean;
+  node_count?: number;
+  agentless_count?: number;
 }
 export interface PermissionGroup {
   key: string;

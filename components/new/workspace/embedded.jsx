@@ -59,11 +59,6 @@ export function FleetPanel() {
   );
 }
 
-export function ProjectChecklist() {
-  const { project } = useSession();
-  return usePresentation().workspace_tools === 'enabled' && project ? <ProjectScreen mode="home" /> : null;
-}
-
 export function ProjectConnections() {
   const { can } = useSession();
   if (usePresentation().workspace_tools !== 'enabled' || !can('remnawave.view'))

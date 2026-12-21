@@ -149,7 +149,7 @@ export function createWorkspace({
     );
   }
   function Panel({ project }) {
-    const path = { auth: 'telegram', mcp: 'keys', backups: 'archives', nodes: 'fleet', home: 'checklist' }[
+    const path = { auth: 'telegram', mcp: 'keys', backups: 'archives', nodes: 'fleet' }[
       mode
     ];
     const [data, set] = useState(null),
@@ -172,10 +172,6 @@ export function createWorkspace({
       request(path, project, null, 'GET', ctrl.signal)
         .then((result) => {
           if (ctrl.signal.aborted) return;
-          if (mode === 'home' && (!Array.isArray(result.steps) ||
-              result.steps.some(step => typeof step?.id !== 'string' || typeof step.done !== 'boolean'))) {
-            throw Error('Не удалось прочитать шаги настройки проекта.');
-          }
           set(result);
           fail('');
           if (mode === 'nodes' && Array.isArray(result.nodes)) select((old) => old.filter((id) => result.nodes.some((n) => n.id === id)));
@@ -233,48 +229,6 @@ export function createWorkspace({
         code('');
         lock(false);
       }
-    }
-    if (mode === 'home') {
-      if (error)
-        return (
-          <p role="alert">
-            {error}{' '}
-            <Button variant="outline" onClick={refresh}>
-              Повторить
-            </Button>
-          </p>
-        );
-      if (!data) return null;
-      const titles = {
-        connections: 'Подключить Remnawave',
-        nodes: 'Проверить связь с агентом',
-        flows: 'Опубликовать первый Flow',
-        totp: 'Включить двухфакторную защиту',
-      };
-      const href = {
-        connections: '/new/connections',
-        nodes: '/new/nodes',
-        flows: embedded ? '/new/connection-units' : '/new/connection-units?section=flows',
-        totp: embedded ? '/new/profile' : '/new/settings?tab=accounts',
-      };
-      return (
-        <details className="axo-ext-card mt-4" data-engine-screen="checklist">
-          <summary className="cursor-pointer font-semibold">
-            Настройка проекта · {data.steps.filter((step) => step.done).length} из {data.steps.length}
-          </summary>
-          {data.steps.map((step) => (
-            <div key={step.id} className="axo-studio-bar">
-              <a className="axo-action" href={href[step.id]}>
-                {titles[step.id]}
-              </a>
-              <span>{step.done ? 'Готово' : 'Ожидает'}</span>
-            </div>
-          ))}
-          <Button type="button" variant="outline" onClick={refresh}>
-            Проверить заново
-          </Button>
-        </details>
-      );
     }
     const changeProvider = (enabled) =>
       ask({
@@ -669,6 +623,6 @@ export function createWorkspace({
           <Scoped />
         </Modal>
       ) : null;
-  if (mode === 'mcp' || mode === 'home' || mode === 'connections') return Scoped;
+  if (mode === 'mcp' || mode === 'connections') return Scoped;
   return Panel;
 }

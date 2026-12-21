@@ -1,7 +1,7 @@
 "use client";
 import { operationsAccess } from "./new/operations/access.cjs";
 import { productName } from "@/lib/brand";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -39,13 +39,61 @@ import { useScrollLock } from "@/lib/new/use-scroll-lock";
 import { request } from "@/lib/api";
 import {
   clearResourceCache,
-  openWorkspaceList,
   useSession,
   useText,
 } from "@/lib/state";
 import { clearAuthed } from "@/lib/session";
 import { usePresentation } from "@/lib/presentation";
 import { uiAsset } from "@/lib/ui-assets";
+import s from "./workspace.module.css";
+
+function WorkspaceSwitch({ onChange }: { onChange: (id: string) => void }) {
+  const { projects, project, can } = useSession();
+  const t = useText();
+  const label = t("Текущий проект", "Current project");
+  const nodes = can("nodes.view");
+  const empty = t("Нет проектов", "No projects");
+  const options = useMemo(() => {
+    const names = new Map<string, number>();
+    for (const p of projects) names.set(p.name, (names.get(p.name) ?? 0) + 1);
+    // Searchable Select displays the first 100 matches. Keep the current
+    // project in view even when its original position is outside that page.
+    const rows = project && projects.indexOf(project) >= 100
+      ? [project, ...projects.filter((p) => p.id !== project.id)]
+      : projects;
+    return rows.map((p) => ({
+      value: p.id,
+      searchText: p.name,
+      label: <bdi className={s.name}>{p.name}</bdi>,
+      icon: <Layers className={s.icon} aria-hidden size={16} />,
+      hint: (
+        <span className={s.detail} aria-hidden={names.get(p.name) === 1}>
+          <bdi>{p.id}</bdi>
+          {nodes && p.node_count !== undefined && (
+            <span aria-hidden>{t("Ноды", "Nodes")} · {p.node_count}</span>
+          )}
+        </span>
+      ),
+    }));
+  }, [projects, project, nodes, t]);
+  return (
+    <div className={`core-project ${s.workspace}`} data-workspace-switch="" title={project?.name}>
+      <Select
+        value={project?.id || ""}
+        options={options}
+        onChange={onChange}
+        ariaLabel={label}
+        searchable={projects.length >= 8}
+        searchPlaceholder={t("Поиск проекта", "Search projects")}
+        minMenuWidth={352}
+        placeholder={empty}
+        disabled={!projects.length}
+      />
+      <span className="sr-only" role="status">{label} · {project?.name || empty}</span>
+    </div>
+  );
+}
+
 export function Shell({ children }: { children: React.ReactNode }) {
   const session = useSession(),
     text = useText(),
@@ -66,19 +114,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
   function chooseProject(id: string) {
     if (id === session.project?.id || !leaveEditor(() => chooseProject(id)))
       return;
-    // Never open the previous project's resource in a different project.
-    const detail = path.match(
-      /^\/new\/(nodes|connection-units|node-groups)\/([^/]+)$/,
-    );
-    if (detail && detail[2] !== "verification") {
-      openWorkspaceList("/new/" + detail[1], id);
-      return;
-    }
-    const url = new URL(location.href);
-    if (path === "/new/haproxy" && url.searchParams.has("resource")) {
-      url.searchParams.delete("resource");
-      history.replaceState(history.state, "", url);
-    }
     session.choose(id);
   }
   const opener = useRef<HTMLButtonElement>(null);
@@ -287,7 +322,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     );
   if (session.error)
     return (
-      <div data-axo-new className="min-h-dvh p-10">
+      <div data-axo-new className={s.failure} role="alert">
         <ErrorState
           message={session.error}
           onRetry={() => window.location.reload()}
@@ -397,20 +432,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           >
             <Menu size={21} />
           </Button>
-          <div className="core-project">
-            <Select
-              value={session.project?.id || ""}
-              onChange={chooseProject}
-              options={session.projects.map((p) => ({
-                value: p.id,
-                label: p.name,
-                icon: <Layers aria-hidden size={16} />,
-              }))}
-              ariaLabel={text("Текущий проект", "Current project")}
-              placeholder={text("Нет проектов", "No projects")}
-              disabled={!session.projects.length}
-            />
-          </div>
+          <WorkspaceSwitch onChange={chooseProject} />
           <div className="core-preferences">
             <Button
               variant="ghost"
@@ -443,6 +465,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </Button>
           </div>
         </header>
+        {session.notice && <div role="status" className={s.notice}>{session.notice}</div>}
         <main className="core-content">{children}</main>
       </div>
     </div>
