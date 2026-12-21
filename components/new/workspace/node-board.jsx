@@ -358,15 +358,18 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
   // Wait for the previous read to settle and pause in hidden tabs.
   useEffect(() => {
     if (loading || busy || listing.denied) return;
-    const update = () => {
-      if (!document.hidden) refresh();
-    };
-    const timer = setTimeout(update, 30000);
-    document.addEventListener('visibilitychange', update);
-    return () => {
+    function cancel() {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', update);
-    };
+    }
+    function update() {
+      if (document.hidden) return;
+      cancel();
+      refresh();
+    }
+    const timer = setTimeout(update, 30000);
+    document.addEventListener('visibilitychange', update);
+    return cancel;
   }, [loading, busy, error, refresh, data, listing.denied]);
   function onFlow(flow) {
     change({ flow: flow.id, query: flow.name || flow.id, filter: 'all' });

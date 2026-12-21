@@ -244,7 +244,7 @@ test('directory waits for visibility, expires under a slow request, and stops af
   const state = await ui.answer({ items });
   assert.equal(state.now, origin);
   state.refresh();
-  ui.render();
+  assert.equal(ui.render().loading, true, 'the board must stop polling in the render that starts the GET');
   ui.visible(false);
   ui.advance(240);
   const pending = ui.visible(true);

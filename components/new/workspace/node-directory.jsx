@@ -45,11 +45,14 @@ function NodeDirectory({ project }) {
     [uncertain, check] = useState(false);
   const pending = useRef(null);
   const [now, observe] = useNodeClock();
-  const refresh = useCallback(() => bump((n) => n + 1), []);
+  const refresh = useCallback(() => {
+    // Disarm the board's visibility listener before the next read starts.
+    set((old) => ({ ...old, loading: true }));
+    bump((n) => n + 1);
+  }, []);
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
     const controller = new AbortController();
-    set((old) => ({ ...old, loading: true }));
     async function read() {
       if (document.hidden) return;
       document.removeEventListener('visibilitychange', read);
