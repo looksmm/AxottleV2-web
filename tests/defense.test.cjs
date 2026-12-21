@@ -112,7 +112,14 @@ function screen(lang = 'ru', component = 'Defense') {
   const modules = {
     react: hooks,
     'react/jsx-runtime': require('react/jsx-runtime'),
-    'lucide-react': { RefreshCw: 'svg', ArrowUpRight: 'svg', ShieldCheck: 'svg', ShieldAlert: 'svg' },
+    'lucide-react': {
+      Bell: 'svg',
+      Gauge: 'svg',
+      RefreshCw: 'svg',
+      ArrowUpRight: 'svg',
+      ShieldCheck: 'svg',
+      ShieldAlert: 'svg',
+    },
     '@/lib/state': { useText: () => (ru, en) => (lang === 'ru' ? ru : en) },
     '@/lib/api': {
       APIError,
@@ -629,7 +636,7 @@ test('состояние Telegram учитывает паузу, настрой�
   assert.match(ui.text(), /Нет канала/);
   assert.ok(ui.button('Сохранить').disabled);
   ui.all('input')
-    .at(-1)
+    .find((el) => el.props.type === 'checkbox')
     .props.onChange({ target: { checked: false } });
   ui.render();
   assert.equal(ui.button('Сохранить').disabled, false);
@@ -836,6 +843,166 @@ test('owner access denied by a pending GET cannot be restored by a late mutation
     });
     assert.doesNotMatch(ui.text(), /Настройки сохранены|Выбор сохранён|Fail2Ban/);
     assert.equal(ui.calls.length, 3);
+    ui.stop();
+  }
+});
+
+test('editor · only plain integers may be saved, including after a rejected exponent', async () => {
+  const ui = screen();
+  await ui.answer();
+  for (const value of ['3e1', '3.0000000000000001', '0']) {
+    ui.field().onChange({ target: { value } });
+    ui.render();
+    assert.equal(ui.field()['aria-invalid'], true);
+    assert.equal(String(ui.field().value), value);
+    await ui.submit();
+  }
+  assert.equal(ui.calls.length, 1);
+  ui.field().onChange({ target: { value: '19' } });
+  ui.render();
+  assert.equal(ui.button('Сохранить').disabled, false);
+  const saving = ui.submit();
+  await ui.submit();
+  ui.render();
+  assert.equal(ui.calls.length, 2);
+  assert.doesNotMatch(ui.text(), /Сохранение не подтверждено/);
+  assert.equal(ui.calls.at(-1).body.ssh_threshold, 19);
+  await ui.answer({ ...report, settings: { ...settings, revision: 2, ssh_threshold: 19 } });
+  await saving;
+  ui.stop();
+});
+
+test('editor · a negative acknowledgment with matching fields never confirms a save', async () => {
+  for (const negative of [
+    { ok: false },
+    { success: false },
+    { error: 'denied' },
+    { error_message: 'unavailable' },
+  ]) {
+    const ui = screen();
+    await ui.answer();
+    ui.field().onChange({ target: { value: '23' } });
+    ui.render();
+    const saving = ui.submit();
+    await ui.answer({ ...report, ...negative, settings: { ...settings, revision: 2, ssh_threshold: 23 } });
+    await saving;
+    assert.doesNotMatch(ui.text(), /Настройки сохранены/);
+    assert.match(ui.text(), /Сохранение не подтверждено/);
+    assert.equal(ui.all('form')[0].props['data-defense-draft'], true);
+    ui.stop();
+  }
+});
+
+test('alerts · event delivery cannot be inferred from a non-boolean flag', async () => {
+  const ui = screen();
+  await ui.answer({
+    ...report,
+    events: [{ kind: 'ssh', start: hour, last: at, active: true, peak: 7, delivered: 'false' }],
+  });
+  assert.doesNotMatch(ui.text(), /Telegram ✓|Telegram принял/);
+  assert.match(ui.text(), /Сводка недоступна/);
+  ui.stop();
+});
+
+test('editor · a delayed lower revision cannot replace the last confirmed settings', async () => {
+  const ui = screen();
+  await ui.answer({ ...report, settings: { ...settings, revision: 2, ssh_threshold: 37 } });
+  ui.tick();
+  await ui.answer();
+  assert.equal(ui.field().value, 37);
+  assert.match(ui.text(), /Сводка недоступна/);
+  ui.tick();
+  await ui.answer({ ...report, settings: { ...settings, revision: 3, ssh_threshold: 38 } });
+  assert.equal(ui.field().value, 38);
+  assert.doesNotMatch(ui.text(), /Сводка недоступна/);
+  ui.stop();
+});
+
+for (const language of ['ru', 'en']) {
+  const ru = language === 'ru';
+  test(language + ' · channel status follows saved settings, even when the owner edits a draft', async () => {
+    const ui = screen(language);
+    const alerts = () => ui.all('div').find((el) => el.props['data-defense-alerts']);
+    const channel = () => alerts()?.props['data-channel'];
+    const checkbox = () => ui.all('input').find((el) => el.props.type === 'checkbox').props;
+    const saved = { ...report, notification: 'sent', settings: { ...settings, telegram: false } };
+    await ui.answer(saved);
+    assert.equal(channel(), 'disabled');
+    assert.doesNotMatch(alerts().text, /Telegram принял|Telegram accepted/);
+    checkbox().onChange({ target: { checked: true } });
+    ui.render();
+    assert.equal(channel(), 'disabled');
+    assert.match(alerts().text, ru ? /не сохранено/ : /unsaved/);
+    assert.match(alerts().text, ru ? /активной автозащите/ : /automatic protection are on/);
+    assert.match(
+      alerts().text,
+      ru
+        ? /приостановок разрешённого автовосстановления защиты нод/
+        : /suspensions of automatic protection recovery/,
+    );
+    ui.tick();
+    await ui.answer(new APIError(503));
+    assert.equal(channel(), 'offline');
+    assert.equal(checkbox().checked, true);
+    ui.tick();
+    await ui.answer(saved);
+    assert.equal(channel(), 'disabled');
+    const saving = ui.submit();
+    assert.equal(ui.calls.at(-1).body.telegram, true);
+    await ui.answer({ ...report, notification: 'sent', settings: { ...settings, revision: 2 } });
+    await saving;
+    assert.equal(channel(), 'sent');
+    assert.match(alerts().text, ru ? /Прочтение не отслеживается/ : /Read receipts are unavailable/);
+    ui.tick();
+    await ui.answer({
+      ...report,
+      notification: 'sent',
+      settings: { ...settings, revision: 3, protection_paused: true },
+    });
+    assert.equal(channel(), 'paused');
+    assert.doesNotMatch(alerts().text, /Telegram принял|Telegram accepted/);
+    assert.match(alerts().text, ru ? /не отправляет/ : /does not send/);
+    ui.stop();
+  });
+
+  test(language + ' · stale service samples do not imply that a requested SSH rule is active', async () => {
+    const ui = screen(language);
+    const rule = () => ui.all('div').find((el) => el.props['data-ssh-guard']);
+    const pending = { ...report, ssh_guard: 'optin_off', settings: { ...settings, fail2ban_enabled: true } };
+    await ui.answer(pending);
+    assert.equal(rule().props['data-rule-state'], 'pending');
+    assert.match(
+      rule().text,
+      ru ? /Сейчас · Выключено.*Запрошено · Включить/ : /Current · Off.*Requested · Enable/,
+    );
+    ui.tick();
+    await ui.answer({ ...pending, ssh: { ...ssh, at: at - 180 } });
+    assert.doesNotMatch(rule().text, /Fail2Ban · работает|Fail2Ban · running/);
+    assert.equal(rule().props['data-rule-state'], 'pending');
+    for (const [ssh_guard, state] of [
+      ['optin_on', 'enabled'],
+      ['external', 'external'],
+      ['optin_error', 'warning'],
+    ]) {
+      ui.tick();
+      await ui.answer({ ...pending, ssh_guard });
+      assert.equal(rule().props['data-rule-state'], state);
+      assert.doesNotMatch(rule().text, /Запрошено ·|Requested ·/);
+    }
+    ui.stop();
+  });
+}
+
+test('alerts · absent and unknown owner channels cannot be switched on', async () => {
+  for (const notification of ['unconfigured', 'other', null]) {
+    const ui = screen();
+    await ui.answer({ ...report, notification, settings: { ...settings, telegram: false } });
+    const checkbox = ui.all('input').find((el) => el.props.type === 'checkbox').props;
+    assert.ok(checkbox.disabled);
+    checkbox.onChange({ target: { checked: true } });
+    ui.render();
+    await ui.submit();
+    assert.equal(ui.calls.length, 1);
     ui.stop();
   }
 });

@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { ArrowUpRight, Bell, Gauge, RefreshCw, ShieldAlert } from 'lucide-react';
 import { APIError, request } from '@/lib/api';
 import { useText } from '@/lib/state';
 import { Button } from '../button';
@@ -67,10 +67,14 @@ const countValue = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const timestamp = (n: number) => countValue(n) && n > 0 && Number.isFinite(new Date(n * 1000).getTime());
 const pollSeconds = 30;
 
-function checked(v: Report) {
+function checked(v: Report & { ok?: boolean; success?: boolean; error?: unknown; error_message?: unknown }) {
   const p = v?.settings;
   if (
     !p ||
+    v.ok === false ||
+    v.success === false ||
+    v.error ||
+    v.error_message ||
     !Number.isSafeInteger(p.revision) ||
     p.revision < 1 ||
     typeof p.protection_paused !== 'boolean' ||
@@ -87,8 +91,10 @@ function checked(v: Report) {
         !e ||
         typeof e.kind !== 'string' ||
         typeof e.active !== 'boolean' ||
+        typeof e.delivered !== 'boolean' ||
         !timestamp(e.start) ||
         !timestamp(e.last) ||
+        e.last < e.start ||
         !countValue(e.peak),
     ) ||
     v.history.some(
@@ -148,11 +154,31 @@ function Stats({ rows }: { rows: [string, string | number][] }) {
   );
 }
 
-function delivery(t: Text, { settings, notification }: Report) {
-  if (notification === 'unconfigured') return t('Нет канала', 'No channel');
-  if (!settings.telegram) return t('Выключены', 'Disabled');
-  if (settings.protection_paused) return t('На паузе', 'Paused');
+function channelState({ settings, notification }: Report, offline = false) {
+  if (offline) return 'offline';
+  if (notification === 'unconfigured') return 'unconfigured';
+  if (!settings.telegram) return 'disabled';
+  if (settings.protection_paused) return 'paused';
   switch (notification) {
+    case 'failed':
+    case 'sent':
+    case 'ready':
+      return notification;
+    default:
+      return 'unknown';
+  }
+}
+
+function delivery(t: Text, notification: ReturnType<typeof channelState>) {
+  switch (notification) {
+    case 'offline':
+      return t('Сводка недоступна', 'Report unavailable');
+    case 'unconfigured':
+      return t('Нет канала', 'No channel');
+    case 'disabled':
+      return t('Выключены', 'Disabled');
+    case 'paused':
+      return t('На паузе', 'Paused');
     case 'failed':
       return t('Ошибка доставки', 'Delivery failed');
     case 'sent':
@@ -208,7 +234,7 @@ function Monitoring({ data }: { data: Readings }) {
         <div>
           <dt>{t('Оповещения Telegram', 'Telegram alerts')}</dt>
           <dd className={settings.telegram && !paused && notification === 'failed' ? s.hot : undefined}>
-            {delivery(t, data)}
+            {delivery(t, channelState(data))}
           </dd>
         </div>
       </dl>
@@ -270,6 +296,18 @@ function Logins({ data }: { data: Readings }) {
   const partial = status === 'partial';
   const pending = guardPending(data);
   const hint = guardHint(t, data.ssh_guard, pending);
+  const rule = pending
+    ? 'pending'
+    : data.ssh_guard === 'external'
+      ? 'external'
+      : hint
+        ? 'warning'
+        : data.ssh_guard === 'active' || data.ssh_guard === 'optin_on'
+          ? 'enabled'
+          : 'disabled';
+  const targetOn = data.ssh_guard.startsWith('optin_')
+    ? settings.fail2ban_enabled
+    : !settings.protection_paused;
   const high = ssh && ssh.failed >= settings.ssh_threshold;
   const service = (v: boolean | null) =>
     typeof v !== 'boolean'
@@ -331,32 +369,44 @@ function Logins({ data }: { data: Readings }) {
             )}
         </div>
       )}
-      <div className={s.divider} data-ssh-guard={data.ssh_guard}>
+      <div className={s.rule} data-ssh-guard={data.ssh_guard} data-rule-state={rule}>
         <div className={s.line}>
-          <b>
+          <b className={s.ruleHeading}>
             {t('Правило SSH в Fail2Ban', 'Fail2Ban SSH rule')} ·{' '}
-            <span className={pending || (hint && data.ssh_guard !== 'external') ? s.hot : undefined}>
-              {guardLabel(t, data.ssh_guard, pending)}
-            </span>
+            <span className={s.status}>{guardLabel(t, data.ssh_guard, pending)}</span>
           </b>
           <a className={s.action} href="/new/settings?tab=general">
-            {t('Настройки защиты', 'Protection settings')}
+            {t('Настройки защиты', 'Protection settings')} <ArrowUpRight aria-hidden size={15} />
           </a>
         </div>
-        {hint && <p>{hint}</p>}
+        {pending && (
+          <p className={s.transition}>
+            <strong>
+              {t('Сейчас', 'Current')} · {guardLabel(t, data.ssh_guard, false)}
+            </strong>
+            <span>
+              {t('Запрошено', 'Requested')} · {targetOn ? t('Включить', 'Enable') : t('Выключить', 'Disable')}
+            </span>
+          </p>
+        )}
+        {hint ? (
+          <p>{hint}</p>
+        ) : (
+          <p>
+            {data.ssh_guard.startsWith('optin_')
+              ? t(
+                  'Отдельное правило SSH не зависит от паузы автозащиты панели.',
+                  'The separate SSH rule is independent of panel protection.',
+                )
+              : t('Этим правилом управляет автозащита панели.', 'Panel protection controls this rule.')}
+          </p>
+        )}
         {ssh && (
           <div className={s.services}>
+            <small>{t('Службы при замере', 'Services at sample time')}</small>
             <span>Fail2Ban · {service(ssh.fail2ban)}</span>
             <span>CrowdSec · {service(ssh.crowdsec)}</span>
           </div>
-        )}
-        {ssh && !hint && (
-          <p>
-            {t(
-              'Статус службы не подтверждает блокировку попыток входа.',
-              'Service status alone does not confirm enforcement.',
-            )}
-          </p>
         )}
       </div>
     </Card>
@@ -528,7 +578,7 @@ function History({ data, days }: { data: Readings; days: number }) {
               <b>{Object.hasOwn(names, e.kind) ? names[e.kind] : e.kind}</b>
               <p>
                 {date(e.start)} · {t('Последний сигнал', 'Last signal')} {date(e.last)}
-                {e.delivered ? ' · Telegram ✓' : ''}
+                {e.delivered && t(' · Telegram принял сводку', ' · Summary accepted by Telegram')}
               </p>
             </div>
             <div className={s.services}>
@@ -557,32 +607,56 @@ function History({ data, days }: { data: Readings; days: number }) {
   );
 }
 
-function deliveryHint(t: Text, { notification, settings }: Report, enabled: boolean) {
-  if (notification === 'unconfigured') {
-    return enabled
-      ? t(
-          'Для сохранения снимите отметку или настройте канал владельца в Core.',
-          'Clear the checkbox or configure the owner channel in Core to save.',
-        )
-      : t(
-          'Для подключения укажите токен и чат владельца в настройках запуска Core.',
-          'Set the owner chat and bot token in the Core environment.',
-        );
-  }
-  if (!enabled) return;
-  if (settings.protection_paused)
-    return t('Отправка начнётся после возобновления автозащиты.', 'Delivery starts once protection resumes.');
-  switch (notification) {
+function deliveryHint(t: Text, state: ReturnType<typeof channelState>, enabled: boolean) {
+  switch (state) {
+    case 'offline':
+      return t(
+        'Состояние канала не подтверждено. Обновите сводку.',
+        'Refresh the report to verify the channel status.',
+      );
+    case 'unconfigured':
+      return enabled
+        ? t(
+            'Отправка недоступна. Снимите отметку или настройте канал владельца в Core.',
+            'Alerts are unavailable. Clear the checkbox or configure the owner channel in Core.',
+          )
+        : t(
+            'Укажите токен бота и чат владельца в настройках запуска Core.',
+            'Set the owner chat and bot token in the Core environment.',
+          );
+    case 'disabled':
+      return t(
+        'Отправка выключена. События панели остаются в истории.',
+        'Alerts are off. Panel events still appear in the history.',
+      );
+    case 'paused':
+      return t(
+        'Пока автозащита на паузе, Core не отправляет сводки.',
+        'Core does not send summaries while protection is paused.',
+      );
     case 'failed':
       return t(
-        'При активном событии Core повторит попытку доставки.',
-        'Core retries delivery for active events.',
+        'Последний запрос завершился ошибкой. Повтор возможен не раньше чем через 5 минут.',
+        'The last request failed. Core waits at least 5 minutes before retrying.',
       );
     case 'ready':
-      return t('Канал настроен. Доставка ещё не проверена.', 'Channel configured. Delivery is unverified.');
+      return t('Канал настроен. Отправка ещё не проверена.', 'Channel configured. No delivery attempt yet.');
     case 'sent':
-      return t('Последнее оповещение доставлено.', 'Last alert delivered.');
+      return t(
+        'Telegram принял последнюю сводку. Прочтение не отслеживается.',
+        'Telegram accepted the last summary. Read receipts are unavailable.',
+      );
+    default:
+      return t('Проверьте канал владельца в Core.', 'Check the owner channel in Core.');
   }
+}
+
+type Draft = Omit<Settings, Field> & Record<Field, string | number>;
+function validField(value: number | string, min: number, max: number) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+function validPolicy(p: Draft): p is Settings {
+  return fields.every(([key, min, max]) => validField(p[key], min, max));
 }
 
 type Result = 'conflict' | 'error' | number; // The confirmed settings revision on success.
@@ -600,14 +674,18 @@ function Editor({
 }) {
   const t = useText();
   const { settings, notification } = data;
-  const [draft, edit] = useState<Settings>();
+  const [draft, edit] = useState<Draft>();
+  const submitting = useRef(false);
   const [result, notify] = useState<Result>();
   const policy = draft ?? settings;
   const changed = policy.revision !== settings.revision;
   const conflict = changed || result === 'conflict';
-  const unavailable = notification === 'unconfigured';
-  const needsChannel = unavailable && policy.telegram;
-  const hint = deliveryHint(t, data, policy.telegram);
+  const channel = channelState(data, offline);
+  const unavailable = !['ready', 'failed', 'sent'].includes(notification);
+  const needsChannel =
+    policy.telegram && (notification === 'unconfigured' || (!settings.telegram && unavailable));
+  const pendingAlerts = policy.telegram !== settings.telegram;
+  const hint = deliveryHint(t, channel, policy.telegram);
   const names = eventNames(t);
   const labels: Record<Field, string> = {
     login_rps: t('Вход и первичная настройка', 'Login and setup'),
@@ -618,7 +696,7 @@ function Editor({
     limited_threshold: names.limited,
     denied_threshold: names.denied,
   };
-  function update(next?: Settings) {
+  function update(next?: Draft) {
     const dirty =
       next && (next.telegram !== settings.telegram || fields.some(([k]) => next[k] !== settings[k]));
     edit(dirty ? next : undefined);
@@ -626,49 +704,77 @@ function Editor({
   }
   const inputs = (items: typeof fields) => (
     <div className={s.fields}>
-      {items.map(([k, min, max]) => (
-        <label key={k}>
-          {labels[k]}
-          <Input
-            aria-label={labels[k]}
-            type="number"
-            step={1}
-            min={min}
-            max={max}
-            required
-            aria-invalid={!Number.isSafeInteger(policy[k]) || policy[k] < min || policy[k] > max}
-            value={policy[k] || ''}
-            onChange={(e) => update({ ...policy, [k]: Number(e.target.value) })}
-          />
-          <small>
-            {min}–{max}
-            {policy[k] !== settings[k] && (
-              <strong className={s.change}>
-                {t('Действует', 'In effect')} · {settings[k]}
-              </strong>
-            )}
-          </small>
-        </label>
-      ))}
+      {items.map(([k, min, max]) => {
+        const invalid = !validField(policy[k], min, max);
+        const change = policy[k] !== settings[k];
+        return (
+          <label key={k} data-field={k} data-edited={change}>
+            <span>{labels[k]}</span>
+            <Input
+              aria-label={labels[k]}
+              aria-describedby={'defense-' + k}
+              type="number"
+              inputMode="numeric"
+              step={1}
+              min={min}
+              max={max}
+              required
+              aria-invalid={invalid}
+              value={policy[k]}
+              onChange={(e) => {
+                const raw = e.target.value;
+                // Number() alone accepts exponents and can round fractions to a whole threshold.
+                const value = /^[0-9]+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : raw;
+                update({ ...policy, [k]: value });
+              }}
+            />
+            <small id={'defense-' + k}>
+              <span>
+                {invalid && t('Нужно целое число ', 'Enter a whole number ')}
+                {min}–{max}
+              </span>
+              {change && (
+                <strong className={s.change}>
+                  {offline ? t('Было', 'Last known') : t('Действует', 'In effect')} · {settings[k]}
+                </strong>
+              )}
+            </small>
+          </label>
+        );
+      })}
     </div>
   );
-  const valid = fields.every(
-    ([k, min, max]) => Number.isSafeInteger(policy[k]) && policy[k] >= min && policy[k] <= max,
-  );
+  const valid = validPolicy(policy);
   const canSave = !!draft && valid && !busy && !offline && !conflict && !needsChannel;
   return (
     <Card>
       <details>
-        <summary>{t('Лимиты и оповещения', 'Limits and alerts')}</summary>
+        <summary>
+          <span>{t('Лимиты и оповещения', 'Limits and alerts')}</span>
+          <small className={draft || offline ? s.change : undefined}>
+            {offline
+              ? t('Нет связи с Core', 'Core unavailable')
+              : conflict
+                ? t('Конфликт версий', 'Version conflict')
+                : draft
+                  ? t('Есть правки', 'Unsaved edits')
+                  : t('Версия ', 'Version ') + settings.revision}
+          </small>
+        </summary>
         <form
           data-defense-draft={!!draft}
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!canSave || !draft) return;
+            if (!canSave || !draft || !validPolicy(draft) || submitting.current) return;
+            submitting.current = true;
             notify(undefined);
-            const outcome = await save(draft);
-            if (typeof outcome === 'number') edit(undefined);
-            notify(outcome);
+            try {
+              const outcome = await save(draft);
+              if (typeof outcome === 'number') edit(undefined);
+              notify(outcome);
+            } finally {
+              submitting.current = false;
+            }
           }}
         >
           {draft && (
@@ -680,43 +786,119 @@ function Editor({
             </div>
           )}
           <fieldset className={s.stack} disabled={busy || conflict}>
-            <div className={s.stack}>
-              <h3>{t('Запросов в секунду с одного источника', 'Requests per second per source')}</h3>
-              <p>
-                {t(
-                  'Лимиты общие для всех проектов. Пользователи одного IP делят лимит.',
-                  'Limits apply across projects. Users behind one IP share a limit.',
+            <div className={s.alerts} data-defense-alerts data-channel={channel}>
+              <div className={s.channel}>
+                <div className={s.line}>
+                  <h3 className={s.heading}>
+                    <Bell aria-hidden size={18} />
+                    {t('Telegram владельца', 'Owner Telegram alerts')}
+                  </h3>
+                  <span className={s.status} role="status">
+                    {delivery(t, channel)}
+                  </span>
+                </div>
+                <label className={s.check}>
+                  <input
+                    type="checkbox"
+                    checked={policy.telegram}
+                    disabled={unavailable && !policy.telegram}
+                    aria-describedby="defense-channel"
+                    onChange={(e) => update({ ...policy, telegram: e.target.checked })}
+                  />
+                  {t('Отправлять сводки владельцу', 'Send summaries to owner')}
+                </label>
+                {pendingAlerts && (
+                  <strong className={s.change}>
+                    {policy.telegram
+                      ? t(
+                          'Вы выбрали включение. Изменение не сохранено.',
+                          'You selected On. This change is unsaved.',
+                        )
+                      : t(
+                          'Вы выбрали отключение. Изменение не сохранено.',
+                          'You selected Off. This change is unsaved.',
+                        )}
+                  </strong>
                 )}
-              </p>
-              {inputs(fields.slice(0, 3))}
+                <p id="defense-channel">{hint}</p>
+              </div>
+              <div className={s.coverage}>
+                <strong>{t('Что входит в сводку', 'Summary contents')}</strong>
+                <p>
+                  {t(
+                    'При настроенном канале, включённых оповещениях и активной автозащите Core может сообщить владельцу о следующих событиях.',
+                    'Core can notify the owner when a channel is configured and both alerts and automatic protection are on.',
+                  )}
+                </p>
+                <ul>
+                  <li>
+                    {t(
+                      'Отказы при входе в панель и по SSH, потеря сводки SSH, заполнение диска.',
+                      'Panel and SSH sign-in denials, loss of SSH data and low disk space.',
+                    )}
+                  </li>
+                  <li>
+                    {t(
+                      'Ограничения HTTP 429, отказы 401 и 403, ошибки 5xx.',
+                      'HTTP 429 limits, 401 and 403 denials, and 5xx errors.',
+                    )}
+                  </li>
+                  <li>
+                    {t(
+                      'Число новых приостановок разрешённого автовосстановления защиты нод. Без имён и адресов, не чаще раза в 15 минут.',
+                      'New suspensions of automatic protection recovery on nodes where you enabled it. Only the count is included, without names or addresses, at most once every 15 minutes.',
+                    )}
+                  </li>
+                </ul>
+              </div>
             </div>
-            <div className={s.divider}>
-              <h3>{t('Пороги оповещений', 'Alert thresholds')}</h3>
-              <p>
-                {t(
-                  'Порог SSH учитывает все адреса и не меняет правило блокировки. Для 401 и 403 нужна доля от 20%. Запрос кода 2FA тоже может вернуть 401.',
-                  'The SSH threshold covers all addresses and leaves the blocking rule unchanged. HTTP 401 and 403 require a 20% share. A 2FA prompt can return 401.',
+            <div className={s.groups}>
+              <div className={s.group} data-defense-limits>
+                <h3 className={s.heading}>
+                  <Gauge aria-hidden size={18} />
+                  {t('Лимиты запросов', 'Request limits')}
+                </h3>
+                <p>
+                  {t(
+                    'Запросов в секунду с одного источника. Лимит общий для всех проектов и пользователей одного IPv4 или сети IPv6 /64.',
+                    'Requests per second per source. All projects and users on the same IPv4 address or IPv6 /64 network share the limit.',
+                  )}
+                </p>
+                {settings.protection_paused && !offline && (
+                  <div className={s.notice}>
+                    {t(
+                      'Лимиты на источник приостановлены. Общие лимиты действуют.',
+                      'Per-source limits are paused. Global limits still apply.',
+                    )}
+                  </div>
                 )}
-              </p>
-              {inputs(fields.slice(3))}
-            </div>
-            <div className={s.divider}>
-              <h3>Telegram</h3>
-              <label className={s.check}>
-                <input
-                  type="checkbox"
-                  checked={policy.telegram}
-                  disabled={unavailable && !policy.telegram}
-                  onChange={(e) => update({ ...policy, telegram: e.target.checked })}
-                />
-                {t('Отправлять сводки владельцу', 'Send summaries to owner')}
-              </label>
-              {policy.telegram !== settings.telegram && (
-                <strong className={s.change}>
-                  {t('Действует', 'In effect')} · {settings.telegram ? t('Вкл.', 'On') : t('Выкл.', 'Off')}
-                </strong>
-              )}
-              {hint && <p>{hint}</p>}
+                {inputs(fields.slice(0, 3))}
+                <p className={s.notice}>
+                  {t(
+                    'Краткие всплески допустимы. Ответ 429 возможен и при исчерпании общего лимита или слишком большом числе одновременных запросов.',
+                    'Brief bursts are allowed. A global rate limit or too many concurrent requests can also trigger a 429 response.',
+                  )}
+                </p>
+              </div>
+              <div className={s.group} data-defense-thresholds>
+                <h3 className={s.heading}>
+                  <ShieldAlert aria-hidden size={18} />
+                  {t('Пороги оповещений', 'Alert thresholds')}
+                </h3>
+                <p>
+                  {t(
+                    'SSH учитывает все адреса. Изменение порога не влияет на блокировки Fail2Ban.',
+                    'SSH denials are counted across all addresses. The threshold does not affect Fail2Ban rules.',
+                  )}
+                </p>
+                {inputs(fields.slice(3))}
+                <p className={s.notice}>
+                  {t(
+                    'Для 401 и 403 нужна также доля от 20% запросов. Запрос кода 2FA тоже может вернуть 401.',
+                    '401 and 403 responses must also account for at least 20% of requests. A 2FA prompt can return 401.',
+                  )}
+                </p>
+              </div>
             </div>
           </fieldset>
           <div className={s.divider}>
@@ -782,6 +964,7 @@ export function Defense() {
   const now = useSampleClock(snapshot?.data);
   const [busy, lock] = useState(false);
   const seq = useRef(0);
+  const revision = useRef(0);
   const writing = useRef(false);
   const path = 'panel/security?days=' + days;
   useEffect(() => {
@@ -794,6 +977,9 @@ export function Defense() {
         const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(30000)]);
         const data = checked(await request<Report>(path, { signal, project: '' }));
         if (id !== seq.current) return;
+        signal.throwIfAborted();
+        if (data.settings.revision < revision.current) throw Error();
+        revision.current = data.settings.revision;
         set({ data, days });
         fail(undefined);
       } catch (error) {
@@ -802,6 +988,7 @@ export function Defense() {
           // A pending PUT must never remount the editor after access was denied.
           ++seq.current;
           loading(false);
+          revision.current = 0;
           set(undefined);
           fail('access');
         } else {
@@ -826,14 +1013,16 @@ export function Defense() {
     loading(false);
     lock(true);
     try {
+      const signal = AbortSignal.timeout(30000);
       const data = checked(
         await request<Report>(path, {
           method: 'PUT',
           body: policy,
           project: '',
-          signal: AbortSignal.timeout(30000),
+          signal,
         }),
       );
+      signal.throwIfAborted();
       if (id !== seq.current || data.settings.revision <= policy.revision) throw Error();
       const p = data.settings;
       if (
@@ -844,12 +1033,14 @@ export function Defense() {
           fields.some(([k]) => p[k] !== policy[k]))
       )
         throw Error();
+      revision.current = p.revision;
       set({ data, days });
       fail(undefined);
       return data.settings.revision === policy.revision + 1 ? data.settings.revision : 'conflict';
     } catch (error) {
       if (id !== seq.current) return 'error';
       if (denied(error)) {
+        revision.current = 0;
         set(undefined);
         fail('access');
       } else {

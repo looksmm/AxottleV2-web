@@ -280,3 +280,202 @@ test('the two minute boundary invalidates consent and a delayed response cannot 
   assert(ui.button().disabled);
   assert.equal(reportClock(null, 0, 0), null);
 });
+
+test('a different report invalidates consent without a policy revision change', async () => {
+  const p = props();
+  const ui = screen(p);
+  ui.choose('crowdsec');
+  ui.confirm();
+  p.n.checked_at = '2026-12-20T09:00:10Z';
+  ui.render();
+  assert.equal(ui.button().disabled, true);
+  assert(ui.radios().every((e) => !e.args.checked));
+  await ui.button().onClick();
+  assert.deepEqual(ui.calls, []);
+});
+
+test('a delayed overview after a long outage cannot make the previous healthy report current again', () => {
+  const p = props();
+  const original = reportClock(p.n.checked_at, Date.now() - 3_600_000, performance.now());
+  p.clock = reportClock('2026-12-20T09:00:30Z', Date.now(), performance.now(), original);
+  const ui = screen(p);
+  assert.equal(ui.button(), undefined);
+  assert.match(ui.text(), /Текущее состояние служб неизвестно/);
+  assert.doesNotMatch(ui.text(), /Работает, автозапуск включён/);
+  p.n.checked_at = '2026-12-20T10:01:00Z';
+  p.clock = reportClock(p.n.checked_at, Date.now(), performance.now(), p.clock);
+  ui.render();
+  assert.equal(ui.button().disabled, true);
+});
+
+test('an active grant is revocable even without current evidence for the selected service', () => {
+  for (const en of [false, true]) {
+    const p = props();
+    p.n.crowdsec_unit = 'absent';
+    Object.assign(p.n.recovery, { state: 'armed', service: 'fail2ban', unit_state: 'healthy', eligible: [] });
+    const ui = screen(p, { en });
+    assert.match(ui.text(), en ? /No fresh service/ : /нет свежего подтверждения/);
+    assert.doesNotMatch(
+      ui.text(),
+      en ? /Running and enabled|No start needed/ : /Работает, автозапуск|Запуск не требуется/,
+    );
+    assert.equal(ui.button().disabled, false);
+    p.n.check_status = 'failed';
+    ui.render();
+    assert.match(ui.text(), en ? /Check completed/ : /Завершение проверки/);
+    assert.equal(ui.button().disabled, false);
+  }
+});
+
+test('with no current evidence there is no affirmative service state or new grant', () => {
+  for (const patch of [
+    { check_status: 'pending' },
+    { check_status: 'failed' },
+    { online: false },
+    { checked_at: '2026-12-20T08:58:20Z' },
+    { checked_at: '2026-12-20T09:01:00Z' },
+    { checked_at: null },
+    { checked_at: 0 },
+  ]) {
+    const p = props();
+    Object.assign(p.n, patch);
+    const ui = screen(p);
+    assert.equal(ui.button(), undefined);
+    assert(ui.all('div').every((element) => element.args['data-state'] !== 'healthy'));
+    assert.equal(ui.all('details')[0].args['data-fresh'], false);
+  }
+  const p = props();
+  Object.assign(p.n, { fail2ban: false, crowdsec_present: false });
+  assert.equal(screen(p).button(), undefined);
+});
+
+test('ambiguous grants, invalid identifiers and intentionally agentless nodes offer no controls', () => {
+  for (const patch of [
+    { state: 'unknown', service: 'crowdsec' },
+    { state: 'armed', service: '' },
+    { state: 'off', service: 'fail2ban' },
+    { state: 'blocked', service: 'unknown' },
+    { revision: ' ' },
+  ]) {
+    const p = props();
+    Object.assign(p.n.recovery, patch);
+    const ui = screen(p);
+    assert.equal(ui.button(), undefined);
+    assert.equal(ui.all('details')[0].args['data-recovery'], 'unknown');
+  }
+  const p = props();
+  p.n.management_mode = 'agentless';
+  assert.equal(screen(p).text(), '');
+  delete p.n.management_mode;
+  p.schedule.revision = ' ';
+  assert.equal(screen(p).button(), undefined);
+  assert.match(screen(p).text(), /Расписание неизвестно/);
+  assert.doesNotMatch(screen(p).text(), /Расписание отключено/);
+});
+
+test('a repeated overview cannot renew an expired report after visibility or a clock adjustment', (t) => {
+  const p = props();
+  const started = Date.now(),
+    tick = performance.now(),
+    stamp = p.n.checked_at;
+  let wall = started;
+  t.mock.method(Date, 'now', () => wall);
+  const old = reportClock(stamp, started, tick);
+  p.clock = old;
+  const ui = screen(p);
+  ui.choose('fail2ban');
+  ui.confirm();
+  wall += 180000;
+  ui.render();
+  assert.equal(ui.button(), undefined);
+  p.clock = reportClock(stamp, wall, performance.now(), old);
+  wall = started;
+  ui.render();
+  assert.equal(ui.button(), undefined);
+  p.n.checked_at = '2026-12-20T09:03:00Z';
+  p.clock = reportClock(p.n.checked_at, wall, performance.now(), old);
+  ui.render();
+  assert.equal(ui.button().disabled, true);
+});
+
+test('after a forward device clock jump and correction only a new server timestamp resets the estimate', (t) => {
+  const p = props();
+  const start = Date.now();
+  let wall = start;
+  t.mock.method(Date, 'now', () => wall);
+  const stamp = p.n.checked_at;
+  p.clock = reportClock(stamp, start, performance.now());
+  const ui = screen(p);
+  ui.choose('fail2ban');
+  ui.confirm();
+  wall += 86_400_000;
+  ui.render();
+  assert.equal(ui.button(), undefined);
+  wall = start;
+  p.clock = reportClock(stamp, wall, performance.now(), p.clock);
+  ui.render();
+  assert.equal(ui.button(), undefined);
+  p.n.checked_at = '2026-12-20T09:00:15Z';
+  p.clock = reportClock('2026-12-20T09:00:16Z', wall, performance.now(), p.clock);
+  ui.render();
+  assert.equal(ui.button().disabled, true);
+  assert(ui.radios().every((e) => !e.args.checked));
+});
+
+test('confirmed changes cannot be resubmitted before the new revision arrives', async () => {
+  const p = props();
+  Object.assign(p.n.recovery, { state: 'armed', service: 'crowdsec' });
+  const ui = screen(p);
+  await ui.button().onClick();
+  ui.render();
+  assert.equal(ui.button().disabled, true);
+  await ui.button().onClick();
+  assert.equal(ui.calls.length, 1);
+  p.n.recovery.revision = 'updated';
+  ui.render();
+  assert.equal(ui.button().disabled, false);
+});
+
+test('a rejected write clears consent without announcing an authorization', async () => {
+  const ui = screen(props(), {
+    save: async () => {
+      throw Error('private text');
+    },
+  });
+  ui.choose('fail2ban');
+  ui.confirm();
+  await ui.button().onClick();
+  ui.render();
+  assert.equal(ui.button().disabled, true);
+  assert.match(ui.text(), /Изменение не подтверждено/);
+  assert.doesNotMatch(ui.text(), /private text/);
+});
+
+for (const en of [false, true]) {
+  test(
+    (en ? 'EN' : 'RU') +
+      ' · blocked recovery stays suspended after cooldown, without suggesting actions to read-only operators',
+    () => {
+      const p = props();
+      p.canAuthorize = false;
+      Object.assign(p.n.recovery, {
+        state: 'blocked',
+        service: 'fail2ban',
+        reason: 'cooldown',
+        cooldown_until: '2026-12-20T09:00:24Z',
+      });
+      const ui = screen(p, { en });
+      assert.match(ui.text(), en ? /blocked until/ : /запуск запрещён до/);
+      p.clock = () => Date.parse('2026-12-20T09:00:24Z');
+      ui.render();
+      assert.doesNotMatch(ui.text(), en ? /blocked until/ : /запуск запрещён до/);
+      assert.match(ui.text(), en ? /will not resume automatically/ : /автоматически не возобновится/);
+      assert.doesNotMatch(ui.text(), en ? /revoke authorization/i : /отзовите разрешение/);
+      assert.equal(ui.button(), undefined);
+      p.n.recovery.reason = 'revoked';
+      ui.render();
+      assert.match(ui.text(), en ? /no longer valid/ : /больше не действует/);
+      assert.equal(ui.button(), undefined);
+    },
+  );
+}

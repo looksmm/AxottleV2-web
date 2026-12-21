@@ -1019,3 +1019,25 @@ test('a project mismatch hides node data and local owner loss takes effect befor
   assert.equal(byClass(render(), 'sc-node').length, 0);
   assert.doesNotMatch(text(render()), /foreign/);
 });
+
+test('repeated recovery overview does not reset freshness and still applies stricter permissions', async t => {
+  const { data, render } = screen([node('a', { recovery: { state: 'off', revision: 'r1' } })],
+    { can_authorize_recovery: true, now: checked });
+  let wall = Date.now();
+  t.mock.method(Date, 'now', () => wall);
+  const refresh = async () => {
+    button(actions(render()), 'Обновить').props.onClick();
+    await new Promise(setImmediate);
+    return byType(render(), ServiceRepair)[0].props;
+  };
+  const initial = await refresh();
+  assert(initial.clock() - Date.parse(checked) < 120000);
+  wall += 121000;
+  data.can_authorize_recovery = false;
+  const repeated = await refresh();
+  assert.equal(repeated.canAuthorize, false);
+  assert(repeated.clock() - Date.parse(checked) >= 121000);
+  data.now = new Date(Date.parse(checked) + 122000).toISOString();
+  const next = await refresh();
+  assert(next.clock() >= Date.parse(data.now));
+});

@@ -404,6 +404,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   const order = React.useRef(0);
   const inFlight = React.useRef(null);
   const lastFull = React.useRef(null);
+  const recoveryClock = React.useRef(null);
   const fullInterval = 30000;
   const base = '/api/v1/security/',
     ab = '/api/v1/abuse/';
@@ -463,7 +464,8 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       const view = { ...await api.get(base + 'overview', { timeout: 20000 }) };
       if (seq !== order.current) return;
       if (!view?.project || view.project !== expectedProject) throw Error();
-      view.clock = reportClock(view.now, started, monotonic);
+      view.clock = reportClock(view.now, started, monotonic, recoveryClock.current);
+      if (view.clock) recoveryClock.current = view.clock;
       if (!view.can_view) {
         select(null);
         delete view.nodes;
@@ -546,7 +548,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     scheduleExpiry();
     document.addEventListener('visibilitychange', tick);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', tick); };
-  }, [data?.clock, tab]);
+  }, [data?.clock, data?.nodes, tab]);
   const row = (...children) => h('div', { className: 'sc-row' }, ...children);
   const stack = (...children) => h('div', { className: 'sc-stack' }, ...children);
   const note = (...children) => h('div', { className: 'sc-note' }, ...children);
