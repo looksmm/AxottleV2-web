@@ -31,7 +31,7 @@ export default function RootLayout({
         <link rel="stylesheet" href="/assets/demo/fonts.css" />
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){var d=document.documentElement,m='light';try{m=localStorage.getItem('axo-new-mode')||'';}catch(e){}if(location.pathname.indexOf('/login')===0||location.pathname.indexOf('/setup')===0)m='dark';if(m!=='light'&&m!=='dark')m=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';d.setAttribute('data-axo-mode',m);d.setAttribute('data-mode',m);d.style.colorScheme=m;d.style.backgroundColor=m==='dark'?'#07090C':'#F1F6F4';})();`,
+            __html: `(function(){var d=document.documentElement,m='light';try{m=localStorage.getItem('axo-new-mode')||'';}catch(e){}if(m!=='light'&&m!=='dark')m=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';d.setAttribute('data-axo-mode',m);d.setAttribute('data-mode',m);d.style.colorScheme=m;d.style.backgroundColor=m==='dark'?'#07090C':'#F1F6F4';})();`,
           }}
         />
       </head>

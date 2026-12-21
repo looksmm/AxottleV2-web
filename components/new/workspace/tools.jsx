@@ -172,9 +172,13 @@ export function createWorkspace({
       request(path, project, null, 'GET', ctrl.signal)
         .then((result) => {
           if (ctrl.signal.aborted) return;
+          if (mode === 'home' && (!Array.isArray(result.steps) ||
+              result.steps.some(step => typeof step?.id !== 'string' || typeof step.done !== 'boolean'))) {
+            throw Error('Не удалось прочитать шаги настройки проекта.');
+          }
           set(result);
           fail('');
-          if (result.nodes) select((old) => old.filter((id) => result.nodes.some((n) => n.id === id)));
+          if (mode === 'nodes' && Array.isArray(result.nodes)) select((old) => old.filter((id) => result.nodes.some((n) => n.id === id)));
         })
         .catch((e) => {
           if (!ctrl.signal.aborted) fail(e.message);

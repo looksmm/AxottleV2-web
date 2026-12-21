@@ -1,176 +1,172 @@
 "use client";
-import { SectionArt } from "@/components/new/section-art";
-import { productName } from "@/lib/brand";
-import { TelegramLogin } from "@/components/new/workspace/embedded";
-import { useEffect, useState } from "react";
-import { ArrowRight, Eye, EyeOff, Lock, UserRound } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ArrowRight, CircleAlert, Eye, EyeOff, KeyRound, Lock, Send, UserRound } from "lucide-react";
 import { Button } from "@/components/new/button";
 import { FormField, Input } from "@/components/new/input";
-import { useI18n } from "@/lib/i18n";
-import { useText } from "@/lib/state";
-import { APIError, request } from "@/lib/api";
+import { SectionArt } from "@/components/new/section-art";
+import { request } from "@/lib/api";
+import { productName } from "@/lib/brand";
+import { usePresentation } from "@/lib/presentation";
 import { markAuthed } from "@/lib/session";
-import { uiAsset } from "@/lib/ui-assets";
-import { LoginBackground } from "./login-background";
-import styles from "./login.module.css";
+import { useText } from "@/lib/state";
+import { AccessScene } from "./access-scene";
+import { initial, loginClient, telegramCallback, type LoginState } from "./login-model";
+import s from "./login.module.css";
+
+function Alert({ children }: { children: string }) {
+  return <p role="alert" className={s.error}><CircleAlert size={17} aria-hidden />{children}</p>;
+}
+
 export default function Login() {
-  const text = useText(),
-    { lang, setLang } = useI18n();
-  const [username, setUsername] = useState(""),
-    [password, setPassword] = useState(""),
-    [code, setCode] = useState(""),
-    [totp, setTOTP] = useState(false),
-    [show, setShow] = useState(false),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+  const t = useText();
+  const presentation = usePresentation();
+  const enabled = presentation.state === "loading" ? undefined : presentation.workspace_tools === "enabled";
+  const [state, update] = useState<LoginState>(initial);
+  const [show, reveal] = useState(false);
+  const client = useRef<ReturnType<typeof loginClient> | null>(null);
+  const callback = useRef<ReturnType<typeof telegramCallback> | undefined>(undefined);
+  const username = useRef<HTMLInputElement>(null);
+  const password = useRef<HTMLInputElement>(null);
+  const code = useRef<HTMLInputElement>(null);
+  const { stage, provider, issue, busy } = state;
+
   useEffect(() => {
-    const abort = new AbortController();
-    request<{ setup_complete: boolean }>("setup/status", {
-      signal: abort.signal,
-    })
-      .then((v) => {
-        if (!v.setup_complete) window.location.replace("/setup/");
-      })
-      .catch((err) => {
-        if (!abort.signal.aborted)
-          setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => abort.abort();
+    // Removing the callback flag must not discard it during a Strict Mode remount.
+    if (callback.current === undefined) {
+      callback.current = telegramCallback(location.search);
+      if (callback.current) history.replaceState(history.state, "", location.pathname);
+    }
+    const current = loginClient({
+      request, publish: update,
+      clear(fields) {
+        if (fields === "all" && username.current) username.current.value = "";
+        if (fields !== "code" && password.current) password.current.value = "";
+        if (code.current) code.current.value = "";
+      },
+      navigate(target) {
+        if (target === "/new/") markAuthed();
+        if (target.startsWith("/")) window.location.replace(target);
+        else window.location.assign(target);
+      },
+    }, callback.current);
+    client.current = current;
+    void current.check();
+    const hide = () => {
+      if (document.hidden) reveal(false);
+    };
+    const leave = () => { reveal(false); current.dispose(); };
+    const restore = (event: PageTransitionEvent) => {
+      // A cached document must not resume a consumed challenge.
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener("pagehide", leave);
+    window.addEventListener("pageshow", restore);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      current.dispose();
+      window.removeEventListener("pagehide", leave);
+      window.removeEventListener("pageshow", restore);
+      document.removeEventListener("visibilitychange", hide);
+    };
   }, []);
-  async function submit(e: React.FormEvent) {
+  useEffect(() => { client.current?.configure(enabled); }, [enabled]);
+  useEffect(() => {
+    if (!busy && (stage === "code" || stage === "telegram-code")) code.current?.focus();
+  }, [busy, stage]);
+
+  function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await request("auth/login", {
-        method: "POST",
-        body: { username, password, totp_code: totp ? code : undefined },
-      });
-      markAuthed();
-      window.location.replace("/new/");
-    } catch (err) {
-      if (err instanceof APIError && err.code === "TOTP_REQUIRED") {
-        setTOTP(true);
-        setCode("");
-      } else
-        setError(
-          text(
-            "Не удалось войти. Проверьте данные и повторите попытку.",
-            "Could not sign in. Check your credentials and try again.",
-          ),
-        );
-    } finally {
-      setBusy(false);
-    }
+    reveal(false);
+    const value = code.current?.value || "";
+    if (stage === "telegram-code") void client.current?.telegramCode(value);
+    else void client.current?.signIn(username.current?.value || "", password.current?.value || "", value);
   }
-  return (
-    <div data-axo-new className={styles.scene}>
-      <LoginBackground />
-      <header className={styles.header}>
-        <div className={styles.brand}>
-          <img src={uiAsset("/logo.png")} alt="" />
-          <strong className="axo-brand-wordmark">{productName}</strong>
+
+  const errors = {
+    credentials: t("Не удалось войти. Проверьте имя и пароль.", "Could not sign in. Check your username and password."),
+    code: t("Введите новый шестизначный код из приложения.", "Enter a fresh six-digit code from your authenticator."),
+    denied: t("Вход недоступен. Обратитесь к администратору панели.", "Access denied. Contact your panel administrator."),
+    limited: t("Слишком много попыток. Подождите и повторите вход.", "Too many attempts. Wait before trying again."),
+    unconfirmed: t("Не удалось подтвердить вход. Проверьте соединение и начните заново.",
+      "Could not confirm sign-in. Check your connection and start again."),
+    telegram: t("Не удалось подтвердить Telegram. Начните вход заново.", "Could not verify Telegram. Start sign-in again."),
+    provider: t("Не удалось открыть Telegram. Повторите попытку или войдите по паролю.",
+      "Could not open Telegram. Try again or sign in with a password."),
+    network: t("Сервис входа временно недоступен. Повторите позже.", "Sign-in is temporarily unavailable. Try again later."),
+  };
+  const challenge = stage === "code" || stage === "telegram-code";
+  const providerCode = stage === "telegram-code";
+  const codeID = providerCode ? "telegram-totp" : "totp";
+  const form = stage === "password" || challenge;
+  const retry = stage === "sealed" || stage === "unavailable";
+  return <AccessScene>
+    <section className={s.login} data-login="" data-stage={stage} data-provider={provider} aria-labelledby="access-title">
+      <header className={s.heading}>
+        <div>
+          <h1 id="access-title">{challenge ? t("Подтвердите вход", "Verify sign-in")
+            : t("Вход в панель", "Panel sign-in")}</h1>
+          <p>{providerCode || stage === "telegram" ? t("Вход через Telegram", "Sign in with Telegram")
+            : t(`Войдите в ${productName}`, `Sign in to ${productName}`)}</p>
         </div>
-        <button
-          className={styles.language}
-          onClick={() => setLang(lang === "ru" ? "en" : "ru")}
-          aria-label={
-            lang === "ru" ? "Switch to English" : "Переключить на русский"
-          }
-        >
-          {lang.toUpperCase()}
-        </button>
+        <div aria-hidden className={s.mascot}><SectionArt type="key" /></div>
       </header>
-      <div className={styles.hero}>
-        <h2>
-          {text("Всё начинается", "It all starts")}
-          <br />
-          <em>{text("с вашего проекта", "with your project")}</em>
-        </h2>
-      </div>
-      <main className={styles.main}>
-        <section className={styles.card}>
-          <div className={styles.heading}>
-            <div className={styles.mascot}><SectionArt type="key" /></div>
-            <h1>{text("С возвращением", "Welcome back")}</h1>
-            <p>{text(`Войдите в ${productName}`, `Sign in to ${productName}`)}</p>
-          </div>
-          <form onSubmit={submit} className={styles.form}>
-            <FormField
-              label={text("Имя пользователя", "Username")}
-              htmlFor="username"
-            >
-              <Input
-                id="username"
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                leftIcon={<UserRound size={17} />}
-                required
-                disabled={busy}
-              />
+      {retry ? <div className={s.status}>
+        <Alert>{stage === "sealed"
+          ? t("Настройка закрыта, аккаунт владельца не найден. Обратитесь к администратору сервера.",
+              "Setup is closed and no owner account was found. Contact the server administrator.")
+          : t("Панель не ответила на проверку готовности. Проверьте соединение и повторите попытку.",
+              "Could not check panel readiness. Check the connection and try again.")}</Alert>
+        <Button type="button" onClick={() => void client.current?.check()}>{t("Повторить проверку", "Check again")}</Button>
+      </div> : !form ? <p className={s.info} role="status">{stage === "leaving" ? t("Переходим…", "Redirecting…")
+        : stage === "telegram" ? t("Проверяем вход через Telegram…", "Verifying Telegram sign-in…")
+          : t("Проверяем готовность панели…", "Checking panel readiness…")}</p> : <>
+        <form className={s.form} onSubmit={submit} aria-busy={!!busy}>
+          {!providerCode && <div className={s.fields} hidden={challenge}>
+            <FormField label={t("Имя пользователя", "Username")} htmlFor="username">
+              <Input ref={username} id="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
+                leftIcon={<UserRound size={17} aria-hidden />} required disabled={!!busy || challenge} />
             </FormField>
-            <FormField label={text("Пароль", "Password")} htmlFor="password">
-              <Input
-                id="password"
-                type={show ? "text" : "password"}
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                leftIcon={<Lock size={17} />}
-                required
-                disabled={busy}
-                rightIcon={
-                  <button
-                    type="button"
-                    onClick={() => setShow(!show)}
-                    aria-label={
-                      show
-                        ? text("Скрыть пароль", "Hide password")
-                        : text("Показать пароль", "Show password")
-                    }
-                  >
-                    {show ? <EyeOff size={17} /> : <Eye size={17} />}
-                  </button>
-                }
-              />
+            <FormField label={t("Пароль", "Password")} htmlFor="password">
+              <Input ref={password} id="password" type={show ? "text" : "password"} autoComplete="current-password"
+                leftIcon={<Lock size={17} aria-hidden />} required disabled={!!busy || challenge}
+                rightIcon={<button type="button" className={s.passwordToggle} disabled={!!busy || challenge}
+                  onClick={() => reveal(!show)} aria-label={show ? t("Скрыть пароль", "Hide password")
+                    : t("Показать пароль", "Show password")}>
+                  {show ? <EyeOff size={18} aria-hidden /> : <Eye size={18} aria-hidden />}
+                </button>} />
             </FormField>
-            {totp && (
-              <FormField
-                label={text("Код из приложения", "Authenticator code")}
-                htmlFor="totp"
-              >
-                <Input
-                  id="totp"
-                  autoFocus
-                  autoComplete="one-time-code"
-                  inputMode="numeric"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  required
-                  disabled={busy}
-                />
-              </FormField>
-            )}
-            {error && (
-              <p role="alert" className="text-sm text-[var(--axo-status-crit)]">
-                {error}
-              </p>
-            )}
-            <Button
-              type="submit"
-              loading={busy}
-              rightIcon={<ArrowRight size={17} />}
-            >
-              {text("Войти", "Sign in")}
+          </div>}
+          {challenge && <>
+            <p className={s.info}><KeyRound size={17} aria-hidden />{t("Откройте приложение-аутентификатор и введите шесть цифр.",
+              "Open your authenticator and enter the six-digit code.")}</p>
+            <FormField label={t("Код из приложения", "Authenticator code")} htmlFor={codeID}>
+              <Input ref={code} id={codeID} type="password" autoComplete="one-time-code" inputMode="numeric"
+                pattern="[0-9]{6}" required disabled={!!busy} />
+            </FormField>
+          </>}
+          {issue && <Alert>{errors[issue]}</Alert>}
+          <Button type="submit" loading={busy === "password" || (!!busy && providerCode)} disabled={!!busy}
+            rightIcon={<ArrowRight size={17} aria-hidden />}>
+            {challenge ? t("Подтвердить код", "Confirm code") : t("Войти", "Sign in")}
+          </Button>
+          {challenge && <Button type="button" variant="outline" disabled={!!busy}
+            onClick={() => client.current?.back()}>{t("Вернуться к входу", "Back to sign-in")}</Button>}
+        </form>
+        {stage === "password" && (provider === "available" || provider === "unavailable") && <div className={s.alternate}>
+          <div className={s.separator}>{t("или", "or")}</div>
+          {provider === "available" ? <Button data-login-telegram="" type="button" variant="outline"
+            leftIcon={<Send size={17} aria-hidden />} loading={busy === "telegram"} disabled={!!busy}
+            onClick={() => { reveal(false); void client.current?.begin(); }}>
+            {t("Войти через Telegram", "Sign in with Telegram")}
+          </Button> : <>
+            <p role="status">{t("Не удалось проверить доступность Telegram.", "Could not check Telegram availability.")}</p>
+            <Button type="button" variant="outline" disabled={!!busy} onClick={() => void client.current?.provider()}>
+              {t("Проверить Telegram", "Check Telegram")}
             </Button>
-      <TelegramLogin/>
-          </form>
-        </section>
-      </main>
-    </div>
-  );
+          </>}
+        </div>}
+      </>}
+    </section>
+  </AccessScene>;
 }
