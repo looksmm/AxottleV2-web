@@ -4,7 +4,7 @@ import { uiAsset } from "@/lib/ui-assets";
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Dialog } from "./dialog";
-import { cn } from "./utils";
+import s from "./operations/provision.module.css";
 
 export type WizardStep<ID extends string = string> = {
   id: ID;
@@ -47,13 +47,14 @@ export function WizardDialog<ID extends string>({
 }) {
   const { lang } = useI18n();
   const heading = useRef<HTMLHeadingElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const index = steps.findIndex((s) => s.id === step);
   const current = steps[index];
   useEffect(() => {
     if (!open) return;
     const frame = requestAnimationFrame(() => {
       heading.current?.focus({ preventScroll: true });
-      heading.current?.scrollIntoView({ block: "nearest" });
+      if (root.current?.parentElement) root.current.parentElement.scrollTop = 0;
     });
     return () => cancelAnimationFrame(frame);
   }, [open, step]);
@@ -69,65 +70,51 @@ export function WizardDialog<ID extends string>({
       footer={footer}
     >
       <div
-        data-axo-wizard
-        className={cn("grid gap-5", workspace ? "grid-cols-[64px_minmax(0,1fr)] sm:grid-cols-[100px_minmax(0,1fr)]" : "sm:grid-cols-[250px_minmax(0,1fr)] sm:gap-8")}
+        data-axo-wizard=""
+        ref={root}
+        className={s.step}
         aria-busy={busy}
+        data-step={step}
+        data-workspace={workspace}
       >
-        <div className={cn("flex justify-center", !workspace && "border-b border-[var(--axo-border)] pb-4 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-7")}>
+        <div className={s.steps}>
+          <div>
+            <nav aria-label={lang === "ru" ? "Шаги настройки" : "Setup steps"}>
+              {steps.map((v, n) => (
+                <button
+                  type="button"
+                  key={v.id}
+                  disabled={busy || n >= index || n < firstEditableStep}
+                  aria-current={v.id === step ? "step" : undefined}
+                  aria-label={String(n + 1) + ". " + v.label}
+                  title={v.label}
+                  data-complete={n <= index}
+                  onClick={() => onStep(v.id)}
+                >
+                  <span />
+                </button>
+              ))}
+            </nav>
+            <small>
+              {lang === "ru"
+                ? "Шаг " + (index + 1) + " из " + steps.length
+                : "Step " + (index + 1) + " of " + steps.length}
+            </small>
+            <h2 tabIndex={-1} ref={heading}>
+              {current?.heading}
+            </h2>
+            <p>{current?.hint}</p>
+          </div>
           <img
-            src={mascot}
             alt=""
             aria-hidden
+            src={mascot}
+            width={90}
+            height={90}
             draggable={false}
-            width={1254}
-            height={1254}
-            className={cn("pointer-events-none select-none object-contain", workspace ? "h-20 w-20 self-center sm:h-28 sm:w-28" : "h-[130px] w-[150px] sm:sticky sm:top-4 sm:mt-16 sm:h-[280px] sm:w-full sm:self-start")}
           />
         </div>
-        <div className={cn("min-w-0", !workspace && "sm:min-h-[390px]")}>
-          <nav
-            aria-label={lang === "ru" ? "Шаги настройки" : "Setup steps"}
-            className="mb-4 flex gap-1.5"
-          >
-            {steps.map((s, n) => (
-              <button
-                key={s.id}
-                type="button"
-                disabled={busy || n >= index || n < firstEditableStep}
-                aria-current={s.id === step ? "step" : undefined}
-                aria-label={`${n + 1}. ${s.label}`}
-                onClick={() => onStep(s.id)}
-                className="axo-focus-ring flex h-6 min-w-0 flex-1 items-center rounded-full disabled:cursor-default"
-              >
-                <span
-                  className={cn(
-                    "h-1 w-full rounded-full",
-                    n <= index
-                      ? "bg-[var(--axo-accent)]"
-                      : "bg-[var(--axo-border)]",
-                  )}
-                />
-              </button>
-            ))}
-          </nav>
-          <p className="text-[12px] font-medium text-[var(--axo-text-muted)]">
-            {lang === "ru"
-              ? `Шаг ${index + 1} из ${steps.length}`
-              : `Step ${index + 1} of ${steps.length}`}
-          </p>
-          <h2
-            ref={heading}
-            tabIndex={-1}
-            className="axo-focus-ring mt-2 rounded-md text-[21px] font-semibold leading-snug tracking-tight text-[var(--axo-text)]"
-          >
-            {current?.heading}
-          </h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-[var(--axo-text-muted)]">
-            {current?.hint}
-          </p>
-          {!workspace && <div className="mt-5 min-w-0 space-y-4">{children}</div>}
-        </div>
-        {workspace && <div className="col-span-2 min-w-0">{children}</div>}
+        {children}
       </div>
     </Dialog>
   );

@@ -35,7 +35,9 @@ import { Dialog } from '../dialog';
 import { StudioPanels } from './panels';
 import { Properties } from './properties';
 import { request } from '@/lib/api';
-import { useSession } from '@/lib/state';
+import { editorId, catalogUrl, ownsDiagram, paletteLabel } from './studio-model.mjs';
+import styles from './studio.module.css';
+import { useSession, useText } from '@/lib/state';
 import { NginxLogs } from './nginx-logs';
 import { Palette } from './palette';
 import { blocks, blockMime, addBlock, relayLinkAllowed, freePosition, appearance } from './blocks';
@@ -118,14 +120,26 @@ function Block({ data, selected }) {
 const nodeTypes = { block: Block };
 const rows = (doc) => doc.items || doc.nodes || doc.groups || [];
 export function Studio({ pool = false }) {
-  const { project, can } = useSession();
-  const [id, select] = useState('');
+  const { project, can, scope } = useSession(),
+    t = useText();
+  const [id, select] = useState(null);
   useEffect(() => {
-    select(location.pathname.split('/').filter(Boolean).pop());
-  }, []);
-  if (!project || !id) return <Card>Выберите проект</Card>;
-  if (!can('connection_units.view')) return <p>Нет доступа к проекту</p>;
-  return <Workspace key={project.id + id} project={project.id} id={id} pool={pool} can={can} />;
+    select(editorId(location.pathname, pool));
+  }, [pool]);
+  if (!project) return <Card>{t('Выберите проект', 'Select a project')}</Card>;
+  if (!can('connection_units.view'))
+    return <p role="alert">{t('Нет доступа к проекту', 'Project access denied')}</p>;
+  if (id === null) return <Card role="status">{t('Открываем схему…', 'Opening diagram…')}</Card>;
+  if (!id) return <Card role="alert">{t('Некорректная ссылка на схему.', 'Invalid diagram link.')}</Card>;
+  return (
+    <Workspace
+      key={JSON.stringify([scope, id, pool, can('nodes.view'), can('connection_units.edit')])}
+      project={project.id}
+      id={id}
+      pool={pool}
+      can={can}
+    />
+  );
 }
 function OriginCheck({ host, node, domain, check }) {
   const match = check?.dns === 'match';
@@ -146,6 +160,7 @@ function OriginCheck({ host, node, domain, check }) {
 }
 
 function Workspace({ project, id, pool, can }) {
+  const t = useText();
   const path = (pool ? 'node-groups/' : 'connection-units/') + encodeURIComponent(id);
   const [doc, load] = useState(null),
     [graph, draw] = useState({ nodes: [], edges: [] }),
@@ -165,20 +180,27 @@ function Workspace({ project, id, pool, can }) {
     controller = useRef(null);
   const api = useMemo(
     () =>
-      (route = '', body, method, graphStamp) =>
-        sessionStorage.getItem('axo.workspace') !== project
-          ? Promise.reject(Error('Проект изменился'))
-          : request(route.startsWith('/') ? route.slice(1) : path + route, {
-              body,
-              method: method || (body ? 'POST' : 'GET'),
-              project,
-              graphStamp,
-              signal: controller.current?.signal,
-            }),
+      async (route = '', body, method, graphStamp) => {
+        let saved;
+        try {
+          saved = sessionStorage.getItem('axo.workspace');
+        } catch {}
+        const signal = controller.current?.signal;
+        if (!signal || signal.aborted || !project || (saved && saved !== project))
+          throw Error('Проект изменился');
+        return request(route.startsWith('/') ? route.slice(1) : path + route, {
+          body,
+          method: method || (body ? 'POST' : 'GET'),
+          project,
+          graphStamp,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(body || method ? 60000 : 20000)]),
+        });
+      },
     [path, project],
   );
   async function run(task) {
     if (writing.current) return;
+    const signal = controller.current?.signal;
     writing.current = true;
     setBusy(true);
     report('');
@@ -186,10 +208,31 @@ function Workspace({ project, id, pool, can }) {
     try {
       await task();
     } catch (e) {
-      if (e.name !== 'AbortError') fail(e.status === 409 ? 'Конфликт изменений. ' + e.message : e.message);
+      if (signal?.aborted) return;
+      if ([401, 403].includes(e.status)) {
+        load(null);
+        edit(null);
+        show('');
+        review(null);
+        touch(false);
+        popup(null);
+      }
+      if (e.name !== 'AbortError')
+        fail(
+          e.name === 'TimeoutError'
+            ? t(
+                'Ответ не получен. Проверьте состояние перед повтором.',
+                'No response. Check the current state before retrying.',
+              )
+            : e.status === 409
+              ? t('Конфликт изменений. ', 'Changes conflict. ') + e.message
+              : e.message,
+        );
     } finally {
-      writing.current = false;
-      setBusy(false);
+      if (!signal?.aborted) {
+        writing.current = false;
+        setBusy(false);
+      }
     }
   }
   async function start() {
@@ -217,12 +260,13 @@ function Workspace({ project, id, pool, can }) {
       canEdit ? catalog('external_proxy', '/connection-units/proxy-park/items') : {},
     ]);
     if (signal?.aborted) return;
-    if (
-      unit.project_id !== project ||
-      (res.project_id && res.project_id !== project) ||
-      (source && unit.draft_version_id !== source.version_id)
-    )
-      throw Error('Проект или версия изменились. Обновите схему.');
+    if (!ownsDiagram(project, id, unit, res, source) || (!pool && !source))
+      throw Error(
+        t(
+          'Проект или версия изменились. Обновите схему.',
+          'Project or revision changed. Refresh the diagram.',
+        ),
+      );
     const original = pool ? unit.graph : source;
     const model = unpack(original);
     load({
@@ -240,6 +284,7 @@ function Workspace({ project, id, pool, can }) {
     });
     draw(model);
     touch(false);
+    popup(null);
     edit(null);
     review(null);
   }
@@ -266,7 +311,8 @@ function Workspace({ project, id, pool, can }) {
   const unknown =
     !!doc?.res.can_edit &&
     graph.nodes.some((n) => !supported.has(n.data.blockType) || !titles[n.data.blockType]);
-  const locked = busy || !doc?.res.can_edit || unknown;
+  const readOnly = !can('connection_units.edit') || !doc?.res.can_edit || unknown;
+  const locked = busy || readOnly;
   const unavailable = graph.nodes.some((n) => doc?.inventory.missing[n.data.blockType]);
   const scope = {
     readOnly: locked,
@@ -277,7 +323,7 @@ function Workspace({ project, id, pool, can }) {
     poolTypes: supported,
   };
   function change(g) {
-    if (locked) return;
+    if (locked || g === graph) return;
     draw(g);
     touch(true);
     review(null);
@@ -330,6 +376,7 @@ function Workspace({ project, id, pool, can }) {
   }
   useEffect(() => {
     function keys(e) {
+      if (e.key === 'Escape') popup(null);
       if (
         locked ||
         tab ||
@@ -359,21 +406,44 @@ function Workspace({ project, id, pool, can }) {
       ? await api('/' + path, { graph: data, revision: unit.revision }, 'PATCH')
       : await api(
           '/' + path + '/graph',
-          { blocks: data.blocks, edges: data.edges, layout: data.layout, relay_graph_version: 1, expected_flow_updated_at: unit.updated_at },
+          {
+            blocks: data.blocks,
+            edges: data.edges,
+            layout: data.layout,
+            relay_graph_version: 1,
+            expected_flow_updated_at: unit.updated_at,
+          },
           'PUT',
           doc.original.graphStamp,
         );
-    if (!pool && (!result.blocks || !result.flow_updated_at || !result.graphStamp)) {
-      await start();
-      report('Черновик сохранён.');
-      return;
+    if (
+      pool
+        ? !ownsDiagram(project, id, result, doc.res, null) || !result.revision || !result.graph
+        : !ownsDiagram(project, id, unit, doc.res, result) ||
+          !result?.blocks ||
+          !result.flow_updated_at ||
+          !result.graphStamp
+    ) {
+      throw Error(
+        t(
+          'Панель не подтвердила сохранение. Черновик оставлен на холсте.',
+          'Save not confirmed. Your draft is still on the canvas.',
+        ),
+      );
     }
     const original = pool ? result.graph : result;
     draw(unpack(original));
     load({ ...doc, original, unit: pool ? result : { ...unit, updated_at: result.flow_updated_at } });
     touch(false);
     review(null);
-    report(pool ? 'Точка сохранена. Проверьте связанные Flow перед публикацией.' : 'Черновик сохранён.');
+    report(
+      pool
+        ? t(
+            'Пул сохранён. Проверьте связанные Flow перед публикацией.',
+            'Pool saved. Review linked flows before deployment.',
+          )
+        : t('Черновик сохранён.', 'Draft saved.'),
+    );
   }
   function navigate(issue) {
     const id = issueIds(issue).find((id) => graph.nodes.some((n) => n.id === id));
@@ -406,11 +476,32 @@ function Workspace({ project, id, pool, can }) {
       {error}
     </p>
   );
+  const back = () => location.assign(catalogUrl(pool, location.search));
+  const controls = {
+    Балансировка: t('Балансировка', 'Balancing'),
+    'Связанные Flow': t('Связанные Flow', 'Linked flows'),
+    Гео: t('Гео', 'Geo'),
+    Настройки: t('Настройки', 'Settings'),
+    Версии: t('Версии', 'Versions'),
+    Выдача: t('Выдача', 'Delivery'),
+    IPv6: cdnEntry() ? t('Каскады IPv4/IPv6', 'IPv4/IPv6 cascades') : 'IPv6',
+    План: t('План', 'Plan'),
+  };
+  function cdnEntry() {
+    return graph.nodes.find(
+      (n) => n.data.blockType === 'entry_node' && n.data.payload?.cdn_provider === 'yandex',
+    );
+  }
   if (!doc)
     return (
-      <Card>
-        {warning || 'Загружаем схему…'}
-        {!busy && <Button onClick={() => run(start)}>Обновить</Button>}
+      <Card className={styles.boot}>
+        {warning || <p role="status">{t('Загружаем схему…', 'Loading diagram…')}</p>}
+        {warning && (
+          <Button variant="outline" onClick={back}>
+            {t('К списку', 'Back to list')}
+          </Button>
+        )}
+        {!busy && warning && <Button onClick={() => run(start)}>{t('Обновить', 'Refresh')}</Button>}
       </Card>
     );
   const inventory = doc.inventory;
@@ -444,86 +535,101 @@ function Workspace({ project, id, pool, can }) {
         .join(', ');
     return n.data.status === 'incomplete' ? 'Заполните свойства' : '';
   }
-  const cdnEntryNode = graph.nodes.find(
-    (n) => n.data.blockType === 'entry_node' && n.data.payload?.cdn_provider === 'yandex',
-  );
+  const cdnEntryNode = cdnEntry();
   const options = pool
     ? ['Балансировка', 'Связанные Flow', 'Гео']
     : ['Настройки', 'IPv6', 'Версии', 'Выдача'];
   const menuAt = (e, n) => {
     e.preventDefault();
     popup({
-      x: Math.min(e.clientX, window.innerWidth - 205),
-      y: Math.min(e.clientY, window.innerHeight - 156),
+      x: Math.max(8, Math.min(e.clientX || 8, window.innerWidth - 220)),
+      y: Math.max(8, Math.min(e.clientY || 8, window.innerHeight - 185)),
       n,
     });
   };
   return (
-    <div className="space-y-3">
-      <div className="core-editor-tools flex flex-wrap gap-2 items-center">
-        <Button
-          size="icon"
-          aria-label="К списку"
-          variant="ghost"
-          onClick={() => {
-            const params = new URLSearchParams(location.search);
-            if (params.get('from') === 'resources') {
-              location.assign('/new/haproxy?resource=' + encodeURIComponent(params.get('resource') || ''));
-              return;
-            }
-            const overview = params.get('from') === 'overview';
-            location.assign(
-              pool
-                ? '/new/node-groups'
-                : overview
-                  ? '/new/connection-units/verification'
-                  : '/new/connection-units',
-            );
-          }}
-        >
-          <ArrowLeft size={17} />
-        </Button>
-        <h1 className="text-xl font-semibold mr-auto">{unit.name}</h1>
-        <span className="text-xs text-[var(--axo-text-muted)]">
-          {dirty ? 'Есть изменения' : pool ? 'Внутренняя точка' : 'Flow Studio'}
-        </span>
-        {!locked && (
-          <Button variant="outline" leftIcon={<Save size={16} />} disabled={!dirty} onClick={() => run(save)}>
-            Сохранить
+    <div className={styles.root} data-flow-studio={pool ? 'pool' : 'flow'}>
+      <section className={styles.card}>
+        <div className={'core-editor-tools ' + styles.bar}>
+          <Button size="icon" aria-label={t('К списку', 'Back to list')} variant="outline" onClick={back}>
+            <ArrowLeft size={17} />
           </Button>
-        )}
-        {!pool && can('connection_units.apply') && (
-          <Button disabled={busy || dirty || unknown || unavailable} onClick={() => run(compile)}>
-            Проверить план
-          </Button>
-        )}
-      </div>
-      <div className="flex gap-2 flex-wrap">
-        {options.map((t) => (
+          <div className={styles.identity}>
+            <div className={styles.kicker}>
+              {pool ? t('Пул', 'Pool') : 'Flow Studio'} ·{' '}
+              {dirty
+                ? t('Есть изменения', 'Unsaved changes')
+                : readOnly
+                  ? t('Только просмотр', 'Read only')
+                  : t('Редактирование', 'Editing')}
+            </div>
+            <h1>{unit.name}</h1>
+            <p>
+              {t('Блоки', 'Blocks')} {graph.nodes.length} · {t('Связи', 'Edges')} {graph.edges.length}
+            </p>
+          </div>
+          <div className={styles.actions}>
+            {!readOnly && (
+              <Button
+                variant="outline"
+                leftIcon={<Save size={16} />}
+                disabled={!dirty || busy}
+                onClick={() => run(save)}
+              >
+                {t('Сохранить', 'Save')}
+              </Button>
+            )}
+            {!pool && can('connection_units.apply') && (
+              <Button disabled={busy || dirty || unknown || unavailable} onClick={() => run(compile)}>
+                {t('Проверить план', 'Check plan')}
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className={styles.buttons}>
+          {options.map((name) => (
+            <Button
+              variant="outline"
+              size="sm"
+              key={name}
+              disabled={busy || dirty}
+              onClick={() => {
+                fail('');
+                show(name);
+              }}
+            >
+              {controls[name]}
+            </Button>
+          ))}
           <Button
-            variant="secondary"
             size="sm"
-            key={t}
-            disabled={busy || dirty}
+            variant="ghost"
+            disabled={busy}
             onClick={() => {
-              fail('');
-              show(t);
+              if (
+                !dirty ||
+                confirm(
+                  t(
+                    'Загрузить сохранённую схему и сбросить локальные изменения?',
+                    'Reload the saved diagram and discard local changes?',
+                  ),
+                )
+              )
+                run(start);
             }}
           >
-            {t === 'IPv6' && cdnEntryNode ? 'Каскады IPv4/IPv6' : t}
+            {t('Обновить', 'Refresh')}
           </Button>
-        ))}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busy}
-          onClick={() => {
-            if (!dirty || confirm('Загрузить сохранённую схему и сбросить локальные изменения?')) run(start);
-          }}
-        >
-          Обновить
-        </Button>
-      </div>
+        </div>
+        {dirty && (
+          <p role="status">
+            {t(
+              'Сохраните изменения, чтобы открыть настройки и проверить план.',
+              'Save your changes to access settings and check the plan.',
+            )}
+          </p>
+        )}
+      </section>
       {unknown && (
         <p role="alert">У схемы есть неизвестный блок. Сохранение отключено во избежание потери данных.</p>
       )}
@@ -538,10 +644,26 @@ function Workspace({ project, id, pool, can }) {
       )}
       {warning}
       {note && <p role="status">{note}</p>}
-      <div className={'grid gap-3 ' + (!locked ? 'lg:grid-cols-[218px_minmax(0,1fr)]' : '')}>
-        {!locked && (
+      <div className={'grid gap-3 ' + (!readOnly ? 'lg:grid-cols-[218px_minmax(0,1fr)]' : '')}>
+        {!readOnly && (
           <aside className="max-lg:max-h-44 overflow-auto">
-            <Palette graph={graph} scope={scope} icons={icons} t={title} label={label} select={add} />
+            <Palette
+              graph={graph}
+              scope={scope}
+              icons={icons}
+              t={(key) =>
+                t(
+                  title(key),
+                  {
+                    'connectionUnits.palette': 'Blocks',
+                    'connectionUnits.paletteHint': 'Click or drag a block onto the canvas',
+                    'connectionUnits.standaloneSingleTarget': 'Only one entry is supported',
+                  }[key] || key,
+                )
+              }
+              label={(key) => t(label(key), paletteLabel(key))}
+              select={add}
+            />
           </aside>
         )}
         <div
@@ -622,6 +744,20 @@ function Workspace({ project, id, pool, can }) {
             <Background gap={20} color="var(--axo-border)" />
             <Controls showInteractive={false} />
           </ReactFlow>
+          {!graph.nodes.length && (
+            <div className={styles.empty}>
+              <Network size={26} aria-hidden />
+              <strong>{t('В схеме пока нет блоков', 'No blocks yet')}</strong>
+              <p>
+                {readOnly
+                  ? t('Откройте настройки для просмотра параметров.', 'Open settings to view details.')
+                  : t(
+                      'Нажмите на блок в палитре, чтобы добавить его на холст.',
+                      'Choose a block from the palette to add it here.',
+                    )}
+              </p>
+            </div>
+          )}
           {menu && (
             <Card className="fixed z-50 flex flex-col gap-1 !p-2" style={{ left: menu.x, top: menu.y }}>
               <Button
@@ -631,34 +767,39 @@ function Workspace({ project, id, pool, can }) {
                   popup(null);
                 }}
               >
-                Свойства
+                {t('Свойства', 'Properties')}
               </Button>
-              {!locked && !fixed.has(menu.n.data?.blockType) && (
-                <>
-                  {menu.n.type === 'block' && (
-                    <Button variant="ghost" onClick={() => copy(menu.n)}>
-                      Копировать
+              {!locked &&
+                menu.n.deletable !== false &&
+                !menu.n.data?.locked &&
+                !fixed.has(menu.n.data?.blockType) && (
+                  <>
+                    {menu.n.type === 'block' && (
+                      <Button variant="ghost" onClick={() => copy(menu.n)}>
+                        {t('Копировать', 'Copy')}
+                      </Button>
+                    )}
+                    <Button variant="ghost" onClick={() => erase(menu.n)}>
+                      {t('Удалить', 'Delete')}
                     </Button>
-                  )}
-                  <Button variant="ghost" onClick={() => erase(menu.n)}>
-                    Удалить
-                  </Button>
-                </>
-              )}
+                  </>
+                )}
             </Card>
           )}
         </div>
       </div>
       <div className="text-sm text-[var(--axo-text-muted)]">
-        Двойное нажатие открывает свойства. Для связи перетащите маркер между блоками. Контекстное меню
-        доступно по правой кнопке.
+        {t(
+          'Двойное нажатие открывает свойства. Для связи перетащите маркер между блоками.',
+          'Double-click to open properties. Drag between handles to connect blocks.',
+        )}
       </div>
       {[...graph.nodes, ...graph.edges]
         .filter((n) => n.selected)
         .slice(0, 1)
         .map((n) => (
           <Button key={n.id} variant="outline" onClick={(e) => menuAt(e, n)}>
-            Действия с выбранным элементом
+            {t('Действия с выбранным элементом', 'Selected item actions')}
           </Button>
         ))}
       {item && (
@@ -681,7 +822,7 @@ function Workspace({ project, id, pool, can }) {
       {tab && (
         <Dialog
           open
-          title={tab === 'IPv6' && cdnEntryNode ? 'Каскады IPv4/IPv6' : tab}
+          title={controls[tab] || tab}
           size="xl"
           onClose={() => {
             if (busy || configSaving) return;
@@ -834,14 +975,23 @@ function Workspace({ project, id, pool, can }) {
                     : undefined
                 }
                 {...{ unit, api, tab, project, pool, can, busy, run, report, locked }}
-                transport={{ draft: xhttpDraft, setDraft: setXHTTPDraft, saving: setConfigSaving, busy, configSaving }}
+                transport={{
+                  draft: xhttpDraft,
+                  setDraft: setXHTTPDraft,
+                  saving: setConfigSaving,
+                  busy,
+                  configSaving,
+                }}
                 onConfigured={(config) => {
                   review(null);
-                  load((current) => ({ ...current, unit: {
-                    ...current.unit,
-                    updated_at: config.flow_updated_at,
-                    balancer_settings: config.balancer_settings,
-                  } }));
+                  load((current) => ({
+                    ...current,
+                    unit: {
+                      ...current.unit,
+                      updated_at: config.flow_updated_at,
+                      balancer_settings: config.balancer_settings,
+                    },
+                  }));
                 }}
                 updated={async () => {
                   setXHTTPDraft(null);

@@ -1,5 +1,6 @@
 import { availabilityReadingState } from '../../../../components/new/operations/availability.cjs';
 
+const ru = (label, _english) => label;
 export const channels = [
   {
     id: 'network',
@@ -15,7 +16,8 @@ export const channels = [
 ];
 export const timeLabel = (ms) =>
   new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-export const number = (value) => value.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+export const number = (value, t = ru) =>
+  value.toLocaleString(t('ru-RU', 'en-GB'), { maximumFractionDigits: 2 });
 export function tabName(search) {
   const key = new URLSearchParams(search).get('tab');
   return key === 'availability' ? 'monitoring' : key || 'overview';
@@ -23,10 +25,16 @@ export function tabName(search) {
 
 // Independent availability results and history survive a change to agentless.
 export function supportsTab(node, key) {
-  if (key === 'monitoring' && node?.management_mode === 'axottle_managed' && node.node_type === 'bot_runner')
+  if (
+    key === 'monitoring' &&
+    node?.management_mode === 'axottle_managed' &&
+    node.node_type === 'bot_runner'
+  )
     return false;
-  return node?.management_mode !== 'agentless' ||
-    !['agent', 'metrics', 'services', 'warp', 'relay'].includes(key);
+  return (
+    node?.management_mode !== 'agentless' ||
+    !['agent', 'metrics', 'services', 'warp', 'relay'].includes(key)
+  );
 }
 
 export function showInstallStatus(node, active) {
@@ -40,8 +48,8 @@ export function eventTarget(tab, sections, all) {
 }
 
 export function siteReasons(reasons, agentless) {
-  return (reasons || []).filter(({ code }) =>
-    !agentless || (!code?.startsWith('agent_') && code !== 'cdn_agent_required'),
+  return (reasons || []).filter(
+    ({ code }) => !agentless || (!code?.startsWith('agent_') && code !== 'cdn_agent_required'),
   );
 }
 
@@ -58,7 +66,8 @@ export function chartWindow(data, hours, channel) {
     if (!pt) continue;
     for (const [key] of channel.axes) {
       const value = sample[key];
-      if (Number.isFinite(value) && value >= 0) pt[key] = value;
+      if (Number.isFinite(value) && value >= 0 && (channel.id === 'network' || value <= 100))
+        pt[key] = value;
     }
   }
   const values = points.flatMap((pt) => channel.axes.map(([key]) => pt[key]).filter(Number.isFinite));
@@ -86,24 +95,27 @@ export function segments(points, key, max) {
   return paths;
 }
 
-export function checkRows(n, health, asOf) {
+export function checkRows(n, health, asOf, t = ru) {
   const rows = [];
   function add(name, v, age, tab) {
     rows.push({ name, ...v, age, tab });
   }
-  if (!n.agentless) add('Агент Axottle', n.agent, n.heartbeat, 'agent');
+  if (!n.agentless) add(t('Агент Axottle', 'Axottle agent'), n.agent, n.heartbeat, 'agent');
   if (n.isRelay && !n.agentless) {
-    const backend = { nginx: 'Nginx Stream', systemd: 'systemd' }[n.relay?.backend] || 'Мост';
+    const backend =
+      { nginx: 'Nginx Stream', systemd: 'systemd' }[n.relay?.backend] || t('Мост', 'Bridge');
     add([backend, n.relay?.target].filter(Boolean).join(' → '), n.service, n.checked, 'relay');
   } else {
-    if (!n.agentless && (n.expectService || n.checked != null)) add('Remnanode', n.service, n.checked, 'services');
-    if (n.expectRW || n.snapshot != null) add('Remnawave', n.rw, n.snapshot, n.agentless ? null : 'services');
+    if (!n.agentless && (n.expectService || n.checked != null))
+      add('Remnanode', n.service, n.checked, 'services');
+    if (n.expectRW || n.snapshot != null)
+      add('Remnawave', n.rw, n.snapshot, n.agentless ? null : 'services');
   }
   if (!health) return rows;
   const v = health.nodes?.find((row) => row.id === n.id);
   for (const [key, name] of [
-    ['core', 'HTTPS с панели'],
-    ['xray', 'Туннели Xray'],
+    ['core', t('HTTPS с панели', 'HTTPS from panel')],
+    ['xray', t('Туннели Xray', 'Xray tunnels')],
   ]) {
     const r = v?.sources?.[key];
     if (n.agentless && !r) continue;
@@ -116,17 +128,22 @@ export function checkRows(n, health, asOf) {
     const stale = v?.stale || r?.stale || !Number.isFinite(age) || age < -60;
     // Older reports did not expose per-source incident confirmation.
     const state = Array.isArray(v?.incident_sources) ? availabilityReadingState(v, key, health) : null;
-    const valid = !off && !stale && (state ? ['ok', 'incident', 'pending', 'recovering'].includes(state)
-      : r?.total > 0 && r.ok >= 0 && r.ok <= r.total);
+    const valid =
+      !off &&
+      !stale &&
+      (state
+        ? ['ok', 'incident', 'pending', 'recovering'].includes(state)
+        : r?.total > 0 && r.ok >= 0 && r.ok <= r.total);
     const progress = valid && (state === 'pending' || state === 'recovering');
     const success = valid && (state ? state === 'ok' : r.ok === r.total && r.code === 'ok');
     let value;
-    if (off) value = 'Отключено';
-    else if (unsupported) value = 'Нет цели HTTPS';
-    else if (!valid) value = r?.total && stale ? 'Устарело' : 'Нет замера';
-    else if (progress) value = state === 'recovering' ? 'Восстановление' : 'Перепроверка';
-    else if (key === 'xray') value = r.ok + ' из ' + r.total;
-    else value = success ? 'Доступен' : 'Сбой HTTPS';
+    if (off) value = t('Отключено', 'Disabled');
+    else if (unsupported) value = t('Нет цели HTTPS', 'No HTTPS target');
+    else if (!valid) value = r?.total && stale ? t('Устарело', 'Stale') : t('Нет замера', 'No samples');
+    else if (progress)
+      value = state === 'recovering' ? t('Восстановление', 'Recovery') : t('Перепроверка', 'Rechecking');
+    else if (key === 'xray') value = r.ok + t(' из ', ' of ') + r.total;
+    else value = success ? t('Доступен', 'Reachable') : t('Сбой HTTPS', 'HTTPS failed');
     add(
       name,
       {
@@ -143,7 +160,7 @@ export function checkRows(n, health, asOf) {
   return rows;
 }
 
-export function diagnosis(n, rows) {
+export function diagnosis(n, rows, t = ru) {
   const failed = rows.filter((r) => r.tone === 'bad');
   const primary = failed[0],
     issue = n.notices[0] || n.agent;
@@ -152,9 +169,9 @@ export function diagnosis(n, rows) {
       .slice(1)
       .map((r) =>
         r.source === 'xray'
-          ? 'Проверки Xray прошли ' + r.label
+          ? t('Проверки Xray прошли ', 'Xray checks passed · ') + r.label
           : r.name === 'Remnawave'
-            ? 'Нет связи с Remnawave'
+            ? t('Нет связи с Remnawave', 'Remnawave disconnected')
             : r.name + ' · ' + r.label,
       );
     if (primary.name === 'Remnanode' && failed.some((r) => r.source === 'xray')) {
@@ -163,30 +180,33 @@ export function diagnosis(n, rows) {
         tone: 'bad',
         title: 'Remnanode ' + primary.label.toLowerCase(),
         body:
-          'Успешных проверок Xray — ' +
+          t('Успешных проверок Xray — ', 'Xray checks passed · ') +
           probe.label +
           '.' +
-          (n.agent.tone === 'good' ? ' Агент на связи.' : ''),
+          (n.agent.tone === 'good' ? t(' Агент на связи.', ' Agent online.') : ''),
         tab: primary.tab,
       };
     }
-    if (n.agent.tone === 'good') reasons.push('Агент на связи');
+    if (n.agent.tone === 'good') reasons.push(t('Агент на связи', 'Agent online'));
     return {
       tone: 'bad',
       title: primary.name + ' ' + primary.label.toLowerCase(),
-      body: reasons.join('. ') || 'Проверьте результаты последнего опроса.',
+      body:
+        reasons.join('. ') || t('Проверьте результаты последнего опроса.', 'Check the latest results.'),
       tab: primary.tab,
     };
   }
   if (n.metrics.some((m) => m.tone) && ['bad', 'warn'].includes(issue.tone))
     return { tone: issue.tone, title: issue.label, body: issue.reason, tab: 'metrics' };
-  const pending = rows.filter(r => r.progress);
+  const pending = rows.filter((r) => r.progress);
   if (pending.length) {
-    const recovering = pending.some(r => r.progress === 'recovering');
+    const recovering = pending.some((r) => r.progress === 'recovering');
     return {
       tone: 'warn',
-      title: recovering ? 'Восстановление не подтверждено' : 'Сбой не подтверждён',
-      body: pending.map(r => r.name + ' · ' + r.label.toLowerCase()).join('. '),
+      title: recovering
+        ? t('Восстановление не подтверждено', 'Recovery unconfirmed')
+        : t('Сбой не подтверждён', 'Failure unconfirmed'),
+      body: pending.map((r) => r.name + ' · ' + r.label.toLowerCase()).join('. '),
       tab: 'monitoring',
     };
   }
@@ -194,7 +214,7 @@ export function diagnosis(n, rows) {
   if (incomplete.length && (issue.tone === 'good' || issue.tone === 'idle'))
     return {
       tone: 'muted',
-      title: 'Проверки неполны',
+      title: t('Проверки неполны', 'Incomplete checks'),
       body: incomplete.map((r) => r.name + ' · ' + r.label.toLowerCase()).join('. '),
       tab: 'monitoring',
     };
@@ -202,7 +222,10 @@ export function diagnosis(n, rows) {
     return {
       tone: n.agent.tone,
       title: n.agent.label,
-      body: 'По выбору владельца панель не ждёт отчётов о связи, нагрузке и службах.',
+      body: t(
+        'По выбору владельца панель не ждёт отчётов о связи, нагрузке и службах.',
+        'The owner disabled reporting for heartbeats, resource usage and services.',
+      ),
       tab: null,
     };
   return {
@@ -213,61 +236,117 @@ export function diagnosis(n, rows) {
   };
 }
 
-export function timeline(events, health, id) {
-  const items = (events || []).map((ev) => ({
-    key: 'e' + ev.id,
-    at: Date.parse(ev.created_at),
-    label: ev.message || ev.title || ev.kind,
-    tone:
-      ev.kind === 'remnanode.state' && ev.details?.to === 'active'
-        ? 'good'
-        : ['error', 'critical', 'crit'].includes(ev.severity)
-          ? 'bad'
-          : ['warn', 'warning'].includes(ev.severity)
-            ? 'warn'
-            : 'muted',
-    tab: ev.kind === 'remnanode.state' ? 'services' : 'events',
-    marker: ev.kind === 'remnanode.state' ? (ev.details?.to === 'active' ? 'Запуск' : 'Остановка') : null,
-  }));
+export function timeline(events, health, id, t = ru) {
+  const items = (Array.isArray(events) ? events : [])
+    .filter((ev) => ev && (!ev.node_id || ev.node_id === id))
+    .map((ev) => ({
+      key: 'e' + ev.id,
+      at: Date.parse(ev.created_at),
+      label: ev.message || ev.title || ev.kind,
+      tone:
+        ev.kind === 'remnanode.state' && ev.details?.to === 'active'
+          ? 'good'
+          : ['error', 'critical', 'crit'].includes(ev.severity)
+            ? 'bad'
+            : ['warn', 'warning'].includes(ev.severity)
+              ? 'warn'
+              : 'muted',
+      tab: ev.kind === 'remnanode.state' ? 'services' : 'events',
+      marker:
+        ev.kind === 'remnanode.state'
+          ? ev.details?.to === 'active'
+            ? t('Запуск', 'Start')
+            : t('Остановка', 'Stop')
+          : null,
+    }));
   // Watch history contains samples, not incident changes.
-  const hist = health?.nodes?.find((row) => row.id === id)?.history || [];
+  const history = Array.isArray(health?.nodes) && health.nodes.find((row) => row?.id === id)?.history;
+  const hist = Array.isArray(history) ? history.filter((entry) => Number.isFinite(entry?.at)) : [];
   const last = {};
-  for (const r of [...hist].sort((a, b) => a.at - b.at)) {
-    if (!['core', 'xray'].includes(r.source) || r.stale || !r.total) continue;
+  for (const r of hist.sort((a, b) => a.at - b.at)) {
+    if (
+      !['core', 'xray'].includes(r.source) ||
+      r.stale ||
+      !Number.isInteger(r.total) ||
+      r.total < 1 ||
+      !Number.isInteger(r.ok) ||
+      r.ok < 0 ||
+      r.ok > r.total
+    )
+      continue;
     const ok = r.code === 'ok' && r.ok === r.total;
     const prev = last[r.source];
     last[r.source] = ok;
     if (prev === ok || prev === undefined) continue;
-    const name = r.source === 'core' ? 'HTTPS с панели' : 'Туннели Xray';
+    const name =
+      r.source === 'core' ? t('HTTPS с панели', 'HTTPS from panel') : t('Туннели Xray', 'Xray tunnels');
     items.push({
       key: r.source + r.at,
       at: r.at * 1000,
       tone: ok ? 'good' : 'bad',
       tab: 'monitoring',
-      label: name + ' · ' + (ok ? 'проверка пройдена' : r.ok + ' из ' + r.total),
-      marker: ok ? 'Восстановление' : 'Сбой проверки',
+      label:
+        name +
+        ' · ' +
+        (ok ? t('проверка пройдена', 'check passed') : r.ok + t(' из ', ' of ') + r.total),
+      marker: ok ? t('Восстановление', 'Recovery') : t('Сбой проверки', 'Check failed'),
     });
   }
-  return items.filter((e) => Number.isFinite(e.at)).sort((a, b) => b.at - a.at);
+  return items
+    .filter((e) => Number.isFinite(e.at) && typeof e.label === 'string')
+    .sort((a, b) => b.at - a.at);
 }
 
 function siteAge(site, now) {
-  const start = Date.parse(site.metadata?.last_install_scheduled_at || site.updated_at || site.created_at);
+  const start = Date.parse(
+    site.metadata?.last_install_scheduled_at || site.updated_at || site.created_at,
+  );
   return Number.isFinite(start) ? Math.max(0, now - start) : null;
 }
 export function siteDelay(site, now = Date.now()) {
   const age = siteAge(site, now);
   return age === null || age >= 720000 ? 30000 : age >= 120000 ? 12000 : 4000;
 }
-export function siteWait(site, now = Date.now()) {
+export function siteWait(site, now = Date.now(), t = ru) {
   const age = siteAge(site, now);
-  if (age === null) return 'Нет времени старта. Проверьте задачу агента';
+  if (age === null)
+    return t('Нет времени старта. Проверьте задачу агента', 'No start time. Check the agent task');
   return (
-    (age >= 720000 ? 'Подтверждение задерживается. Откройте задачу агента' : 'Ожидаем подтверждения агента') +
+    (age >= 720000
+      ? t(
+          'Подтверждение задерживается. Откройте задачу агента',
+          'Confirmation overdue. Open the agent task',
+        )
+      : t('Ожидаем подтверждения агента', 'Waiting for agent confirmation')) +
     ' · ' +
     Math.floor(age / 60000) +
-    ' мин ' +
+    t(' мин ', ' min ') +
     (Math.floor(age / 1000) % 60) +
-    ' с'
+    t(' с', ' s')
   );
+}
+
+export function taskFilter(search) {
+  const status = new URLSearchParams(search).get('status');
+  return ['pending', 'leased', 'running', 'failed', 'succeeded', 'canceled'].includes(status)
+    ? status
+    : '';
+}
+export function taskRows(result, node, id, status) {
+  const tasks = id ? [result] : result?.tasks;
+  if (
+    !Array.isArray(tasks) ||
+    !tasks.every(
+      (r) =>
+        r?.node_id === node &&
+        (!id || r.id === id) &&
+        (id || !status || status === r.status) &&
+        typeof r.status === 'string' &&
+        typeof r.kind === 'string' &&
+        typeof r.id === 'string' &&
+        r.id,
+    )
+  )
+    throw Error();
+  return tasks;
 }

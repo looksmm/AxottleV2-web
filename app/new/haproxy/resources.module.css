@@ -221,3 +221,82 @@
     margin-left: 0;
   }
 }
+.list section + section {
+  padding-top: 12px;
+  border-top: 1px solid var(--axo-divider);
+}
+.list .category h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--axo-text);
+  font-weight: 550;
+  font-size: 14px;
+}
+.category h2 svg,
+.empty > svg {
+  color: var(--axo-accent);
+  flex: none;
+}
+.category h2 span {
+  background: var(--axo-surface-2);
+  color: var(--axo-text-muted);
+  padding: 3px 6px;
+  border-radius: var(--axo-radius-xs);
+  font-size: 12px;
+}
+.options > small {
+  display: block;
+  padding: 6px 12px 10px;
+}
+.problem {
+  padding: 14px 16px;
+  line-height: 1.55;
+  border-radius: var(--axo-radius-md);
+  color: var(--axo-status-warn);
+  background: var(--axo-status-warn-soft);
+  overflow-wrap: anywhere;
+}
+.split .empty {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  line-height: 1.55;
+}
+.empty h2 {
+  font-size: 17px;
+}
+.empty p {
+  max-width: 60ch;
+}
+.empty > svg {
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  background: var(--axo-accent-soft);
+  border-radius: var(--axo-radius-md);
+}
+.related button,
+.measure,
+.title,
+.flow {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.title > div,
+.flow span,
+.options {
+  min-width: 0;
+}
+@container (max-width:680px) {
+  .board .list {
+    padding: 12px;
+    gap: 12px;
+  }
+  .board .options {
+    grid-template-columns: 1fr;
+  }
+  .board .options > small {
+    padding: 5px 8px;
+  }
+}

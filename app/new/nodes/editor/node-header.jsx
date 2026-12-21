@@ -1,5 +1,7 @@
 'use client';
-import { SectionIntro } from "@/components/new/section-intro";
+import { useText } from '@/lib/state';
+import { readDirectory } from '@/components/new/workspace/node-workspace.mjs';
+import { SectionIntro } from '@/components/new/section-intro';
 import { canReadAvailability } from '@/components/new/operations/availability.cjs';
 import { CountryFlag } from '@/components/new/workspace/node-visuals';
 import { SectionNav } from '@/components/new/section-nav';
@@ -24,6 +26,7 @@ import {
   Search,
   ServerCog,
   ShieldCheck,
+  Settings2,
   Waypoints,
   Check,
 } from 'lucide-react';
@@ -47,20 +50,37 @@ const definitions = [
   ['site', 'SelfSteal', PanelTop],
   ['warp', 'WARP', Cloud],
   ['relay', 'Ретранслятор', Waypoints],
+  ['settings', 'Параметры', Settings2],
 ];
-export function sections(can, node) {
-  return definitions.filter(
-    ([key]) =>
-      supportsTab(node, key) &&
-      ({
-        monitoring: canReadAvailability(can),
-        site: can('selfsteal.view') || can('selfsteal.manage'),
-        relay: node?.node_type === 'relay' && can('nodes.operate') && can('nodes.edit'),
-      })[key] !== false,
-  );
+const english = {
+  overview: 'Overview',
+  monitoring: 'Availability',
+  metrics: 'Resources',
+  services: 'Services',
+  network: 'Network',
+  domains: 'Domains and TLS',
+  events: 'Events',
+  agent: 'Agent',
+  tasks: 'Tasks',
+  relay: 'Relay',
+  settings: 'Settings',
+};
+export function sections(can, node, t = (ru, _english) => ru) {
+  return definitions
+    .filter(
+      ([key]) =>
+        supportsTab(node, key) &&
+        {
+          monitoring: canReadAvailability(can),
+          site: can('selfsteal.view') || can('selfsteal.manage'),
+          relay: node?.node_type === 'relay' && can('nodes.operate') && can('nodes.edit'),
+        }[key] !== false,
+    )
+    .map(([key, label, Icon]) => [key, t(label, english[key] || label), Icon]);
 }
 function CopyValue({ value }) {
-  const [done, set] = useState(false);
+  const [done, set] = useState(false),
+    t = useText();
   useEffect(() => {
     if (done) {
       const t = setTimeout(() => set(false), 1600);
@@ -71,7 +91,7 @@ function CopyValue({ value }) {
   return (
     <button
       type="button"
-      aria-label={'Скопировать ' + value}
+      aria-label={t('Скопировать ', 'Copy ') + value}
       onClick={async (e) => {
         const el = e.currentTarget;
         try {
@@ -99,46 +119,59 @@ export function Pair({ label, children }) {
   );
 }
 export function Host({ node: n, row }) {
+  const t = useText();
   const m = row.directory?.metrics;
-  const up = n.fresh && m?.uptime > 0 ? ago(m.uptime) : null;
+  const up = n.fresh && m?.uptime > 0 ? ago(m.uptime, t) : null;
   return (
     <>
-      <Pair label="Название">{n.name}</Pair>
+      <Pair label={t('Название', 'Name')}>{n.name}</Pair>
       <Pair label="IP">{n.ip}</Pair>
-      <Pair label="Домен">{n.domain}</Pair>
-      <Pair label="Расположение">{[n.geo, n.city, n.provider].filter(Boolean).join(' · ')}</Pair>
-      <Pair label="Роль">{n.role}</Pair>
-      <Pair label="Система">
+      <Pair label={t('Домен', 'Domain')}>{n.domain}</Pair>
+      <Pair label={t('Расположение', 'Location')}>
+        {[n.geo, n.city, n.provider].filter(Boolean).join(' · ')}
+      </Pair>
+      <Pair label={t('Роль', 'Role')}>{n.role}</Pair>
+      <Pair label={t('Система', 'OS')}>
         {[row.os_distro || row.os_family, row.os_version, row.arch].filter(Boolean).join(' ')}
       </Pair>
       {n.agentless ? (
-        <Pair label="Режим">{n.agent.reason}</Pair>
+        <Pair label={t('Режим', 'Mode')}>{n.agent.reason}</Pair>
       ) : (
         <>
-          <Pair label="Время работы">{up}</Pair>
-          <Pair label="Версия агента">{row.agent_version}</Pair>
-          <Pair label="Связь с агентом">{n.heartbeat != null ? ago(n.heartbeat) + ' назад' : n.agent.label}</Pair>
-          <Pair label="Нагрузка">{n.elapsed != null ? ago(n.elapsed) + ' назад' : 'Нет замера'}</Pair>
+          <Pair label={t('Время работы', 'Uptime')}>{up}</Pair>
+          <Pair label={t('Версия агента', 'Agent version')}>{row.agent_version}</Pair>
+          <Pair label={t('Связь с агентом', 'Heartbeat')}>
+            {n.heartbeat != null ? ago(n.heartbeat, t) + t(' назад', ' ago') : n.agent.label}
+          </Pair>
+          <Pair label={t('Нагрузка', 'Resources')}>
+            {n.elapsed != null ? ago(n.elapsed, t) + t(' назад', ' ago') : t('Нет замера', 'No samples')}
+          </Pair>
         </>
       )}
     </>
   );
 }
 function Route({ entry, pool }) {
-  const prefix = pool ? 'node-groups' : 'connection-units';
+  const t = useText(),
+    prefix = pool ? 'node-groups' : 'connection-units';
   return (
     <a className={s.route} href={'/new/' + prefix + '?show=' + encodeURIComponent(entry.id)}>
       {entry.name || entry.id}
-      {entry.drained ? ' · Выведена' : entry.enabled === false ? ' · Отключена' : ''}
+      {entry.drained
+        ? t(' · Выведена', ' · Drained')
+        : entry.enabled === false
+          ? t(' · Отключена', ' · Disabled')
+          : ''}
       <ArrowUpRight aria-hidden size={14} />
     </a>
   );
 }
 export function Routes({ node: n, row }) {
+  const t = useText();
   return (
     <>
       {n.isRelay && (!n.agentless || n.relay?.target) && (
-        <Pair label="Мост">
+        <Pair label={t('Мост', 'Bridge')}>
           {n.relay?.target}
           {n.relay?.port ? ' · TCP/' + n.relay.port : ''}
         </Pair>
@@ -147,10 +180,10 @@ export function Routes({ node: n, row }) {
         {n.flows.length ? (
           n.flows.map((f) => <Route key={f.id} entry={f} />)
         ) : (
-          <small>Нет связанных Flow</small>
+          <small>{t('Нет связанных Flow', 'No linked flows')}</small>
         )}
       </div>
-      <Pair label="Пулы">
+      <Pair label={t('Пулы', 'Pools')}>
         {row.memberships?.length ? (
           <span className={s.routeList}>
             {row.memberships.map((p) => (
@@ -159,19 +192,20 @@ export function Routes({ node: n, row }) {
           </span>
         ) : null}
       </Pair>
-      <Pair label="Роль">{n.role}</Pair>
+      <Pair label={t('Роль', 'Role')}>{n.role}</Pair>
     </>
   );
 }
-function NodeList({ api, id, project }) {
+function NodeList({ api, id, project, active }) {
+  const t = useText();
   const [list, set] = useState(null),
     [query, search] = useState('');
   useEffect(() => {
     let live = true;
     api
-      .get('/nodes')
+      .get('/nodes', { timeout: 15000 })
       .then((data) => {
-        if (live) set((data.items || []).filter((n) => n.project_id === project));
+        if (live) set(readDirectory(data, project).items);
       })
       .catch(() => {
         if (live) set(false);
@@ -180,7 +214,14 @@ function NodeList({ api, id, project }) {
       live = false;
     };
   }, [api, project]);
-  if (!list) return <p>{list === null ? 'Загружаем ноды…' : 'Список недоступен'}</p>;
+  if (!list)
+    return (
+      <p>
+        {list === null
+          ? t('Загружаем ноды…', 'Loading nodes…')
+          : t('Список недоступен', 'List unavailable')}
+      </p>
+    );
   const matches = list.filter((n) =>
     [n.name, n.display_name, n.ip, n.domain, n.city]
       .join(' ')
@@ -191,8 +232,8 @@ function NodeList({ api, id, project }) {
     <>
       <Input
         type="search"
-        aria-label="Поиск по нодам"
-        placeholder="Имя, адрес или город"
+        aria-label={t('Поиск по нодам', 'Search nodes')}
+        placeholder={t('Имя, адрес или город', 'Name, address or city')}
         value={query}
         onChange={(e) => search(e.target.value)}
         leftIcon={<Search size={16} />}
@@ -202,7 +243,7 @@ function NodeList({ api, id, project }) {
           <a
             key={n.id}
             className={s.option}
-            href={'/new/nodes/' + encodeURIComponent(n.id)}
+            href={'/new/nodes/' + encodeURIComponent(n.id) + '?tab=' + encodeURIComponent(active)}
             aria-current={n.id === id ? 'page' : undefined}
           >
             <CountryFlag width={32} code={String(n.country_code || '').toLowerCase()} />
@@ -217,12 +258,26 @@ function NodeList({ api, id, project }) {
           </a>
         ))
       ) : (
-        <p className={s.empty}>Нод не найдено</p>
+        <p className={s.empty}>{t('Нод не найдено', 'No matches')}</p>
       )}
     </>
   );
 }
-export function NodeHeader({ node: n, row, items, active, navigate, refresh, api, project, canView }) {
+export function NodeHeader({
+  node: n,
+  row,
+  items,
+  active,
+  navigate,
+  refresh,
+  api,
+  project,
+  canView,
+  busy,
+  reading,
+  dirty,
+}) {
+  const t = useText();
   const [modal, open] = useState(''),
     [width, measure] = useState(0);
   const nav = useRef(null);
@@ -232,9 +287,22 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
     return () => observer.disconnect();
   }, []);
   const count =
-    width >= 1024 ? 7 : width >= 808 ? 6 : width >= 640 ? 5 : width >= 480 ? 4 : width >= 342 ? 3 : 2;
+    width >= 1100
+      ? 7
+      : width >= 960
+        ? 6
+        : width >= 800
+          ? 5
+          : width >= 630
+            ? 4
+            : width >= 462
+              ? 3
+              : width >= 340
+                ? 2
+                : 1;
   const visible = items.slice(0, count);
-  if (!visible.some(([k]) => k === active)) visible[visible.length - 1] = items.find(([k]) => k === active);
+  if (!visible.some(([k]) => k === active))
+    visible[visible.length - 1] = items.find(([k]) => k === active);
   const select = (k) => {
     open('');
     navigate(k);
@@ -246,10 +314,10 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
   const activeTitle = items.find(([k]) => k === active)?.[1];
   const suffix = n.name.length <= 28 ? ' · ' + n.name : '';
   const titles = {
-    nodes: 'Ноды',
-    more: 'Разделы ноды',
-    routes: 'Маршруты' + suffix,
-    info: 'О ноде' + suffix,
+    nodes: t('Ноды', 'Nodes'),
+    more: t('Разделы ноды', 'Node sections'),
+    routes: t('Маршруты', 'Routes') + suffix,
+    info: t('О ноде', 'Node details') + suffix,
   };
   function onKey(e) {
     const i = visible.findIndex(([k]) => k === active);
@@ -269,11 +337,17 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
       <div className={s.top}>
         <a href="/new/nodes?from=node">
           <ArrowLeft size={16} />
-          Ноды
+          {t('Ноды', 'Nodes')}
         </a>
-        <button onClick={refresh} type="button" aria-label="Обновить ноду" title="Обновить">
+        <button
+          onClick={refresh}
+          type="button"
+          disabled={busy || reading}
+          aria-label={t('Обновить ноду', 'Refresh node')}
+          title={t('Обновить', 'Refresh')}
+        >
           {row.directory?.as_of &&
-            new Date(row.directory.as_of).toLocaleString('ru-RU', {
+            new Date(row.directory.as_of).toLocaleString(t('ru-RU', 'en-GB'), {
               day: 'numeric',
               month: 'short',
               hour: '2-digit',
@@ -282,49 +356,91 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
           <RefreshCw size={16} />
         </button>
       </div>
-      <SectionIntro compact className="mb-4"
-        art={({ monitoring: "pulse", metrics: "pulse", network: "globe", domains: "shield", events: "book", agent: "settings", tasks: "folder", site: "screen", warp: "globe", relay: "network" })[active] || "server"}
+      <SectionIntro
+        compact
+        className="mb-4"
+        art={
+          {
+            monitoring: 'pulse',
+            metrics: 'pulse',
+            network: 'globe',
+            domains: 'shield',
+            events: 'book',
+            agent: 'settings',
+            tasks: 'folder',
+            site: 'screen',
+            warp: 'globe',
+            relay: 'network',
+          }[active] || 'server'
+        }
         context={[...new Set([n.role, activeTitle].filter(Boolean))].join(' · ')}
-        title={<span className={s.title}>
-            <button onClick={() => open('nodes')} aria-label={'Выбрать ноду, сейчас ' + n.name}>
+        title={
+          <span className={s.title}>
+            <button
+              onClick={() => open('nodes')}
+              aria-label={t('Выбрать ноду, сейчас ', 'Change node, selected ') + n.name}
+            >
               <CountryFlag width={32} code={n.code} />
               <span title={n.name}>{n.name}</span>
               <ChevronDown size={18} />
             </button>
-          </span>}
-          description={
-        <div className={s.sub}>
-          {n.agentless && <span>{n.agent.reason}</span>}
-          {place && (
-            <span>
-              <span title={place}>{place}</span>
-            </span>
-          )}
-          {n.provider && (
-            <span>
-              <span title={n.provider}>{n.provider}</span>
-            </span>
-          )}
-          <CopyValue value={n.ip} />
-          <CopyValue value={n.domain} />
-        </div>
-          }
-          actions={<div className={s.actions}>
-          {canView && (
-            <Button variant="outline" onClick={() => open('routes')}>
-              <Network size={16} />
-              {n.flows.length} Flow
-              <ChevronDown size={16} />
+          </span>
+        }
+        description={
+          <div className={s.sub}>
+            {n.agentless && <span>{n.agent.reason}</span>}
+            {place && (
+              <span>
+                <span title={place}>{place}</span>
+              </span>
+            )}
+            {n.provider && (
+              <span>
+                <span title={n.provider}>{n.provider}</span>
+              </span>
+            )}
+            <CopyValue value={n.ip} />
+            <CopyValue value={n.domain} />
+          </div>
+        }
+        actions={
+          <div className={s.actions + ' ' + s.headerActions}>
+            {canView && (
+              <Button variant="outline" onClick={() => open('routes')}>
+                <Network size={16} />
+                {n.flows.length} Flow
+                <ChevronDown size={16} />
+              </Button>
+            )}
+            <Button
+              aria-label={t('О ноде', 'Node details')}
+              variant="outline"
+              size="icon"
+              onClick={() => open('info')}
+            >
+              <Info size={16} />
             </Button>
-          )}
-          <Button aria-label="О ноде" variant="outline" size="icon" onClick={() => open('info')}>
-            <Info size={16} />
-          </Button>
-          <NodeRemoval id={n.id} project={project} compact />
-        </div>}
+            <Button
+              variant="outline"
+              aria-label={t('Параметры ноды', 'Node settings')}
+              aria-pressed={active === 'settings'}
+              size="icon"
+              onClick={() => select('settings')}
+            >
+              <Settings2 size={16} />
+            </Button>
+            <NodeRemoval
+              id={n.id}
+              project={project}
+              compact
+              disabled={busy || dirty}
+              refresh={refresh}
+            />
+          </div>
+        }
       />
       <div className={s.nav} ref={nav}>
-        <SectionNav role="tablist" aria-label="Разделы ноды" onKeyDown={onKey}>
+        <SectionNav role="tablist" aria-label={t('Разделы ноды', 'Node sections')} onKeyDown={onKey}>
           {visible.map(([k, label, Icon]) => (
             <button
               type="button"
@@ -339,21 +455,51 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
             </button>
           ))}
         </SectionNav>
-        <button className={s.more} onClick={() => open('more')} aria-label="Все разделы">
-          Ещё <ChevronDown size={16} />
+        <button
+          className={s.more}
+          onClick={() => open('more')}
+          aria-label={t('Все разделы', 'All sections')}
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={modal === 'more'}
+        >
+          {t('Ещё', 'More')} <ChevronDown size={16} />
         </button>
       </div>
       <Dialog open={!!modal} title={titles[modal]} onClose={() => open('')}>
         <div className={s.modal}>
-          {modal === 'more' &&
-            items.map(([k, label, Icon]) => (
-              <button className={s.option} aria-current={k === active ? "page" : undefined} key={k} onClick={() => select(k)}>
-                <Icon size={16} />
-                <span>{label}</span>
-                {k === active && <Check size={16} />}
-              </button>
-            ))}
-          {modal === 'nodes' && <NodeList api={api} id={n.id} project={project} />}
+          {modal === 'more' && (
+            <div className={s.menu} data-node-menu="">
+              {[
+                [t('Состояние', 'Status'), ['overview', 'monitoring', 'metrics', 'events']],
+                [t('Управление', 'Management'), ['agent', 'tasks', 'services', 'settings']],
+                [t('Подключения', 'Connections'), ['network', 'domains', 'site', 'warp', 'relay']],
+              ].map(([title, keys]) => {
+                const group = items.filter(([k]) => keys.includes(k));
+                return (
+                  group.length > 0 && (
+                    <div key={title}>
+                      <h3>{title}</h3>
+                      {group.map(([k, label, Icon]) => (
+                        <button
+                          type="button"
+                          className={s.option}
+                          aria-current={k === active ? 'page' : undefined}
+                          key={k}
+                          onClick={() => select(k)}
+                        >
+                          <Icon aria-hidden size={17} />
+                          <span>{label}</span>
+                          {k === active && <Check size={16} aria-hidden />}
+                        </button>
+                      ))}
+                    </div>
+                  )
+                );
+              })}
+            </div>
+          )}
+          {modal === 'nodes' && <NodeList active={active} api={api} id={n.id} project={project} />}
           {modal === 'info' && <Host row={row} node={n} />}
           {modal === 'routes' && canView && <Routes row={row} node={n} />}
         </div>

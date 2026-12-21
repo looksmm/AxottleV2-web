@@ -1,0 +1,132 @@
+.root {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  container-type: inline-size;
+}
+.card {
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-xl);
+  overflow-wrap: anywhere;
+}
+.root .bar,
+.actions,
+.buttons,
+.boot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.root .bar {
+  background: linear-gradient(
+    115deg,
+    var(--axo-surface) 45%,
+    color-mix(in srgb, var(--axo-accent-soft) 55%, var(--axo-surface))
+  );
+  padding: clamp(16px, 2.4cqi, 24px);
+  border-radius: inherit;
+}
+.root .bar > button {
+  flex: none;
+}
+.identity {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+.identity h1 {
+  font-size: clamp(18px, 2.6cqi, 24px);
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 4px 0;
+}
+.identity p,
+.kicker,
+.empty p,
+.card > p {
+  font-size: 13px;
+  color: var(--axo-text-muted);
+  line-height: 1.5;
+}
+.kicker,
+.empty svg {
+  color: var(--axo-accent);
+  font-weight: 500;
+}
+.card > p {
+  margin: 0 16px 16px;
+}
+.buttons {
+  border-top: 1px solid var(--axo-divider);
+  padding: 16px;
+}
+.buttons button:last-child {
+  margin-left: auto;
+}
+.buttons button,
+.actions button,
+.root > button {
+  min-height: 38px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.empty {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: min(90%, 320px);
+  background: var(--axo-surface);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 18px;
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+  text-align: center;
+  pointer-events: none;
+}
+.empty strong {
+  font-weight: 600;
+}
+.root [role='alert'],
+.boot {
+  overflow-wrap: anywhere;
+}
+@container (max-width:540px) {
+  .root .bar {
+    padding: 14px;
+    align-items: flex-start;
+  }
+  .root .identity {
+    flex: 1 1 55%;
+  }
+  .buttons,
+  .root .actions:not(:empty) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 12px;
+  }
+  .buttons {
+    padding: 14px;
+  }
+  .buttons button:last-child {
+    margin: 0;
+  }
+  .buttons button:nth-child(odd):last-child,
+  .actions button:only-child {
+    grid-column: 1/-1;
+  }
+  .buttons button,
+  .actions button {
+    min-width: 0;
+    padding: 8px 6px;
+    font-size: 13px;
+  }
+  .root .actions:empty {
+    display: none;
+  }
+}

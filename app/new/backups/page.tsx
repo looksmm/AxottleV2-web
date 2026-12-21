@@ -1,1 +1,1 @@
-export { ArchivePanel as default } from "@/components/new/workspace/embedded";
+export { ArchivePanel as default } from "@/components/new/workspace/access";

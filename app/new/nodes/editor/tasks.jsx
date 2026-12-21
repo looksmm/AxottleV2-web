@@ -2,32 +2,40 @@
 import React, { useEffect, useState } from 'react';
 import { Button } from '@/components/new/button';
 import { Input } from '@/components/new/input';
+import { useText } from '@/lib/state';
+import { StatusLabel } from '@/components/new/section-nav';
+import { unavailable } from '@/components/new/workspace/node-workspace.mjs';
+import { taskRows, taskFilter } from './detail-model.mjs';
+import s from './detail.module.css';
 import { Card } from '@/components/new/card';
 import { Select } from '@/components/new/select';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 
-const labels = {
-  pending: 'В очереди',
-  leased: 'Получена агентом',
-  running: 'Выполняется',
-  succeeded: 'Готово',
-  failed: 'Ошибка',
-  canceled: 'Отмена',
-};
-const when = (time) => new Date(time).toLocaleString('ru-RU');
+const labelsFor = (t) => ({
+  pending: t('В очереди', 'Queued'),
+  leased: t('Получена агентом', 'Leased'),
+  running: t('Выполняется', 'Running'),
+  succeeded: t('Готово', 'Succeeded'),
+  failed: t('Ошибка', 'Failed'),
+  canceled: t('Отмена', 'Cancelled'),
+});
 const valid = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 export function TaskLink({ node, id }) {
+  const t = useText();
   if (!valid(id)) return null;
   return (
     <a
       className="underline break-all"
       href={'/new/nodes/' + encodeURIComponent(node) + '?tab=tasks&task=' + encodeURIComponent(id)}
     >
-      Задача · {id}
+      {t('Задача · ', 'Task · ')}
+      {id}
     </a>
   );
 }
-export function InstallStatus({ api, base, node, agent }) {
+export function InstallStatus({ api, base, node, agent, onDenied }) {
+  const t = useText(),
+    labels = labelsFor(t);
   const [recipe, set] = useState(null),
     [error, fail] = useState('');
   useEffect(() => {
@@ -36,14 +44,23 @@ export function InstallStatus({ api, base, node, agent }) {
     const stop = pollVisible(async () => {
       if (done) return;
       try {
-        const r = await api.get(base + '/recipes/latest');
+        const r = await api.get(base + '/recipes/latest', { timeout: 15000 });
         if (!live) return;
         set(r.recipe);
         fail('');
         done = r.recipe?.status !== 'running';
         if (done) stop();
       } catch (e) {
-        if (live) fail(e.message);
+        if (live) {
+          set(null);
+          if ([401, 403].includes(e.status)) {
+            stop();
+            onDenied?.(e);
+          } else {
+            fail(unavailable(e, t));
+            if (e.status === 404) stop();
+          }
+        }
       }
     }, 6000);
     return () => {
@@ -55,16 +72,37 @@ export function InstallStatus({ api, base, node, agent }) {
   if (!error && (!recipe || recipe.status === 'success')) return null;
   return (
     <Card className="space-y-2">
-      <strong>Установка · {recipe?.status === 'running' ? 'в процессе' : labels[recipe?.status] || recipe?.status || 'нет данных'}</strong>
+      <strong>
+        {t('Установка · ', 'Installation · ')}
+        {recipe?.status === 'running'
+          ? t('в процессе', 'running')
+          : labels[recipe?.status] || recipe?.status || t('нет данных', 'unknown')}
+      </strong>
       {step?.title && <div>{step.title}</div>}
-      <p>Агент · {agent.label}</p>
+      <p>
+        {t('Агент · ', 'Agent · ')}
+        {agent.label}
+      </p>
       {step?.type === 'remnanode.install' && (
-        <p>{agent.tone === 'good'
-          ? 'Сверьте состояние Remnanode с журналом задач перед повторной установкой.'
-          : 'Результат установки нельзя подтвердить без связи с агентом. Дождитесь его отчёта перед повтором.'}</p>
+        <p>
+          {agent.tone === 'good'
+            ? t(
+                'Сверьте состояние Remnanode с журналом задач перед повторной установкой.',
+                'Check Remnanode and the task log before reinstalling.',
+              )
+            : t(
+                'Результат установки нельзя подтвердить без связи с агентом. Дождитесь его отчёта перед повтором.',
+                'Wait for the agent to confirm installation before retrying.',
+              )}
+        </p>
       )}
       {!step?.error && recipe?.error && <p role="alert">{recipe.error}</p>}
-      {error && <p role="alert">Журнал установки недоступен. {error}</p>}
+      {error && (
+        <p role="alert">
+          {t('Журнал установки недоступен. ', 'Installation log unavailable. ')}
+          {error}
+        </p>
+      )}
       {step?.error && <p role="alert">{step.error}</p>}
       {step?.result?.code && (
         <small className="block">
@@ -74,17 +112,21 @@ export function InstallStatus({ api, base, node, agent }) {
       <TaskLink node={node} id={step?.result?.task_id} />
       {step?.type === 'cdn.site' && (
         <a className="block underline" href={'?tab=site'}>
-          Состояние сайта
+          {t('Состояние сайта', 'Website status')}
         </a>
       )}
     </Card>
   );
 }
-export function Tasks({ api, base, node }) {
+export function Tasks({ api, base, node, onDenied }) {
+  const t = useText(),
+    labels = labelsFor(t);
+  const when = (at) =>
+    Number.isFinite(Date.parse(at)) ? new Date(at).toLocaleString(t('ru-RU', 'en-GB')) : '—';
   const initial = new URLSearchParams(location.search).get('task') || '';
   const [search, edit] = useState(initial),
     [id, select] = useState(initial),
-    [status, filter] = useState('');
+    [status, filter] = useState(() => taskFilter(location.search));
   const [rows, set] = useState(null),
     [error, fail] = useState(''),
     [revision, retry] = useState(0);
@@ -94,7 +136,7 @@ export function Tasks({ api, base, node }) {
     set(null);
     fail('');
     if (id && !valid(id)) {
-      fail('Проверьте ID задачи.');
+      fail(t('Проверьте ID задачи.', 'Check the task ID.'));
       return;
     }
     const endpoint =
@@ -105,18 +147,22 @@ export function Tasks({ api, base, node }) {
       (!id && status ? '&status=' + status : '');
     const stop = pollVisible(async () => {
       try {
-        const result = await api.get(endpoint);
+        const result = await api.get(endpoint, { timeout: 16000 });
         if (!live) return;
-        const items = id ? [result] : result.tasks || [];
-        if (id && (result.node_id !== node || result.id !== id))
-          throw Error('Задача недоступна на этой ноде');
+        const items = taskRows(result, node, id, status);
         fail('');
         set(items);
         failures = 0;
         if (!items.some((r) => ['pending', 'running', 'leased'].includes(r.status))) stop();
       } catch (e) {
         if (!live) return;
-        fail(e.status === 404 ? 'Задача не найдена на этой ноде.' : e.message);
+        set(null);
+        if ([401, 403].includes(e.status)) onDenied?.(e);
+        fail(
+          e.status === 404
+            ? t('Задача не найдена на этой ноде.', 'No such task on this node.')
+            : unavailable(e, t),
+        );
         if ([400, 401, 403, 404].includes(e.status) || ++failures >= 3) stop();
       }
     }, 5000);
@@ -125,19 +171,28 @@ export function Tasks({ api, base, node }) {
       stop();
     };
   }, [api, base, id, status, node, revision]);
-  function open(next) {
+  function open(next, nextStatus = status) {
     const url = new URL(location.href);
     if (next) url.searchParams.set('task', next);
     else url.searchParams.delete('task');
+    if (nextStatus) url.searchParams.set('status', nextStatus);
+    else url.searchParams.delete('status');
+    filter(nextStatus);
     history.replaceState(history.state, '', url);
     edit(next);
     select(next);
     retry((i) => i + 1);
   }
   return (
-    <div className="space-y-3">
+    <section className={s.panel} data-node-tasks="">
+      <div className={s.line}>
+        <h2>{t('История задач', 'Task history')}</h2>
+        <small>
+          {id ? t('Одна задача', 'Single task') : t('Последние 50 задач', 'Latest 50 tasks')}
+        </small>
+      </div>
       <form
-        className="flex items-center flex-wrap gap-2"
+        className={s.taskBar}
         onSubmit={(e) => {
           e.preventDefault();
           open(search.trim());
@@ -146,47 +201,78 @@ export function Tasks({ api, base, node }) {
         <Input
           value={search}
           maxLength={128}
-          placeholder="ID задачи"
-          aria-label="ID задачи"
+          placeholder={t('ID задачи', 'Task ID')}
+          aria-label={t('ID задачи', 'Task ID')}
           onChange={(e) => edit(e.target.value)}
         />
-        <Button type="submit">{search.trim() ? 'Найти' : 'Обновить'}</Button>
+        <Button type="submit">{search.trim() ? t('Найти', 'Find') : t('Обновить', 'Refresh')}</Button>
         {id ? (
           <Button type="button" variant="outline" onClick={() => open('')}>
-            К списку задач
+            {t('К списку задач', 'All tasks')}
           </Button>
         ) : (
           <Select
-            ariaLabel="Статус задачи"
+            ariaLabel={t('Статус задачи', 'Task status')}
             value={status}
-            onChange={filter}
+            onChange={(value) => open('', value)}
             options={[
-              { value: '', label: 'Все статусы' },
+              { value: '', label: t('Все статусы', 'All statuses') },
               ...Object.entries(labels).map(([value, label]) => ({ value, label })),
             ]}
           />
         )}
       </form>
       {error && <p role="alert">{error}</p>}
-      {!error && !rows && <p>Загрузка…</p>}
-      {rows?.length === 0 && <p>Нет задач по выбранному фильтру</p>}
-      {rows?.map((r) => (
-        <Card key={r.id} className="space-y-2">
-          <strong>{r.kind}</strong> · {labels[r.status] || r.status}
-          <p className="break-all">
-            <TaskLink node={node} id={r.id} />
-          </p>
-          <small>
-            Создана {when(r.created_at)}
-            {r.finished_at
-              ? ' · Завершена ' + when(r.finished_at)
-              : r.started_at
-                ? ' · Начата ' + when(r.started_at)
-                : ''}
-          </small>
-          {r.error_message && <p data-tone="bad">{r.error_message}</p>}
-        </Card>
-      ))}
-    </div>
+      {!error && !rows && <p>{t('Загрузка…', 'Loading…')}</p>}
+      {rows?.length === 0 && (
+        <div className={s.emptySection}>
+          <b>
+            {status
+              ? t('Нет задач по выбранному фильтру', 'No tasks match the selected status')
+              : t('Задач пока нет', 'No tasks yet')}
+          </b>
+          {status && (
+            <Button type="button" variant="outline" onClick={() => open('', '')}>
+              {t('Сбросить фильтр', 'Reset filter')}
+            </Button>
+          )}
+        </div>
+      )}
+      <div className={s.taskList}>
+        {rows?.map((r) => (
+          <article key={r.id}>
+            <div className={s.line}>
+              <strong>{r.kind}</strong>
+              <StatusLabel
+                tone={r.status === 'failed' ? 'bad' : r.status === 'succeeded' ? 'good' : 'muted'}
+              >
+                {labels[r.status] || r.status}
+              </StatusLabel>
+            </div>
+            <p className="break-all">
+              <TaskLink node={node} id={r.id} />
+            </p>
+            <small>
+              {t('Создана', 'Created')} {when(r.created_at)}
+              {r.finished_at
+                ? t(' · Завершена ', ' · Finished ') + when(r.finished_at)
+                : r.started_at
+                  ? t(' · Начата ', ' · Started ') + when(r.started_at)
+                  : ''}
+            </small>
+            {r.error_message && (
+              <p data-tone={r.status === 'canceled' ? 'muted' : 'bad'}>
+                {t(
+                  r.error_message,
+                  r.status === 'canceled'
+                    ? 'Task cancelled. Check node status before retrying.'
+                    : 'The task failed. Check node permissions and connectivity.',
+                )}
+              </p>
+            )}
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }

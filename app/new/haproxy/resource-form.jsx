@@ -4,7 +4,17 @@ import { Dialog } from '@/components/new/dialog';
 import { Input, FormField as Field } from '@/components/new/input';
 import { Select } from '@/components/new/select';
 import { Checkbox } from '@/components/new/controls';
-import { sections, paths, listenersOf, portOf, connections } from './resources.mjs';
+import { useText } from '@/lib/state';
+import {
+  resourceTitle,
+  validPort,
+  nextPort,
+  needsCredentials,
+  paths,
+  listenersOf,
+  portOf,
+  connections,
+} from './resources.mjs';
 
 const listener = (port) => ({ id: crypto.randomUUID(), bind_address: '0.0.0.0', port });
 const fresh = (kind) =>
@@ -15,6 +25,8 @@ const fresh = (kind) =>
       : null;
 export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) {
   const { id, kind, version } = item;
+  const t = useText(),
+    pending = React.useRef(false);
   const proxy = kind === 'proxy';
   const [form, set] = useState(() => ({
     name: item.name || '',
@@ -35,70 +47,122 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
   const changePool = (p) => patch({ spec: { ...form.spec, pool: { ...pool, ...p } } });
   const choices = data.groups.map((g) => ({ label: g.name, value: g.id }));
   if (form.group_id && !data.groups.some((g) => g.id === form.group_id))
-    choices.push({ value: form.group_id, label: 'Группа недоступна' });
+    choices.push({ value: form.group_id, label: t('Группа недоступна', 'Group unavailable') });
   async function perform(task) {
-    if (busy) return;
+    if (pending.current) return;
+    pending.current = true;
     fail('');
     lock(true);
     try {
       await task();
     } catch (e) {
-      if (e.name !== 'AbortError') fail(e.message);
+      if (e.name !== 'AbortError')
+        fail(
+          e.name === 'TimeoutError'
+            ? t(
+                'Нет подтверждения. Обновите список перед повтором.',
+                'Operation not confirmed. Refresh before retrying.',
+              )
+            : e.message,
+        );
     } finally {
+      pending.current = false;
       lock(false);
     }
   }
   async function createGroup() {
-    const g = await api.post(paths.groups, { name: groupName.trim() });
+    const g = await api.post(paths.groups, { name: groupName.trim() }, { timeout: 20000 });
+    if (!g?.id || !g.name)
+      throw Error(t('Создание группы не подтверждено.', 'Group creation not confirmed.'));
     onGroupCreated(g);
     patch({ group_id: g.id });
     setGroup(null);
   }
   async function save() {
     const { name, spec, ...values } = form;
-    const body = { name: name.trim(), version, ...(proxy ? values : { spec, kind }) };
+    const body = {
+      name: name.trim(),
+      version,
+      ...(proxy ? { ...values, address: values.address.trim() } : { spec, kind }),
+    };
     const url = proxy ? paths.proxies : paths.resources;
-    const result = id ? await api.put(url + '/' + encodeURIComponent(id), body) : await api.post(url, body);
-    await saved({ id: result.id || id, kind });
+    const timeout = { timeout: 20000 };
+    const result = id
+      ? await api.put(url + '/' + encodeURIComponent(id), body, timeout)
+      : await api.post(url, body, timeout);
+    if (!result?.id || (id && result.id !== id))
+      throw Error(
+        t('Панель не подтвердила сохранение. Обновите список.', 'Save not confirmed. Refresh the list.'),
+      );
+    await saved({ id: result.id, kind });
   }
   const missing = pool ? connections(form, data.resources).filter((x) => !x.port) : [];
-  const canSave =
-    form.name.trim() && groupName === null && (!pool || (pool.members.length > 0 && !missing.length));
+  const extraPort = ins && nextPort(ins.listeners || []);
+  const reason = proxy
+    ? !form.address.trim() || !validPort(form.port)
+      ? t('Введите адрес и порт от 1 до 65535.', 'Enter an address and port between 1 and 65535.')
+      : !!form.username !== !!form.password || (!form.username && needsCredentials(item, form))
+        ? t(
+            'Укажите логин и пароль вместе. При смене сервера введите их заново.',
+            'Provide both credentials. Enter them again after changing the server.',
+          )
+        : ''
+    : ins
+      ? !ins.node_id || !ins.address?.trim()
+        ? t('Выберите ноду и проверьте адрес.', 'Choose a node and verify the address.')
+        : !ins.listeners?.length || ins.listeners.some((l) => !validPort(portOf(l)))
+          ? t('Проверьте порты. Допустимы значения от 1 до 65535.', 'Ports must be between 1 and 65535.')
+          : ''
+      : !pool?.members.length || missing.length
+        ? t('Выберите доступных участников пула.', 'Choose available pool members.')
+        : '';
+  const canSave = form.name.trim() && groupName === null && !reason;
+
   return (
     <Dialog
       open
-      title={sections.find((g) => g.kind === kind).label}
+      title={resourceTitle(kind, t)}
       onClose={() => !busy && close()}
       footer={
-        <Button disabled={busy || !canSave} onClick={() => perform(save)}>
-          Сохранить
-        </Button>
+        <div className="flex flex-wrap gap-3">
+          <Button disabled={busy || !canSave} onClick={() => perform(save)}>
+            {t('Сохранить', 'Save')}
+          </Button>
+          <Button disabled={busy} variant="outline" onClick={close}>
+            {t('Закрыть', 'Close')}
+          </Button>
+        </div>
       }
     >
-      <fieldset disabled={busy} className="grid gap-3 min-w-0">
-        <Field label="Название">
+      <fieldset disabled={busy} className="grid gap-4 min-w-0 [overflow-wrap:anywhere]">
+        <Field label={t('Название', 'Name')}>
           <Input value={form.name} onChange={(e) => patch({ name: e.target.value })} />
         </Field>
         {proxy ? (
           <>
-            <Field label="Группа">
+            <Field label={t('Группа', 'Group')}>
               <Select
-                ariaLabel="Группа"
+                ariaLabel={t('Группа', 'Group')}
                 disabled={!!data.errors.groups}
                 value={form.group_id}
-                options={[{ value: '', label: 'Без группы' }, ...choices]}
+                options={[{ value: '', label: t('Без группы', 'Ungrouped') }, ...choices]}
                 onChange={(group_id) => patch({ group_id })}
               />
             </Field>
             {data.errors.groups ? (
-              <p>Группы не загрузились. Текущая привязка сохранится.</p>
+              <p>
+                {t(
+                  'Группы не загрузились. Текущая привязка сохранится.',
+                  'Groups could not be loaded. The current group is retained.',
+                )}
+              </p>
             ) : groupName === null ? (
               <Button size="sm" variant="outline" onClick={() => setGroup('')}>
-                Новая группа
+                {t('Новая группа', 'New group')}
               </Button>
             ) : (
               <div className="space-y-2">
-                <Field label="Название группы">
+                <Field label={t('Название группы', 'Group name')}>
                   <Input value={groupName} onChange={(e) => setGroup(e.target.value)} />
                 </Field>
                 <div className="flex flex-wrap gap-2">
@@ -108,17 +172,17 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
                     disabled={!groupName.trim() || busy}
                     onClick={() => perform(createGroup)}
                   >
-                    Создать группу
+                    {t('Создать группу', 'Create group')}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => setGroup(null)}>
-                    Отмена
+                    {t('Отмена', 'Cancel')}
                   </Button>
                 </div>
               </div>
             )}
-            <Field label="Протокол">
+            <Field label={t('Протокол', 'Protocol')}>
               <Select
-                ariaLabel="Протокол"
+                ariaLabel={t('Протокол', 'Protocol')}
                 value={form.proxy_type}
                 options={[
                   { value: 'socks', label: 'SOCKS5' },
@@ -128,7 +192,14 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
               />
             </Field>
             {['address', 'port', 'username', 'password'].map((k, i) => (
-              <Field key={k} label={['Адрес', 'Порт', 'Логин', 'Пароль'][i]}>
+              <Field
+                key={k}
+                label={
+                  [t('Адрес', 'Address'), t('Порт', 'Port'), t('Логин', 'Username'), t('Пароль', 'Password')][
+                    i
+                  ]
+                }
+              >
                 <Input
                   value={form[k] ?? ''}
                   autoComplete="off"
@@ -138,15 +209,24 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
               </Field>
             ))}
             {item.has_credentials && (
-              <p>Для того же адреса и протокола оставьте логин и пароль пустыми, чтобы сохранить данные.</p>
+              <p>
+                {t(
+                  'Для того же адреса и протокола оставьте логин и пароль пустыми, чтобы сохранить данные.',
+                  'Keep both credentials blank to retain them for the same address, port and protocol.',
+                )}
+              </p>
             )}
-            <Checkbox label="Включён" checked={form.enabled} onChange={(enabled) => patch({ enabled })} />
+            <Checkbox
+              label={t('Включён', 'Enabled')}
+              checked={form.enabled}
+              onChange={(enabled) => patch({ enabled })}
+            />
           </>
         ) : ins ? (
           <>
-            <Field label="Нода">
+            <Field label={t('Нода', 'Node')}>
               <Select
-                ariaLabel="Нода"
+                ariaLabel={t('Нода', 'Node')}
                 value={ins.node_id}
                 disabled={!!id}
                 options={data.nodes.map((n) => ({ value: n.id, label: n.name }))}
@@ -155,13 +235,22 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
                 }
               />
             </Field>
-            <Field label="Адрес сервера">
+            <Field label={t('Адрес сервера', 'Server address')}>
               <Input value={ins.address} onChange={(e) => changeInstance({ address: e.target.value })} />
             </Field>
             {(ins.listeners || []).map((l, i) => (
               <div key={l.id} className="grid gap-2 sm:grid-cols-2">
                 {['bind_address', 'port', 'max_connections'].map((k, n) => (
-                  <Field key={k} label={['Слушать на', 'Порт', 'Лимит соединений'][n]}>
+                  <Field
+                    key={k}
+                    label={
+                      [
+                        t('Слушать на', 'Bind address'),
+                        t('Порт', 'Port'),
+                        t('Лимит соединений', 'Connection limit'),
+                      ][n]
+                    }
+                  >
                     <Input
                       type={n ? 'number' : 'text'}
                       min={n === 1 ? 1 : 0}
@@ -188,23 +277,24 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
                     variant="ghost"
                     onClick={() => changeInstance({ listeners: ins.listeners.filter((v) => v !== l) })}
                   >
-                    Убрать порт
+                    {t('Убрать порт', 'Remove port')}
                   </Button>
                 )}
               </div>
             ))}
             <Button
               variant="outline"
-              onClick={() => changeInstance({ listeners: [...(ins.listeners || []), listener(8443)] })}
+              disabled={!extraPort}
+              onClick={() => changeInstance({ listeners: [...(ins.listeners || []), listener(extraPort)] })}
             >
-              Добавить порт
+              {t('Добавить порт', 'Add port')}
             </Button>
           </>
         ) : (
           <>
-            <Field label="Балансировка">
+            <Field label={t('Балансировка', 'Balancing')}>
               <Select
-                ariaLabel="Балансировка"
+                ariaLabel={t('Балансировка', 'Balancing')}
                 value={pool.balance || 'leastconn'}
                 options={['roundrobin', 'leastconn', 'source', 'first', 'random', 'static-rr'].map(
                   (value) => ({ value, label: value }),
@@ -212,20 +302,24 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
                 onChange={(balance) => changePool({ balance })}
               />
             </Field>
-            <p>Выберите один порт на каждой участвующей ноде.</p>
+            <p>
+              {t('Выберите один порт на каждой участвующей ноде.', 'Select one port per participating node.')}
+            </p>
             {missing.map(({ member, item: target }, i) => (
               <div key={i} role="alert">
-                {target?.name || 'Сервер'} · порт недоступен
+                {target?.name || t('Сервер', 'Server')} · {t('порт недоступен', 'port unavailable')}
                 <Button
                   variant="ghost"
                   onClick={() => changePool({ members: pool.members.filter((m) => m !== member) })}
                 >
-                  Убрать связь
+                  {t('Убрать связь', 'Unlink')}
                 </Button>
               </div>
             ))}
             {!data.resources.some((r) => listenersOf(r).length) && (
-              <p>Сначала добавьте сервер HAProxy с портом.</p>
+              <p>
+                {t('Сначала добавьте сервер HAProxy с портом.', 'Add an HAProxy server with a port first.')}
+              </p>
             )}
             {data.resources.flatMap((r) =>
               listenersOf(r).map((l) => {
@@ -245,8 +339,8 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
                     />
                     {chosen && (
                       <Checkbox
-                        label="Резерв"
-                        ariaLabel={'Резерв · ' + r.name}
+                        label={t('Резерв', 'Backup')}
+                        ariaLabel={t('Резерв · ', 'Backup · ') + r.name}
                         checked={!!chosen.backup}
                         onChange={(backup) =>
                           changePool({
@@ -262,8 +356,16 @@ export function ResourceForm({ data, api, item, close, saved, onGroupCreated }) 
           </>
         )}
         <p className="text-sm text-[var(--axo-text-muted)]">
-          Изменения попадут в опубликованные конфигурации при следующем применении Flow.
+          {t(
+            'Изменения попадут в опубликованные конфигурации при следующем применении Flow.',
+            'Changes take effect on the next deployment of this flow.',
+          )}
         </p>
+        {reason && (
+          <p role="status" className="text-sm text-[var(--axo-status-warn)]">
+            {reason}
+          </p>
+        )}
         {error && (
           <p className="text-sm text-[var(--axo-status-crit)]" role="alert">
             {error}

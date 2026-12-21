@@ -11,11 +11,20 @@ import {
   Info,
   MemoryStick,
 } from 'lucide-react';
+import { useText } from '@/lib/state';
 import { ResourceMeter } from '@/components/new/workspace/node-visuals';
 import { ago, percent } from '@/components/new/workspace/node-model.mjs';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { Routes } from './node-header';
-import { checkRows, diagnosis, eventTarget, number, supportsTab, timeline, timeLabel } from './detail-model.mjs';
+import {
+  checkRows,
+  diagnosis,
+  eventTarget,
+  number,
+  supportsTab,
+  timeline,
+  timeLabel,
+} from './detail-model.mjs';
 import { Traffic } from './traffic';
 import s from './detail.module.css';
 
@@ -28,7 +37,13 @@ function useReport(api, path, refresh) {
     let live = true;
     const stop = pollVisible(async () => {
       try {
-        const data = await api.get(path);
+        const data = await api.get(path, { timeout: 16000 });
+        if (
+          path.includes('availability') &&
+          (!Array.isArray(data?.nodes) || data.nodes.some((n) => !n?.id))
+        )
+          throw Error();
+        if (path.includes('/events?') && !Array.isArray(data?.events)) throw Error();
         if (live) set({ path, data });
       } catch (error) {
         if (live) set({ path, error });
@@ -61,8 +76,14 @@ function Jump({ children, onClick }) {
   );
 }
 function Checks({ rows, canHealth, health, go, canRelay }) {
+  const t = useText();
   return (
-    <Panel title="Проверки" action={canHealth && <Jump onClick={() => go('monitoring')}>Доступность</Jump>}>
+    <Panel
+      title={t('Проверки', 'Checks')}
+      action={
+        canHealth && <Jump onClick={() => go('monitoring')}>{t('Доступность', 'Availability')}</Jump>
+      }
+    >
       {rows.map((r) => {
         const content = (
           <>
@@ -71,10 +92,15 @@ function Checks({ rows, canHealth, health, go, canRelay }) {
               <i />
               {r.label}
             </span>
-            <small>{r.age == null ? '—' : ago(r.age) + ' назад'}</small>
+            <small>{r.age == null ? '—' : ago(r.age, t) + t(' назад', ' ago')}</small>
           </>
         );
-        if (!r.tab) return <div key={r.name} className={s.check}>{content}</div>;
+        if (!r.tab || (r.tab === 'monitoring' && !canHealth))
+          return (
+            <div key={r.name} className={s.check}>
+              {content}
+            </div>
+          );
         return (
           <button
             type="button"
@@ -89,15 +115,16 @@ function Checks({ rows, canHealth, health, go, canRelay }) {
       {health.error && (
         <p className={s.empty}>
           {health.error.status === 404
-            ? 'Мониторинг этой ноды не настроен'
-            : 'Не удалось получить результаты мониторинга'}
+            ? t('Мониторинг этой ноды не настроен', 'Monitoring is not configured for this node')
+            : t('Не удалось получить результаты мониторинга', 'Monitoring results unavailable')}
         </p>
       )}
     </Panel>
   );
 }
 function Notice({ n, rows, go, items }) {
-  const { tone, title, body, tab } = diagnosis(n, rows);
+  const t = useText();
+  const { tone, title, body, tab } = diagnosis(n, rows, t);
   const Icon = tone === 'good' ? CircleCheck : ['muted', 'idle'].includes(tone) ? Info : CircleAlert;
   const action = items.find(([k]) => k === tab);
   return (
@@ -109,12 +136,12 @@ function Notice({ n, rows, go, items }) {
         {action && (
           <Jump onClick={() => go(tab)}>
             {action[0] === 'agent'
-              ? 'Открыть агента'
+              ? t('Открыть агента', 'Open agent')
               : action[0] === 'relay'
-                ? 'Открыть ретранслятор'
+                ? t('Открыть ретранслятор', 'Open relay')
                 : action[0] === 'metrics'
-                  ? 'Открыть график'
-                  : 'Открыть ' + action[1].toLowerCase()}
+                  ? t('Открыть график', 'Open chart')
+                  : t('Открыть ', 'Open ') + action[1].toLowerCase()}
           </Jump>
         )}
       </div>
@@ -122,23 +149,24 @@ function Notice({ n, rows, go, items }) {
   );
 }
 const icons = [Cpu, MemoryStick, HardDrive];
-function amount(r, m) {
+function amount(r, m, t) {
   if (r.value == null) return '—';
-  if (r.key === 'cpu') return Number.isFinite(m?.load) ? 'LA ' + number(m.load) : '—';
+  if (r.key === 'cpu') return Number.isFinite(m?.load) ? 'LA ' + number(m.load, t) : '—';
   const total = m?.[r.key + '_bytes'];
   if (!total) return '—';
   const gb = total / 2 ** 30;
-  return number((gb * r.value) / 100) + ' из ' + number(gb) + ' ГиБ';
+  return number((gb * r.value) / 100, t) + t(' из ', ' of ') + number(gb, t) + t(' ГиБ', ' GiB');
 }
 function Resources({ n, row, select }) {
+  const t = useText();
   const sample = row.directory?.metrics;
   const os = [row.os_distro || row.os_family, row.os_version, row.arch].filter(Boolean).join(' ');
   return (
     <Panel
-      title="Нагрузка"
+      title={t('Нагрузка', 'Resources')}
       action={
         <Jump onClick={() => select('network')}>
-          {n.elapsed == null ? 'Нет замера' : ago(n.elapsed) + ' назад'}
+          {n.elapsed == null ? t('Нет замера', 'No samples') : ago(n.elapsed, t) + t(' назад', ' ago')}
         </Jump>
       }
     >
@@ -150,15 +178,19 @@ function Resources({ n, row, select }) {
             className={s.measure}
             key={r.key}
             onClick={() => select(r.key)}
-            title={i === 0 ? 'LA · средняя нагрузка за минуту' : 'График · ' + r.name}
+            title={
+              i === 0
+                ? t('LA · средняя нагрузка за минуту', 'LA · One-minute load average')
+                : t('График · ', 'Chart · ') + r.name
+            }
           >
             <span>
               <Icon size={16} />
               {r.name}
             </span>
-            <b data-tone={r.tone}>{percent(r.value)}</b>
+            <b data-tone={r.tone}>{percent(r.value, t)}</b>
             <ResourceMeter metric={r} />
-            <small>{amount(r, sample)}</small>
+            <small>{amount(r, sample, t)}</small>
           </button>
         );
       })}
@@ -167,7 +199,9 @@ function Resources({ n, row, select }) {
           <span>{os}</span>
           {n.fresh && sample?.uptime > 0 && (
             <span>
-              <Clock3 size={14} />В работе {ago(sample.uptime)}
+              <Clock3 size={14} />
+              {t('В работе ', 'Uptime ')}
+              {ago(sample.uptime, t)}
             </span>
           )}
         </div>
@@ -176,21 +210,34 @@ function Resources({ n, row, select }) {
   );
 }
 export function Events({ items, sections, go, all = false, loading, error }) {
+  const t = useText();
   return (
     <Panel
-      title={all ? 'События' : 'Последние события'}
-      action={!all && <Jump onClick={() => go('events')}>Все события</Jump>}
+      title={all ? t('События', 'Events') : t('Последние события', 'Recent events')}
+      action={!all && <Jump onClick={() => go('events')}>{t('Все события', 'All events')}</Jump>}
     >
-      {error && <p className={s.empty}>Не удалось прочитать журнал ноды</p>}
+      {error && (
+        <p className={s.empty}>{t('Не удалось прочитать журнал ноды', 'Node log unavailable')}</p>
+      )}
       {items.length === 0 && !error && (
-        <p className={s.empty}>{loading ? 'Загружаем…' : 'Событий пока нет'}</p>
+        <div className={s.emptySection}>
+          <b>{loading ? t('Загружаем…', 'Loading…') : t('Событий пока нет', 'No events yet')}</b>
+          {all && !loading && (
+            <small>
+              {t(
+                'Здесь появятся записи ноды и изменения результатов мониторинга.',
+                'Node events and monitoring transitions will appear here.',
+              )}
+            </small>
+          )}
+        </div>
       )}
       {items.slice(0, all ? items.length : 3).map((e) => {
         const d = new Date(e.at);
-        const date = d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
+        const date = d.toLocaleDateString(t('ru-RU', 'en-GB'), { day: '2-digit', month: '2-digit' });
         const text = (
           <>
-            <time title={d.toLocaleString('ru-RU')}>
+            <time title={d.toLocaleString(t('ru-RU', 'en-GB'))}>
               {(all || d.toDateString() !== new Date().toDateString()) && <small>{date}</small>}
               {timeLabel(e.at)}
             </time>
@@ -214,6 +261,7 @@ export function Events({ items, sections, go, all = false, loading, error }) {
   );
 }
 export function Overview({ api, row, node: n, active, go, canView, readAvailability, items, refresh }) {
+  const t = useText();
   const [hours, setHours] = useState(1),
     [series, setSeries] = useState('network');
   const base = '/nodes/' + encodeURIComponent(n.id);
@@ -226,15 +274,17 @@ export function Overview({ api, row, node: n, active, go, canView, readAvailabil
   );
   const journal = useReport(api, base + '/events?limit=100', refresh);
   const canHealth =
-    readAvailability && row.status === 'active' && supportsTab(row, 'monitoring') &&
+    readAvailability &&
+    row.status === 'active' &&
+    supportsTab(row, 'monitoring') &&
     (row.management_mode === 'axottle_managed' || n.agentless);
   const health = useReport(
     api,
     canHealth ? '/health/availability?node_id=' + encodeURIComponent(n.id) : '',
     refresh,
   );
-  const events = timeline(journal.data?.events, health.data, n.id);
-  const rows = checkRows(n, health.data, row.directory?.as_of);
+  const events = timeline(journal.data?.events, health.data, n.id, t);
+  const rows = checkRows(n, health.data, row.directory?.as_of, t);
   const log = (
     <Events
       items={events}
@@ -259,12 +309,12 @@ export function Overview({ api, row, node: n, active, go, canView, readAvailabil
     />
   );
   return (
-    <div className={s.dashboard}>
+    <div className={s.dashboard} data-agentless={n.agentless}>
       <div className={s.mainPlots}>
         {graph}
         {log}
         {canView && (
-          <Panel title="Маршруты" action={<small>{n.flows.length} Flow</small>}>
+          <Panel title={t('Маршруты', 'Routes')} action={<small>{n.flows.length} Flow</small>}>
             <Routes row={row} node={n} />
           </Panel>
         )}

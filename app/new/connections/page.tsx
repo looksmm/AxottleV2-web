@@ -1,1 +1,1 @@
-export {ProjectConnections as default} from "@/components/new/workspace/embedded";
+export {ProjectConnections as default} from "@/components/new/workspace/remnawave";

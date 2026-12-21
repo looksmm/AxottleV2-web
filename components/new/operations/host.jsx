@@ -26,17 +26,27 @@ import { Availability } from './availability.cjs';
 import { operationsAccess, settingsTab } from './access.cjs';
 
 export function useProjectAPI(project) {
-  const [life] = useState(() => ({}));
-  useEffect(() => {
-    const ctrl = new AbortController();
-    life.ctrl = ctrl;
+  const current = useSession().project?.id;
+  // Each API instance owns its scope. A callback held by a previous
+  // project must never borrow a later controller, even on a return to it.
+  const life = useMemo(() => ({ ctrl: new AbortController() }), [project, current]);
+  React.useLayoutEffect(() => {
+    if (life.ctrl.signal.aborted) life.ctrl = new AbortController();
+    const ctrl = life.ctrl;
     return () => ctrl.abort();
-  }, [project]);
+  }, [life]);
   return useMemo(() => {
-    const send = (path, body, method, timeout) => {
-      if (!project || sessionStorage.getItem('axo.workspace') !== project)
-        return Promise.reject(Error('Проект изменился'));
-      const scope = life.ctrl?.signal;
+    const send = async (path, body, method, timeout) => {
+      const scope = life.ctrl.signal;
+      scope.throwIfAborted();
+      let saved;
+      try {
+        saved = sessionStorage.getItem('axo.workspace');
+      } catch {
+        // The session and explicit request header remain project-scoped.
+      }
+      if (!project || current !== project || (saved && saved !== project))
+        throw Error('Проект изменился');
       const signal = timeout && AbortSignal.timeout && AbortSignal.any
         ? AbortSignal.any([scope, AbortSignal.timeout(timeout)].filter(Boolean))
         : scope;
@@ -46,10 +56,10 @@ export function useProjectAPI(project) {
       get: (p, options) => send(p, undefined, 'GET', options?.timeout),
       post: (p, b, options) => send(p, b, 'POST', options?.timeout),
       patch: (p, b, options) => send(p, b, 'PATCH', options?.timeout),
-      put: (p, b) => send(p, b, 'PUT'),
-      delete: (p, b) => send(p, b, 'DELETE'),
+      put: (p, b, options) => send(p, b, 'PUT', options?.timeout),
+      delete: (p, b, options) => send(p, b, 'DELETE', options?.timeout),
     };
-  }, [project]);
+  }, [project, current, life]);
 }
 function SettingRow({ label, hint, children }) {
   return (

@@ -1,5 +1,5 @@
 'use client';
-import { SectionIntro } from "@/components/new/section-intro";
+import { SectionIntro } from '@/components/new/section-intro';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
@@ -19,82 +19,106 @@ import {
   Search,
   Server,
 } from 'lucide-react';
-import { useSession } from '@/lib/state';
+import { useText, useSession } from '@/lib/state';
 import { useI18n } from '@/lib/i18n';
 import { Button } from '../button';
 import { Input } from '../input';
 import { Select } from '../select';
 import { SectionNav, SectionCount, StatusLabel } from '../section-nav';
 import { ErrorState, InlineLoader } from '../state';
-import { agentCounts, ago, nodeRow, orders, percent, resources, selectNodes } from './node-model.mjs';
+import {
+  metricLabel,
+  agentCounts,
+  ago,
+  nodeRow,
+  orders,
+  percent,
+  resources,
+  selectNodes,
+} from './node-model.mjs';
 import { CountryFlag, ResourceMeter } from './node-visuals';
 import { NodeAgentMode } from './node-agent-mode';
 import { NodeRemoval } from './node-removal';
 import s from './nodes.module.css';
 
-const sorting = orders.map((o) => ({ ...o, icon: <ArrowDownWideNarrow aria-hidden size={16} /> }));
+const sorting = (t) =>
+  orders.map((o) => ({
+    ...o,
+    label: t(
+      o.label,
+      {
+        issues: 'Issues first',
+        name: 'By name',
+        cpu: 'By CPU',
+        memory: 'By RAM',
+        disk: 'By disk usage',
+      }[o.value],
+    ),
+    icon: <ArrowDownWideNarrow aria-hidden size={16} />,
+  }));
 const icons = { all: Server, routes: Network, issues: CircleAlert, missing: Clock3, standby: Archive };
 const initial = { filter: 'all', order: 'issues', query: '', flow: '', open: '' };
 
 function State({ value, elapsed }) {
+  const t = useText();
   return (
     <StatusLabel className={s.status} tone={value.tone}>
       {value.label}
-      {elapsed != null && ' · ' + ago(elapsed) + ' назад'}
+      {elapsed != null && ' · ' + ago(elapsed, t) + t(' назад', ' ago')}
     </StatusLabel>
   );
 }
 function Load({ metrics }) {
+  const t = useText();
   return (
     <span className={s.load}>
       {metrics.map((r) => (
         <span className={s.metric} data-tone={r.tone} key={r.key}>
           <span className={s.metricName}>{r.name}</span>
-          <span>{percent(r.value)}</span>
+          <span>{percent(r.value, t)}</span>
           <ResourceMeter metric={r} />
         </span>
       ))}
     </span>
   );
 }
-function roleSummary(n, canView) {
-  if (n.disabled) return 'Отключена';
-  if (n.draining) return 'Вывод из трафика';
+function roleSummary(n, canView, t) {
+  if (n.disabled) return t('Отключена', 'Disabled');
+  if (n.draining) return t('Вывод из трафика', 'Draining');
   const count =
     canView && n.flows.length
       ? n.flows.length + ' Flow'
       : n.routed
-        ? 'В трафике'
+        ? t('В трафике', 'Serving traffic')
         : n.standby
-          ? 'Без трафика'
+          ? t('Без трафика', 'No traffic')
           : '';
   return [n.relay?.target, count].filter(Boolean).join(' · ');
 }
 
 function Services({ node: n }) {
+  const t = useText();
   const backend = { nginx: 'Nginx Stream', systemd: 'systemd' }[n.relay?.backend];
   return (
     <div className={s.group}>
-      <h3>Службы</h3>
+      <h3>{t('Службы', 'Services')}</h3>
       <dl>
         <div>
-          <dt>{n.agentless ? 'Режим' : 'Агент Axottle'}</dt>
-          <dd>
-            {n.agentless ? n.agent.reason : <State value={n.agent} elapsed={n.heartbeat} />}
-          </dd>
+          <dt>{n.agentless ? t('Режим', 'Mode') : t('Агент Axottle', 'Axottle agent')}</dt>
+          <dd>{n.agentless ? n.agent.reason : <State value={n.agent} elapsed={n.heartbeat} />}</dd>
         </div>
         {n.expectRelay ? (
           <>
             <div>
-              <dt>{backend || 'Ретранслятор'}</dt>
+              <dt>{backend || t('Ретранслятор', 'Relay')}</dt>
               <dd>
                 <State value={n.service} elapsed={n.checked} />
               </dd>
             </div>
             <div>
-              <dt>Следующий мост</dt>
+              <dt>{t('Следующий мост', 'Next bridge')}</dt>
               <dd>
-                {n.relay?.target || 'Не назначен'}
+                {n.relay?.target || t('Не назначен', 'Not assigned')}
                 {n.relay?.port ? ' · TCP/' + n.relay.port : ''}
               </dd>
             </div>
@@ -125,23 +149,31 @@ function Services({ node: n }) {
 }
 
 function Details({ project, node: n, canView, onFlow, remember, listing }) {
+  const t = useText();
   const tab = new URLSearchParams(location.search).get('tab');
   const link =
     '/new/nodes/' + encodeURIComponent(n.id) + (['site', 'tasks'].includes(tab) ? location.search : '');
   return (
-    <section id="node-details" className={s.details} aria-label={'Сведения о ' + n.name}>
+    <section
+      id="node-details"
+      className={s.details}
+      aria-label={t('Сведения о ', 'Details for ') + n.name}
+    >
       <div className={s.group}>
         <div className={s.identity}>
           <span>{n.domain || n.ip || n.name}</span>
           <a href={link} onClick={remember}>
-            Карточка ноды
+            {t('Карточка ноды', 'Open node')}
             <ArrowUpRight size={15} aria-hidden />
           </a>
         </div>
-        <p className={s.mobileMeta}>{[n.role, roleSummary(n, canView)].filter(Boolean).join(' · ')}</p>
+        <p className={s.mobileMeta}>
+          {[n.role, roleSummary(n, canView, t)].filter(Boolean).join(' · ')}
+        </p>
         {n.description && <p>{n.description}</p>}
         {n.notices.map((notice, i) => {
-          const Icon = notice.tone === 'good' ? CheckCircle2 : notice.tone === 'muted' ? Info : CircleAlert;
+          const Icon =
+            notice.tone === 'good' ? CheckCircle2 : notice.tone === 'muted' ? Info : CircleAlert;
           return (
             <p className={s.reason} key={i} data-tone={notice.tone}>
               <Icon aria-hidden size={16} />
@@ -151,21 +183,26 @@ function Details({ project, node: n, canView, onFlow, remember, listing }) {
         })}
         <div className={s.nodeActions}>
           <NodeAgentMode key={n.agentless} node={n} listing={listing} />
-          <NodeRemoval id={n.id} project={project} />
+          <NodeRemoval id={n.id} project={project} refresh={listing.refresh} />
         </div>
       </div>
       <Services node={n} />
       <div className={s.group}>
-        <h3>Маршруты</h3>
+        <h3>{t('Маршруты', 'Routes')}</h3>
         {!canView ? (
-          <p>Для просмотра Flow нужны права на конфиги.</p>
+          <p>
+            {t(
+              'Для просмотра Flow нужны права на конфиги.',
+              'You need configuration access to view flows.',
+            )}
+          </p>
         ) : n.flows.length ? (
           <div className={s.links}>
             {n.flows.map((f) => (
               <button
                 type="button"
                 key={f.id}
-                title={`Показать ноды Flow «${f.name}»`}
+                title={t('Показать ноды Flow', 'Show flow nodes') + ' · ' + f.name}
                 onClick={() => onFlow(f)}
               >
                 <Layers size={15} aria-hidden />
@@ -174,13 +211,21 @@ function Details({ project, node: n, canView, onFlow, remember, listing }) {
             ))}
           </div>
         ) : (
-          <p>{n.routed ? 'Есть входы в Remnawave без привязки к Flow.' : 'Нет связанных Flow.'}</p>
+          <p>
+            {n.routed
+              ? t(
+                  'Есть входы в Remnawave без привязки к Flow.',
+                  'Remnawave inbounds are not linked to any flow.',
+                )
+              : t('Нет связанных Flow.', 'No linked flows.')}
+          </p>
         )}
       </div>
     </section>
   );
 }
 function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember, listing }) {
+  const t = useText();
   return (
     <li className={s.record}>
       <button
@@ -195,7 +240,7 @@ function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember,
           <CountryFlag code={n.code} />
           <span>
             <strong>{n.name}</strong>
-            <small>{n.ip || n.domain || 'Без адреса'}</small>
+            <small>{n.ip || n.domain || t('Без адреса', 'No address')}</small>
           </span>
         </span>
         <span className={s.place}>
@@ -204,12 +249,14 @@ function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember,
         </span>
         <span className={s.role}>
           {n.role}
-          <small>{roleSummary(n, canView)}</small>
+          <small>{roleSummary(n, canView, t)}</small>
         </span>
         {n.agentless ? (
           <span className={s.modeSummary}>
             {n.notices.length > 0 && <State value={n.status} />}
-            <StatusLabel className={s.status} tone={n.agent.tone}>{n.agent.reason}</StatusLabel>
+            <StatusLabel className={s.status} tone={n.agent.tone}>
+              {n.agent.reason}
+            </StatusLabel>
           </span>
         ) : (
           <>
@@ -217,17 +264,17 @@ function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember,
               <State value={n.status} />
               <small>
                 {n.agent.tone === 'good'
-                  ? 'Агент в сети'
+                  ? t('Агент в сети', 'Agent online')
                   : n.agent.tone === 'bad'
-                    ? 'Агент недоступен'
+                    ? t('Агент недоступен', 'Agent offline')
                     : n.agent.label}
               </small>
             </span>
             <Load metrics={n.metrics} />
             <span className={s.age}>
-              <span>Замер</span>
+              <span>{t('Замер', 'Sample')}</span>
               {!n.fresh && n.elapsed != null && <Clock3 size={15} aria-hidden />}
-              {ago(n.elapsed)}
+              {ago(n.elapsed, t)}
             </span>
           </>
         )}
@@ -238,13 +285,21 @@ function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember,
         )}
       </button>
       {open && (
-        <Details project={project} remember={remember} node={n} canView={canView} onFlow={onFlow} listing={listing} />
+        <Details
+          project={project}
+          remember={remember}
+          node={n}
+          canView={canView}
+          onFlow={onFlow}
+          listing={listing}
+        />
       )}
     </li>
   );
 }
 
 export function NodeBoard({ project, listing, saved, busy, actions, create, feedback }) {
+  const t = useText();
   const { can, scope: key } = useSession();
   const { lang } = useI18n();
   const canView = can('connection_units.view');
@@ -279,25 +334,39 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
   }, []);
   const [expanded, setExpanded] = useState(false);
   const rows = useMemo(
-    () => (data?.items || []).filter((n) => n.project_id === project).map((n) => nodeRow(n, canView, lang)),
+    () =>
+      (data?.items || []).filter((n) => n.project_id === project).map((n) => nodeRow(n, canView, lang)),
     [data, project, canView, lang],
   );
   const { groups, display } = useMemo(() => selectNodes(rows, view), [rows, view]);
   const agents = agentCounts(rows);
   const withoutAgent = rows.filter((n) => n.agentless).length;
-  const summary = [
-    agents.total && `Агенты в сети · ${agents.online} из ${agents.total}`,
-    withoutAgent && `Без агента · ${withoutAgent}`,
-    `Требуют проверки · ${rows.filter((n) => n.problem).length}`,
-  ].filter(Boolean).join('  ·  ');
-  const searchHint = canView ? 'Нода, адрес, локация, хостер или Flow' : 'Нода, адрес, локация или хостер';
+  const stats = [
+    [
+      t('Агенты в сети', 'Agents online'),
+      agents.online + ' / ' + agents.total,
+      agents.total > agents.online ? 'warn' : '',
+      Server,
+    ],
+    [t('Без агента', 'Agentless'), withoutAgent, '', Archive],
+    [t('В маршрутах', 'Routed'), rows.filter((n) => n.routed).length, '', Network],
+    [
+      t('Требуют проверки', 'Need attention'),
+      rows.filter((n) => n.problem).length,
+      rows.some((n) => n.problem) ? 'bad' : '',
+      CircleAlert,
+    ],
+  ];
+  const searchHint = canView
+    ? t('Нода, адрес, локация, хостер или Flow', 'Node, address, location, provider or flow')
+    : t('Нода, адрес, локация или хостер', 'Node, address, location or provider');
   const change = (patch) => setView((prev) => ({ ...prev, open: '', ...patch }));
   useEffect(() => {
     if (saved) setView(initial);
   }, [saved]);
   // Wait for the previous read to settle and pause in hidden tabs.
   useEffect(() => {
-    if (loading || busy || error) return;
+    if (loading || busy || listing.denied) return;
     const update = () => {
       if (!document.hidden) refresh();
     };
@@ -307,35 +376,50 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', update);
     };
-  }, [loading, busy, error, refresh, data]);
+  }, [loading, busy, error, refresh, data, listing.denied]);
   function onFlow(flow) {
     change({ flow: flow.id, query: flow.name || flow.id, filter: 'all' });
     document.getElementById('node-search')?.focus();
   }
   return (
-    <div className={s.board}>
-      <SectionIntro art="server" title="Ноды"
-        description={data && !error ? (rows.length
-          ? summary
-          : 'Добавьте первую ноду или подключите сервер по SSH.') : undefined}
-        actions={<div className={s.heading}>
-        <Button
-          type="button"
-          className={s.more}
-          variant="outline"
-          size="icon"
-          aria-label="Установка и обновления"
-          aria-expanded={expanded}
-          aria-controls="node-tools"
-          onClick={() => setExpanded(!expanded)}
-        >
-          <Ellipsis size={18} />
-        </Button>
-        <div id="node-tools" className={s.actions} data-open={expanded}>
-          {actions}
-        </div>
-        {create}
-      </div>} />
+    <div className={s.board} data-node-directory="">
+      <SectionIntro
+        art="server"
+        title={t('Ноды', 'Nodes')}
+        description={
+          data && !error
+            ? rows.length
+              ? t(
+                  'Выберите ноду для просмотра служб, маршрутов и настроек.',
+                  'Select a node to review services, routes and settings.',
+                )
+              : t(
+                  'Добавьте первую ноду или подключите сервер по SSH.',
+                  'Add a node or connect a server over SSH.',
+                )
+            : undefined
+        }
+        actions={
+          <div className={s.heading}>
+            <Button
+              type="button"
+              className={s.more}
+              variant="outline"
+              size="icon"
+              aria-label={t('Установка и обновления', 'Installation and updates')}
+              aria-expanded={expanded}
+              aria-controls="node-tools"
+              onClick={() => setExpanded(!expanded)}
+            >
+              <Ellipsis size={18} />
+            </Button>
+            <div id="node-tools" className={s.actions} data-open={expanded}>
+              {actions}
+            </div>
+            {create}
+          </div>
+        }
+      />
       {feedback}
       {error ? (
         <ErrorState message={error} onRetry={refresh} />
@@ -343,7 +427,20 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
         <InlineLoader />
       ) : (
         <>
-          <SectionNav className={s.tabs} aria-label="Фильтр нод">
+          {rows.length > 0 && (
+            <dl className={s.stats} data-node-summary="">
+              {stats.map(([name, value, tone, Icon]) => (
+                <div key={name}>
+                  <dt>
+                    <Icon size={16} aria-hidden />
+                    {name}
+                  </dt>
+                  <dd data-tone={tone}>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          <SectionNav className={s.tabs} aria-label={t('Фильтр нод', 'Filter nodes')}>
             {groups.map((g) => {
               const Icon = icons[g.id];
               return (
@@ -354,7 +451,16 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
                   onClick={() => change({ filter: g.id })}
                 >
                   <Icon aria-hidden size={16} />
-                  {g.label}
+                  {t(
+                    g.label,
+                    {
+                      all: 'All',
+                      routes: 'Routed',
+                      issues: 'Issues',
+                      missing: 'No fresh data',
+                      standby: 'Standby',
+                    }[g.id],
+                  )}
                   <SectionCount>{g.items.length}</SectionCount>
                 </button>
               );
@@ -366,8 +472,8 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
                 <Input
                   id="node-search"
                   type="search"
-                  aria-label="Поиск по нодам"
-                  placeholder="Поиск ноды"
+                  aria-label={t('Поиск по нодам', 'Search nodes')}
+                  placeholder={t('Поиск ноды', 'Search nodes')}
                   title={searchHint}
                   aria-description={searchHint}
                   leftIcon={<Search size={16} />}
@@ -377,18 +483,18 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
               </div>
               <div className={s.sort}>
                 <Select
-                  ariaLabel="Сортировка нод"
+                  ariaLabel={t('Сортировка нод', 'Sort nodes')}
                   value={view.order}
                   align="end"
                   minMenuWidth={218}
-                  options={sorting}
+                  options={sorting(t)}
                   onChange={(order) => change({ order })}
                 />
               </div>
               <Button
                 variant="outline"
-                aria-label="Обновить ноды"
-                title="Обновить"
+                aria-label={t('Обновить ноды', 'Refresh nodes')}
+                title={t('Обновить', 'Refresh')}
                 size="icon"
                 disabled={busy || loading}
                 onClick={refresh}
@@ -397,38 +503,40 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
               </Button>
             </div>
             {!rows.length ? (
-              <div className="p-5">В этом проекте пока нет нод.</div>
+              <div className="p-5">
+                {t('В этом проекте пока нет нод.', 'No nodes in this project yet.')}
+              </div>
             ) : !display.length ? (
               <div className="p-5">
-                <p>Подходящих нод нет</p>
+                <p>{t('Подходящих нод нет', 'No matches')}</p>
                 <Button variant="outline" className="mt-3" onClick={() => setView(initial)}>
-                  Сбросить фильтры
+                  {t('Сбросить фильтры', 'Reset filters')}
                 </Button>
               </div>
             ) : (
               <>
                 <div className={s.head}>
-                  <span>Нода</span>
-                  <span>Локация и хостер</span>
-                  <span>Роль</span>
-                  <span>Состояние</span>
+                  <span>{t('Нода', 'Node')}</span>
+                  <span>{t('Локация и хостер', 'Location and provider')}</span>
+                  <span>{t('Роль', 'Role')}</span>
+                  <span>{t('Состояние', 'Status')}</span>
                   <div className={s.load}>
                     {resources.map(({ name, key }) => (
                       <button
                         key={key}
                         type="button"
                         aria-pressed={view.order === key}
-                        title={'Сначала наибольшая нагрузка · ' + name}
+                        title={t('Сначала наибольшая нагрузка · ', 'Highest usage first · ') + name}
                         onClick={() => change({ order: view.order === key ? 'issues' : key })}
                       >
-                        {name}
+                        {metricLabel({ key, name }, t)}
                         {view.order === key && <ArrowDown size={14} aria-hidden />}
                       </button>
                     ))}
                   </div>
-                  <span>Замер</span>
+                  <span>{t('Замер', 'Sample')}</span>
                 </div>
-                <ul aria-label="Список нод" aria-busy={loading}>
+                <ul aria-label={t('Список нод', 'Node list')} aria-busy={loading}>
                   {display.map((n) => (
                     <NodeRecord
                       key={n.id}

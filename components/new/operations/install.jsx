@@ -1,12 +1,15 @@
 'use client';
 import { NodeCountry } from '../workspace/node-country';
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
 import { WizardDialog } from '../wizard-dialog';
 import { Wizard } from './wizard.cjs';
-import { useResource } from '@/lib/state';
+import s from './provision.module.css';
+import { Server, Cloud, Network, Bot, CheckCircle2, Circle } from 'lucide-react';
+import { domainOK, ipOK, portOK, userOK, nameOK, denied } from './provision.cjs';
+import { useResource, useText, useSession } from '@/lib/state';
 import { useProjectAPI } from './host';
 import { useI18n } from '@/lib/i18n';
 const defaults = {
@@ -39,12 +42,15 @@ const defaults = {
   relay_limit: '1024',
   ssh_sources: '',
 };
-const field = ({ form, setForm }, k, title, type = 'text') => (
+
+const field = ({ form, setForm }, k, title, options = {}) => (
   <Field label={title}>
     <Input
-      autoComplete={type === 'password' ? 'new-password' : 'off'}
-      type={type}
+      type="text"
+      autoComplete="off"
       value={form[k] || ''}
+      name={k}
+      {...options}
       onChange={(e) => setForm({ ...form, [k]: e.target.value })}
     />
   </Field>
@@ -61,35 +67,60 @@ const pick = ({ form, setForm }, k, title, options) => (
   </Field>
 );
 function Name(props) {
+  const t = useText();
+  const { form } = props;
   return (
-    <div className="space-y-3">
-      {field(props, 'name', 'Название')}
-      {field(props, 'description', 'Описание')}
-      <NodeCountry value={props.form.country} onChange={(country) => props.setForm({ ...props.form, country })} />
-      <div className="grid gap-3 sm:grid-cols-2">
-        {field(props, 'city', 'Город')}
-        {field(props, 'provider', 'Хостер')}
+    <div className={s.form}>
+      {field(props, 'name', t('Название', 'Name'), { invalid: !!form.name && !nameOK(form.name) })}
+      {field(props, 'description', t('Описание', 'Description'), { maxLength: 1024 })}
+      <NodeCountry value={form.country} onChange={(country) => props.setForm({ ...form, country })} />
+      <div className={s.fields}>
+        {field(props, 'city', t('Город', 'City'))}
+        {field(props, 'provider', t('Хостер', 'Hosting provider'))}
       </div>
+      <strong>{t('Компоненты ноды', 'Node components')}</strong>
     </div>
   );
 }
 function Access(props) {
   const { form } = props;
+  const t = useText();
+  const badIP = form.ip && !ipOK(form.ip.trim());
+  const badPort = form.ssh_port && !portOK(form.ssh_port);
+  const badUser = form.ssh_user && !userOK(form.ssh_user.trim());
   return (
-    <div className="space-y-3">
-      {field(props, 'ip', 'IP-адрес')}
-      <div className="grid gap-3 grid-cols-2">
-        {field(props, 'ssh_user', 'Пользователь')}
-        {field(props, 'ssh_port', 'Порт SSH', 'number')}
+    <div className={s.form}>
+      {field(props, 'ip', t('IP-адрес', 'IP address'), { invalid: !!badIP, spellCheck: false })}
+      {badIP && (
+        <p role="alert">
+          {t('Укажите IPv4 или IPv6 без порта.', 'Enter an IPv4 or IPv6 address without the port.')}
+        </p>
+      )}
+      <div className={s.fields}>
+        {field(props, 'ssh_user', t('Пользователь', 'User'), { invalid: !!badUser })}
+        {field(props, 'ssh_port', t('Порт SSH', 'SSH port'), { inputMode: 'numeric', invalid: !!badPort })}
       </div>
-      {pick(props, 'ssh_auth_mode', 'Доступ', [option('password', 'Пароль'), option('key', 'SSH-ключ')])}
+      {(badPort || badUser) && (
+        <p role="alert">
+          {badPort
+            ? t('Порт от 1 до 65535.', 'Use a port between 1 and 65535.')
+            : t('Проверьте имя пользователя SSH.', 'Check the SSH user name.')}
+        </p>
+      )}
+      {pick(props, 'ssh_auth_mode', t('Доступ', 'Authentication'), [
+        option('password', t('Пароль', 'Password')),
+        option('key', t('SSH-ключ', 'SSH key')),
+      ])}
       {form.ssh_auth_mode === 'password' ? (
-        field(props, 'ssh_password', 'Пароль', 'password')
+        field(props, 'ssh_password', t('Пароль', 'Password'), {
+          type: 'password',
+          autoComplete: 'new-password',
+        })
       ) : (
-        <Field label="Приватный SSH-ключ">
+        <Field label={t('Приватный SSH-ключ', 'Private SSH key')}>
           <textarea
-            className="w-full border rounded-xl p-3"
             autoComplete="off"
+            spellCheck={false}
             rows={6}
             value={form.ssh_key}
             onChange={(e) => props.setForm({ ...form, ssh_key: e.target.value })}
@@ -101,43 +132,50 @@ function Access(props) {
 }
 function Panel(props) {
   const { form, connections, remnawaveNodes, configProfiles } = props;
+  const t = useText();
+  const port = field(props, 'node_port', t('Порт Remnanode', 'Remnanode port'), {
+    inputMode: 'numeric',
+    invalid: !!form.node_port && !portOK(form.node_port),
+  });
   if (form.cdn)
     return (
-      <div className="space-y-3">
+      <div className={s.form}>
         {connections.length === 1 && <p>{connections[0].name} · Primary config</p>}
-        {field(props, 'node_port', 'Порт Remnanode', 'number')}
-        <p className="text-sm">
-          Для входа нужен отдельный сервер. Мастер зарегистрирует ноду с Primary. При применении Flow Xray
-          получит локальный порт 9003, Nginx продолжит обслуживать HTTPS на 443.
+        {port}
+        <p>
+          {t(
+            'Используйте отдельный сервер. После применения Flow Xray будет слушать локальный порт 9003, Nginx продолжит обслуживать HTTPS на 443.',
+            'Use a dedicated server. After applying Flow, Xray listens locally on port 9003 and Nginx continues to serve HTTPS on 443.',
+          )}
         </p>
       </div>
     );
   return (
-    <div className="space-y-3">
+    <div className={s.form}>
       {pick(
         props,
         'connection_id',
         'Remnawave',
         connections.map((n) => option(n.id, n.name)),
       )}
-      {pick(props, 'remnawave_attach_mode', 'Регистрация', [
-        option('create_new', 'Новая нода'),
-        option('attach_existing', 'Связать существующую'),
+      {pick(props, 'remnawave_attach_mode', t('Регистрация', 'Registration'), [
+        option('create_new', t('Новая нода', 'New node')),
+        option('attach_existing', t('Связать существующую', 'Link existing')),
       ])}
       {form.remnawave_attach_mode === 'attach_existing' ? (
         pick(
           props,
           'remnawave_node_id',
-          'Нода',
+          t('Нода', 'Node'),
           remnawaveNodes.map((n) => option(n.uuid, n.name)),
         )
       ) : (
         <>
-          {field(props, 'node_port', 'Порт Remnanode', 'number')}
+          {port}
           {pick(
             props,
             'config_profile_uuid',
-            'Профиль',
+            t('Профиль', 'Profile'),
             configProfiles.map((n) => option(n.uuid, n.name)),
           )}
         </>
@@ -147,83 +185,103 @@ function Panel(props) {
 }
 function Domain(props) {
   const { form, setForm } = props;
+  const t = useText();
+  const host = (key, title) =>
+    field(props, key, title, { spellCheck: false, invalid: !!form[key] && !domainOK(form[key]) });
   if (form.cdn)
     return (
-      <div className="space-y-3">
-        {field(props, 'domain', 'Домен источника (A на IP ноды)')}
-        {field(props, 'cdn_domain', 'Публичный домен CDN для клиентов')}
+      <div className={s.form}>
+        {host('domain', t('Домен источника (A на IP ноды)', 'Origin domain (A record to the node IP)'))}
+        {host('cdn_domain', t('Публичный домен CDN для клиентов', 'Public CDN domain'))}
         {props.sites === null ? (
-          <p role="status">Загружаем шаблоны сайта…</p>
+          <p role="status">{t('Загружаем шаблоны сайта…', 'Loading templates…')}</p>
         ) : props.sites.length ? (
-          <>
-            {pick(props, 'cdn_site', 'Шаблон сайта', props.sites)}
-            <p className="text-sm">Сайт откроется на обоих доменах. Сменить шаблон можно в карточке ноды.</p>
-          </>
+          pick(props, 'cdn_site', t('Шаблон сайта', 'Website template'), props.sites)
         ) : (
           <div role="alert">
-            Нет доступных шаблонов. Проверьте права на управление сайтами.{' '}
-            <Button variant="outline" onClick={props.retrySites}>
-              Повторить
+            {t(
+              'Нет доступных шаблонов. Проверьте права на управление сайтами.',
+              'No templates available. Check website permissions.',
+            )}{' '}
+            <Button type="button" variant="outline" onClick={props.retrySites}>
+              {t('Повторить', 'Retry')}
             </Button>
           </div>
         )}
-        <p className="text-sm">
-          Укажите два разных домена без https://. Мастер выпустит сертификат источника. В Yandex Cloud
-          создайте ресурс HTTPS с именем источника в Host и SNI, отключите кеширование и добавьте CNAME для
-          публичного домена.
+        <p>
+          {t(
+            'Укажите разные домены без https://. Мастер выпустит сертификат источника. Сайт откроется на обоих доменах.',
+            'Enter two different domains without https://. The wizard issues an origin certificate. Both domains show the same site.',
+          )}
         </p>
-        <p className="text-sm">
-          После установки выберите эту ноду в блоке входа и подключите пул. При сборке плана проверим CDN.
+        <p>
+          {t(
+            'В Yandex Cloud создайте ресурс HTTPS с именем источника в Host и SNI, отключите кеширование и добавьте CNAME для публичного домена. После установки подключите пул в Flow.',
+            'In Yandex Cloud create an HTTPS resource using the origin name for Host and SNI. Disable caching and add a CNAME for the public domain. Connect the pool in Flow after installation.',
+          )}
         </p>
       </div>
     );
   return (
-    <div className="space-y-3">
-      <label>
+    <div className={s.form}>
+      <label data-install-check="">
         <input
           type="checkbox"
           checked={form.use_domain}
           onChange={(e) => setForm({ ...form, use_domain: e.target.checked })}
-        />{' '}
-        Использовать домен
+        />
+        {t('Использовать домен', 'Use a domain')}
       </label>
       {form.use_domain && (
         <>
-          {field(props, 'domain', 'Домен')}
-          {pick(props, 'cert_mode', 'Сертификат', [
-            option('auto_issue', 'Выпустить автоматически'),
-            option('none', 'Без выпуска'),
+          {host('domain', t('Домен', 'Domain'))}
+          {!!form.domain && !domainOK(form.domain) && (
+            <p role="alert">
+              {t('Укажите домен без протокола и пути.', 'Enter a domain without protocol or path.')}
+            </p>
+          )}
+          {pick(props, 'cert_mode', t('Сертификат', 'Certificate'), [
+            option('auto_issue', t('Выпустить автоматически', 'Issue automatically')),
+            option('none', t('Без выпуска', 'Skip issuance')),
           ])}
         </>
       )}
     </div>
   );
 }
-const Choice = ({ title, selected, hint, onSelect, disabled }) => (
-  <Button
-    type="button"
-    variant="outline"
-    aria-pressed={selected}
-    disabled={disabled}
-    onClick={onSelect}
-    className="flex w-full min-w-0 !h-auto !justify-start !whitespace-normal !py-3 text-left aria-pressed:!border-[var(--axo-accent)] aria-pressed:!bg-[var(--axo-accent-soft)] aria-pressed:!text-[var(--axo-accent)]"
-  >
-    <span className="grid min-w-0 gap-1 break-words">
-      {title}
-      <small className="block text-sm leading-5 font-normal text-[var(--axo-text-muted)]">{hint}</small>
-    </span>
-  </Button>
-);
-const Summary = ({ rows }) => (
-  <dl className="space-y-2">
-    {rows.map((r, i) => (
-      <div key={i} className="flex flex-wrap justify-between gap-2">
-        <dt>{r.label}</dt>
-        <dd className="break-all">{r.value}</dd>
-      </div>
-    ))}
-  </dl>
-);
+function Choice({ mode, title, selected, hint, onSelect, disabled }) {
+  const Icon = { standard: Server, bots: Bot, cdn: Cloud, relay: Network }[mode] || Server;
+  const Mark = selected ? CheckCircle2 : Circle;
+  return (
+    <button
+      type="button"
+      className={s.choice}
+      data-install-mode={mode}
+      aria-pressed={!!selected}
+      disabled={disabled}
+      onClick={onSelect}
+    >
+      <Icon size={20} aria-hidden />
+      <span>
+        <strong>{title}</strong>
+        <small>{hint}</small>
+      </span>
+      <Mark size={18} aria-hidden />
+    </button>
+  );
+}
+function Summary({ rows }) {
+  return (
+    <dl className={s.review}>
+      {rows.map((r, i) => (
+        <div key={i}>
+          <dt>{r.label}</dt>
+          <dd>{r.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 const controls = {
   React,
   Frame: WizardDialog,
@@ -235,24 +293,84 @@ const controls = {
   Access,
   Panel,
   Domain,
-  defaults,
-  domainTools: { NV: (d) => d.trim().toLowerCase(), Es: (d) => /^[\w.-]+\.[a-z]{2,}$/i.test(d.trim()) },
-  nameOK: (n) => !!n.trim(),
-  ipOK: (n) => n.includes(':') || /^\d{1,3}(\.\d{1,3}){3}$/.test(n),
-  portOK: (n) => /^\d+$/.test(n) && +n > 0 && +n <= 65535,
+  styles: s,
+  domainTools: { NV: (d) => d.trim().toLowerCase(), Es: domainOK },
+  nameOK,
+  ipOK,
+  portOK,
+  userOK,
 };
 export function Installation({ project }) {
-  const [open, show] = useState(false);
-  const { data } = useResource('engine/capabilities');
+  const { project: current, can } = useSession();
+  const allowed =
+    current?.id === project && ['nodes.create', 'nodes.view', 'nodes.operate', 'remnawave.manage'].every(can);
+  const { data } = useResource(allowed ? 'engine/capabilities' : null);
+  const security = can('security.manage'),
+    sites = can('selfsteal.manage'),
+    viewPanels = can('remnawave.view');
+  if (!allowed || !data?.node_wizard) return null;
+  return (
+    <Launcher
+      key={project + ':' + security + ':' + sites + ':' + viewPanels}
+      project={project}
+      security={security}
+      sites={sites}
+      viewPanels={viewPanels}
+    />
+  );
+}
+function Launcher({ project, security, sites, viewPanels }) {
+  const [open, show] = useState(false),
+    [lost, revoke] = useState(false);
+  const t = useText();
   const { lang } = useI18n();
   const api = useProjectAPI(project);
-  if (!data?.node_wizard) return null;
+  const guarded = useMemo(() => {
+    const call = async (method, path, body) => {
+      try {
+        if (method === 'get') return await api.get(path, { timeout: 16000 });
+        return await api.post(path, body, { timeout: path.includes('start?') ? 90000 : 30000 });
+      } catch (e) {
+        if (denied(e)) {
+          show(false);
+          revoke(true);
+        }
+        throw e;
+      }
+    };
+    return { get: (path) => call('get', path), post: (path, body) => call('post', path, body) };
+  }, [api]);
+  if (lost)
+    return (
+      <p role="alert" className={s.warning}>
+        {t(
+          'Установка недоступна. Проверьте права и обновите список.',
+          'Installation unavailable. Check your permissions and refresh.',
+        )}
+      </p>
+    );
   return (
     <>
-      <Button onClick={() => show(true)}>Установить по SSH</Button>
+      <Button type="button" onClick={() => show(true)}>
+        {t('Установить по SSH', 'Install via SSH')}
+      </Button>
       {open && (
         <Wizard
-          ui={{ ...controls, translate: lang, api }}
+          ui={{
+            ...controls,
+            project,
+            defaults: {
+              ...defaults,
+              setup_ufw: security,
+              publish_inkdown: sites,
+              ...(!viewPanels ? { remnawave_attach_mode: 'bot_runner', use_domain: false } : {}),
+            },
+            viewPanels,
+            security,
+            sites,
+            translate: lang,
+            api: guarded,
+          }}
           onClose={() => show(false)}
           onCreated={(id) => {
             show(false);

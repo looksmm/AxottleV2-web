@@ -1,1 +1,1 @@
-export { ProjectKeys as default } from "@/components/new/workspace/embedded";
+export { ProjectKeys as default } from "@/components/new/workspace/access";

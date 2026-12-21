@@ -22,7 +22,7 @@ export const orders = [
 // Metric samples follow the 15 minute window used by Flow. The clock comes
 // from this response, even if the operator's computer is in another time zone.
 const ttl = { heartbeat: 120, service: 360, relay: 660, metrics: 900, snapshot: 180 };
-const roleNames = {
+const roleRU = {
   entry: 'Вход',
   transit: 'Выход',
   exit: 'Выход',
@@ -30,102 +30,152 @@ const roleNames = {
   relay: 'Ретранслятор',
 };
 const state = (tone, label) => ({ tone, label });
-const unknown = state('muted', 'Нет данных');
+const unknown = (t) => state('muted', t('Нет данных', 'No data'));
+export const metricLabel = (r, t) => t(r.name, { cpu: 'CPU', memory: 'RAM', disk: 'Disk' }[r.key]);
 function age(asOf, when) {
   const seconds = (Date.parse(asOf) - Date.parse(when)) / 1000;
   return !Number.isFinite(seconds) || seconds < -60 ? null : Math.max(0, Math.floor(seconds));
 }
 const recent = (elapsed, limit) => elapsed !== null && elapsed <= limit;
-export function ago(seconds) {
-  if (seconds == null) return 'Нет замера';
-  if (seconds < 60) return seconds + ' с';
-  if (seconds < 3600) return Math.floor(seconds / 60) + ' мин';
-  if (seconds < 86400) return Math.floor(seconds / 3600) + ' ч';
-  return Math.floor(seconds / 86400) + ' дн.';
+const ru = (label, _english) => label;
+export function ago(seconds, t = ru) {
+  if (seconds == null) return t('Нет замера', 'No samples');
+  if (seconds < 60) return seconds + t(' с', ' s');
+  if (seconds < 3600) return Math.floor(seconds / 60) + t(' мин', ' min');
+  if (seconds < 86400) return Math.floor(seconds / 3600) + t(' ч', ' h');
+  return Math.floor(seconds / 86400) + t(' дн.', ' d');
 }
-export function percent(value) {
+export function percent(value, t = ru) {
   if (value == null) return '—';
-  if (value > 0 && value < 0.1) return '<0,1%';
-  return value.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + '%';
+  if (value > 0 && value < 0.1) return t('<0,1%', '<0.1%');
+  return value.toLocaleString(t('ru-RU', 'en-GB'), { maximumFractionDigits: 1 }) + '%';
 }
-function loads(evidence) {
+function loads(evidence, t) {
   const m = evidence.metrics;
   const elapsed = age(evidence.as_of, m?.measured_at);
   const fresh = recent(elapsed, ttl.metrics) && recent(age(evidence.as_of, m?.received_at), ttl.metrics);
   const metrics = resources.map((r) => {
     const x = m?.[r.key];
     const value = fresh && Number.isFinite(x) && x >= 0 && x <= 100 ? x : null;
-    return { ...r, value, tone: value >= r.critical ? 'bad' : value >= r.warn ? 'warn' : '' };
+    return {
+      ...r,
+      name: metricLabel(r, t),
+      value,
+      tone: value >= r.critical ? 'bad' : value >= r.warn ? 'warn' : '',
+    };
   });
   return { elapsed, metrics, fresh };
 }
-function agentStatus(row, e) {
-  if (row.management_mode === 'unmanaged') return state('muted', 'Не управляется');
+function agentStatus(row, e, t) {
+  if (row.management_mode === 'unmanaged') return state('muted', t('Не управляется', 'Unmanaged'));
   const elapsed = age(e.as_of, e.heartbeat_at);
   if (row.agent_status === 'offline' || (row.agent_status === 'online' && elapsed > ttl.heartbeat))
-    return state('bad', 'Нет связи');
-  if (e.has_agent === false || row.agent_status === 'not_installed') return state('muted', 'Не установлен');
-  if (row.agent_status === 'online' && recent(elapsed, ttl.heartbeat)) return state('good', 'В сети');
-  return state('muted', 'Нет отчёта');
+    return state('bad', t('Нет связи', 'Offline'));
+  if (e.has_agent === false || row.agent_status === 'not_installed')
+    return state('muted', t('Не установлен', 'Not installed'));
+  if (row.agent_status === 'online' && recent(elapsed, ttl.heartbeat))
+    return state('good', t('В сети', 'Online'));
+  return state('muted', t('Нет отчёта', 'No report'));
 }
-function remnanode(e) {
+function remnanode(e, t) {
   const report = e.remnanode;
-  if (!recent(age(e.as_of, report?.at), ttl.service)) return unknown;
-  if (report.state === 'absent') return state('bad', 'Не установлен');
-  if (report.state === 'activating') return state('muted', 'Запускается');
-  if (report.state === 'active') return state('good', 'Работает');
+  if (!recent(age(e.as_of, report?.at), ttl.service)) return unknown(t);
+  if (report.state === 'absent') return state('bad', t('Не установлен', 'Not installed'));
+  if (report.state === 'activating') return state('muted', t('Запускается', 'Starting'));
+  if (report.state === 'active') return state('good', t('Работает', 'Active'));
   return ['failed', 'inactive', 'exited', 'dead', 'stopped'].includes(report.state)
-    ? state('bad', 'Остановлен')
-    : unknown;
+    ? state('bad', t('Остановлен', 'Stopped'))
+    : unknown(t);
 }
-function snapshot(row, e) {
-  if (row.remnawave_status === 'disabled') return state('muted', 'Отключена');
-  if (!recent(age(e.as_of, row.remnawave_status_updated_at), ttl.snapshot)) return unknown;
-  if (row.remnawave_status === 'connected') return state('good', 'На связи');
-  return row.remnawave_status === 'disconnected' ? state('bad', 'Нет связи') : unknown;
+function snapshot(row, e, t) {
+  if (row.remnawave_status === 'disabled') return state('muted', t('Отключена', 'Disabled'));
+  if (!recent(age(e.as_of, row.remnawave_status_updated_at), ttl.snapshot)) return unknown(t);
+  if (row.remnawave_status === 'connected') return state('good', t('На связи', 'Connected'));
+  return row.remnawave_status === 'disconnected' ? state('bad', t('Нет связи', 'Offline')) : unknown(t);
 }
-function inspect(e) {
+function inspect(e, t) {
   const r = e.relay;
-  if (!r) return unknown;
-  if (r.state === 'disabled') return state('muted', 'Отключён');
-  if (r.state !== 'verified') return state('muted', 'Настраивается');
-  if (!recent(age(e.as_of, r.checked_at), ttl.relay)) return unknown;
-  if (r.verified === true) return state('good', 'Мост доступен');
-  return r.verified === false ? state('bad', 'Сбой моста') : unknown;
+  if (!r) return unknown(t);
+  if (r.state === 'disabled') return state('muted', t('Отключён', 'Disabled'));
+  if (r.state !== 'verified') return state('muted', t('Настраивается', 'Configuring'));
+  if (!recent(age(e.as_of, r.checked_at), ttl.relay)) return unknown(t);
+  if (r.verified === true) return state('good', t('Мост доступен', 'Bridge reachable'));
+  return r.verified === false ? state('bad', t('Сбой моста', 'Bridge failed')) : unknown(t);
 }
-function diagnose(n) {
+function diagnose(n, t) {
   const { agent, rw, service, isRelay, metrics, managed, disabled, standby, missing } = n;
   const notices = [];
   const add = (tone, label, reason) => notices.push({ tone, label, reason });
   if (agent.tone === 'bad')
-    add('bad', 'Нет связи', 'Нет связи с агентом. Проверьте службу axottle-agent и связь с панелью.');
+    add(
+      'bad',
+      t('Нет связи', 'Offline'),
+      t(
+        'Нет связи с агентом. Проверьте службу axottle-agent и связь с панелью.',
+        'Check the axottle-agent service and its connection to the panel.',
+      ),
+    );
   if ((n.expectService || n.expectRelay) && service.tone === 'bad')
     add(
       'bad',
-      isRelay ? 'Сбой моста' : 'Сбой службы',
+      isRelay ? t('Сбой моста', 'Bridge failed') : t('Сбой службы', 'Service failed'),
       isRelay
-        ? 'Проверка ретранслятора не прошла. Проверьте службу и целевой мост.'
-        : 'Remnanode ' + service.label.toLowerCase() + '. Проверьте журнал контейнера и состояние входа.',
+        ? t(
+            'Проверка ретранслятора не прошла. Проверьте службу и целевой мост.',
+            'Relay check failed. Check the service and target bridge.',
+          )
+        : 'Remnanode ' +
+            service.label.toLowerCase() +
+            t(
+              '. Проверьте журнал контейнера и состояние входа.',
+              '. Check the container log and inbound status.',
+            ),
     );
-  if (!disabled && rw.tone === 'bad') add('bad', 'Сбой Remnawave', 'Remnawave потеряла связь с нодой.');
+  if (!disabled && rw.tone === 'bad')
+    add(
+      'bad',
+      t('Сбой Remnawave', 'Remnawave failed'),
+      t('Remnawave потеряла связь с нодой.', 'Remnawave lost contact with the node.'),
+    );
   for (const r of metrics)
     if (r.tone)
       add(
         r.tone,
-        r.name + ' ' + percent(r.value),
-        `${r.name} · занято ${percent(r.value)}. Порог ${r.tone === 'bad' ? r.critical : r.warn}%.`,
+        r.name + ' ' + percent(r.value, t),
+        `${r.name} · ${t('занято', 'used')} ${percent(r.value, t)}. ${t('Порог', 'Threshold')} ${r.tone === 'bad' ? r.critical : r.warn}%.`,
       );
-  if (disabled) add('muted', 'Отключена', 'Нода отключена от трафика.');
-  else if (n.draining) add('muted', 'Вывод из трафика', 'Нода выводится из трафика.');
+  if (disabled)
+    add(
+      'muted',
+      t('Отключена', 'Disabled'),
+      t('Нода отключена от трафика.', 'Traffic is disabled on this node.'),
+    );
+  else if (n.draining)
+    add(
+      'muted',
+      t('Вывод из трафика', 'Draining'),
+      t('Нода выводится из трафика.', 'Traffic on this node is draining.'),
+    );
   if (managed && agent.tone === 'muted')
-    add('muted', agent.label, 'Агент ещё не подтвердил связь с панелью.');
+    add(
+      'muted',
+      agent.label,
+      t('Агент ещё не подтвердил связь с панелью.', 'The agent has not confirmed connectivity yet.'),
+    );
   if (n.elapsed != null && !n.fresh)
-    add('muted', 'Замер устарел', 'Последний замер нагрузки устарел. Проверьте отправку метрик агентом.');
+    add(
+      'muted',
+      t('Замер устарел', 'Stale metrics'),
+      t(
+        'Последний замер нагрузки устарел. Проверьте отправку метрик агентом.',
+        'The latest sample is stale. Check agent reporting.',
+      ),
+    );
   else if (missing && agent.tone === 'good')
     add(
       'muted',
-      n.fresh ? 'Неполный замер' : 'Нет замера',
-      'Нет свежих данных по ресурсам — ' +
+      n.fresh ? t('Неполный замер', 'Partial metrics') : t('Нет замера', 'No samples'),
+      t('Нет свежих данных по ресурсам — ', 'Missing recent data for ') +
         metrics
           .filter((r) => r.value === null)
           .map((r) => r.name)
@@ -135,26 +185,55 @@ function diagnose(n) {
   if (!disabled && (n.expectRelay || n.expectService) && service.tone === 'muted')
     add(
       'muted',
-      isRelay ? 'Нет проверки' : 'Нет отчёта',
-      isRelay ? 'Нет свежей проверки моста.' : 'Нет свежего отчёта Remnanode.',
+      isRelay ? t('Нет проверки', 'No recent check') : t('Нет отчёта', 'No report'),
+      isRelay
+        ? t('Нет свежей проверки моста.', 'No recent bridge check.')
+        : t('Нет свежего отчёта Remnanode.', 'No recent Remnanode report.'),
     );
   if (!disabled && n.expectRW && rw.tone === 'muted')
-    add('muted', 'Нет проверки', 'Нет свежих данных о связи с Remnawave.');
+    add(
+      'muted',
+      t('Нет проверки', 'No recent check'),
+      t('Нет свежих данных о связи с Remnawave.', 'No recent Remnawave connectivity data.'),
+    );
   if (!notices.length && !n.agentless) {
     if (isRelay && service.tone === 'good')
-      add('good', 'Мост доступен', 'Ретранслятор прошёл проверку моста.');
+      add(
+        'good',
+        t('Мост доступен', 'Bridge reachable'),
+        t('Ретранслятор прошёл проверку моста.', 'The relay passed the bridge check.'),
+      );
     else if (!managed && agent.tone === 'muted')
       add(
         rw.tone,
         rw.label,
         rw.tone === 'good'
-          ? 'Связь подтверждена Remnawave. Замеры нагрузки от агента недоступны.'
-          : 'Агент не установлен. Нет подтверждения связи с Remnawave.',
+          ? t(
+              'Связь подтверждена Remnawave. Замеры нагрузки от агента недоступны.',
+              'Remnawave confirmed connectivity. Agent metrics are unavailable.',
+            )
+          : t(
+              'Агент не установлен. Нет подтверждения связи с Remnawave.',
+              'No agent is installed. Remnawave connectivity is unconfirmed.',
+            ),
       );
-    else if (standby) add('good', 'В резерве', 'Нода находится в резерве.');
+    else if (standby)
+      add('good', t('В резерве', 'Standby'), t('Нода находится в резерве.', 'The node is on standby.'));
     else if (!n.expectService && !n.expectRW)
-      add('good', 'Агент в сети', 'Агент отвечает. Входы Remnawave не назначены.');
-    else add('good', 'В норме', 'Последние проверки служб прошли.');
+      add(
+        'good',
+        t('Агент в сети', 'Agent online'),
+        t(
+          'Агент отвечает. Входы Remnawave не назначены.',
+          'The agent is online. No Remnawave inbounds assigned.',
+        ),
+      );
+    else
+      add(
+        'good',
+        t('В норме', 'Healthy'),
+        t('Последние проверки служб прошли.', 'Recent service checks passed.'),
+      );
   }
   const rank = { bad: 0, warn: 1, muted: 2, good: 3 };
   notices.sort((a, b) => rank[a.tone] - rank[b.tone]);
@@ -169,6 +248,7 @@ function countryLabel(code, lang) {
 }
 
 export function nodeRow(row, canViewFlows, lang = 'ru') {
+  const t = (ru, en) => (lang === 'en' ? en : ru);
   const e = row.directory || {},
     isRelay = row.node_type === 'relay';
   const managed = row.management_mode === 'axottle_managed';
@@ -178,11 +258,22 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
   const expectRelay = isRelay && !agentless;
   const links = canViewFlows && Array.isArray(row.flows) ? row.flows.filter((f) => f?.id) : [];
   const flows = [...new Map(links.map((f) => [f.id, f])).values()];
+  const roleNames = t(roleRU, {
+    entry: 'Entry',
+    transit: 'Exit',
+    exit: 'Exit',
+    utility: 'Utility',
+    relay: 'Relay',
+  });
   const roles = [...new Set(links.map((f) => roleNames[f.role]).filter(Boolean))];
   const agent = agentless
-    ? { tone: 'idle', label: 'Без агента', reason: 'Без агента по выбору владельца' }
-    : agentStatus(row, e);
-  const rw = expectRelay ? unknown : snapshot(row, e);
+    ? {
+        tone: 'idle',
+        label: t('Без агента', 'Agentless'),
+        reason: t('Без агента по выбору владельца', 'Agentless by owner choice'),
+      }
+    : agentStatus(row, e, t);
+  const rw = expectRelay ? unknown(t) : snapshot(row, e, t);
   const disabled =
     row.traffic_status === 'disabled' ||
     row.status === 'disabled' ||
@@ -192,10 +283,12 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
   const routed = flows.length > 0 || row.in_use === true;
   const expectRW = !expectRelay && Boolean(row.remnawave_node_id);
   const expectService =
-    !isRelay && managed && Boolean(expectRW || routed || (e.remnanode && e.remnanode.state !== 'absent'));
+    !isRelay &&
+    managed &&
+    Boolean(expectRW || routed || (e.remnanode && e.remnanode.state !== 'absent'));
   const relay = isRelay ? e.relay : null;
-  const service = isRelay ? inspect(observations) : remnanode(observations);
-  const { metrics, elapsed, fresh } = loads(observations);
+  const service = isRelay ? inspect(observations, t) : remnanode(observations, t);
+  const { metrics, elapsed, fresh } = loads(observations, t);
   const missing = !agentless && metrics.some((r) => r.value == null);
   const code = String(row.country_code || row.location?.country_code || '').toLowerCase();
   const name = row.display_name || row.name || row.id;
@@ -208,10 +301,18 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
     supplied ||
     code.toUpperCase() ||
     (lang === 'ru' ? 'Страна неизвестна' : 'Unknown country');
-  const role = row.node_type === 'bot_runner' ? (lang === 'en' ? 'Bots only' : 'Только боты') : isRelay
-    ? 'Ретранслятор'
-    : roles.join(' / ') ||
-      (standby ? 'Резерв' : roleNames[row.node_type] || (routed ? 'В трафике' : 'Не назначена'));
+  const role =
+    row.node_type === 'bot_runner'
+      ? lang === 'en'
+        ? 'Bots only'
+        : 'Только боты'
+      : isRelay
+        ? t('Ретранслятор', 'Relay')
+        : roles.join(' / ') ||
+          (standby
+            ? t('Резерв', 'Standby')
+            : roleNames[row.node_type] ||
+              (routed ? t('В трафике', 'Serving traffic') : t('Не назначена', 'Unassigned')));
   const n = {
     id: row.id,
     project: row.project_id,
@@ -219,7 +320,7 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
     name,
     ip: row.ip,
     domain: row.domain,
-    description: row.description,
+    description: row.notes || row.description,
     code,
     provider,
     city,
@@ -264,7 +365,7 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
   ]
     .join(' ')
     .toLocaleLowerCase('ru');
-  n.notices = diagnose(n);
+  n.notices = diagnose(n, t);
   n.status = n.notices[0] || n.agent;
   n.problem = ['bad', 'warn'].includes(n.status.tone);
   return n;

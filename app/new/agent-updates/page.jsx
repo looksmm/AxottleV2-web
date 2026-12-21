@@ -1,196 +1,276 @@
 'use client';
-import { SectionIntro } from "@/components/new/section-intro";
-import React, { useEffect, useState, useRef } from 'react';
-import { useSession } from '@/lib/state';
-import { pollVisible } from '@/components/new/operations/poll.cjs';
+import { CloudDownload, History, Server, ArrowLeft } from 'lucide-react';
+import { SectionIntro } from '@/components/new/section-intro';
+import { StatusLabel } from '@/components/new/section-nav';
+import { useSession, useText } from '@/lib/state';
 import { Button } from '@/components/new/button';
-import { Card } from '@/components/new/card';
-import { useProjectAPI } from '@/components/new/operations/host';
-
+import { useProvision, local } from '@/components/new/operations/provision';
+import { selected, active } from '@/components/new/operations/provision.cjs';
+import s from '@/components/new/operations/provision.module.css';
 export default function Page() {
   const { project, can } = useSession();
-  return project && can('nodes.view') ? (
-    <Updates key={project.id} project={project.id} edit={can('nodes.operate')} />
-  ) : (
-    <p>Выберите доступный проект</p>
-  );
+  const t = useText();
+  const edit = can('nodes.operate');
+  if (!project || !can('nodes.view'))
+    return (
+      <SectionIntro
+        art="server"
+        title={t('Обновления агентов', 'Agent updates')}
+        description={t(
+          'Выберите проект с доступом к нодам.',
+          'Select a project with permission to view nodes.',
+        )}
+      />
+    );
+  return <Updates project={project.id} key={project.id + ':' + edit} name={project.name} edit={edit} />;
 }
-function Updates({ project, edit }) {
-  const api = useProjectAPI(project);
-  const [data, set] = useState(null),
-    [error, fail] = useState(''),
-    [busy, lock] = useState(false),
-    [selected, choose] = useState([]);
-  const path = 'agent/update-rollouts';
-  const serial = useRef(0);
-  const active = data?.history.some((r) => ['canary', 'rolling'].includes(r.status));
-  async function load(background = false) {
-    const current = ++serial.current;
-    if (!background) lock(true);
-    try {
-      const [nodes, history] = await Promise.all([
-        api.get('nodes'),
-        api.get(path + (edit ? '?candidates=1' : '')),
-      ]);
-      if (current !== serial.current) return;
-      const candidates = history.candidates || {};
-      set({
-        nodes: nodes.items.filter((n) => n.management_mode !== 'agentless'),
-        history: history.items,
-        release: edit && history.target_version ? { version: history.target_version } : null,
-        candidates,
-        checked: history.checked_at,
-      });
-      choose((ids) => ids.filter((id) => candidates[id]?.eligible));
-      fail('');
-    } catch (e) {
-      if (current === serial.current) fail(e.message);
-    } finally {
-      if (current === serial.current && !background) lock(false);
-    }
-  }
-  useEffect(() => {
-    load();
-    return () => {
-      serial.current++;
-    };
-  }, [api]);
-  useEffect(() => {
-    if (!active || busy) return;
-    return pollVisible(async (first) => {
-      if (!first) await load(true);
-    }, 5000);
-  }, [active, busy, api]);
-  async function start() {
-    if (
-      active ||
-      !selected.length ||
-      busy ||
-      !confirm('Обновить агентов по очереди? При первом сбое обновление остановится.')
-    )
-      return;
-    serial.current++;
-    lock(true);
-    fail('');
-    try {
-      await api.post(path, {
-        node_ids: selected,
-        target_version: data.release.version,
-        max_parallel: 1,
-        canary_size: 1,
-        stop_on_failure: true,
-      });
-      choose([]);
-      await load();
-    } catch (e) {
-      if (e.status === 409) await load();
-      fail(e.message);
-    } finally {
-      lock(false);
-    }
-  }
+function labels(t) {
+  return {
+    missing: t('Агент отсутствует', 'No agent'),
+    offline: t('Нет связи', 'Offline'),
+    online: t('На связи', 'Online'),
+    stale: t('Нет связи более 3 минут', 'No contact in 3 minutes'),
+    unsupported: t('Версия не поддерживается', 'Unsupported version'),
+    unavailable: t('Нет подписанной сборки', 'No signed build'),
+    already_current: t('Актуальная версия', 'Up to date'),
+    registration: t('Проверьте регистрацию', 'Check registration'),
+    auto_update: t('Включено автообновление', 'Auto-update enabled'),
+    scheduled: t('Уже назначено', 'Already scheduled'),
+    unchecked: t('Нет проверки', 'Not checked'),
+    waiting: t('Ожидает', 'Waiting'),
+    in_progress: t('Устанавливается', 'Installing'),
+    succeeded: t('Готово', 'Completed'),
+    failed: t('Ошибка', 'Failed'),
+    blocked: t('Пропущено', 'Skipped'),
+    rolling: t('Основная группа', 'Rolling out'),
+    canary: t('Пробная группа', 'Canary'),
+    restored: t('Возврат к предыдущей версии', 'Previous version restored'),
+    'stopped after failure': t('Остановлено после сбоя', 'Stopped after failure'),
+    'one or more Agent updates failed': t(
+      'Не удалось обновить одного или нескольких агентов',
+      'One or more agent updates failed',
+    ),
+    'agent registration changed': t('Регистрация изменилась', 'Registration changed'),
+    'paired release changed': t('Сборка изменилась', 'Build changed'),
+    'no update confirmation within one hour': t(
+      'За час обновление не подтверждено',
+      'No confirmation after one hour',
+    ),
+  };
+}
+function Updates({ project, name, edit }) {
+  const t = useText();
+  const { data, ids, choose, busy, toggle, feedback, controls, review, ask, submit } = useProvision(
+    project,
+    'updates',
+    edit,
+  );
+  const format = labels(t);
+  const label = (k) => (Object.hasOwn(format, k) ? format[k] : t('Нет данных', 'Unknown'));
+  const eligible = data?.nodes.filter((n) => n.eligible) || [];
+  const chosen = selected(data, ids);
   return (
-    <div className="space-y-4">
-      <a className="text-sm text-[var(--axo-text-muted)]" href="/new/nodes">
-        ← Ноды
+    <div data-agent-updates="" className={s.root}>
+      <a className={s.link} href="/new/nodes">
+        <ArrowLeft size={16} aria-hidden />
+        {t('Ноды', 'Nodes')}
       </a>
-      <SectionIntro art="server" title="Обновления агентов"
-        description={data?.release ? "Доступная версия · " + data.release.version : "Проверьте доступность подписанных сборок для каждой ноды."}
-        actions={
-        <Button disabled={busy} variant="outline" onClick={() => load()}>
-          Обновить
-        </Button>
-      } />
-      {error && <p role="alert">{error}</p>}
+      <SectionIntro
+        art="server"
+        title={t('Обновления агентов', 'Agent updates')}
+        context={name}
+        description={
+          !edit
+            ? t(
+                'Только просмотр. Для обновления нужны права управления нодами.',
+                'Read only. Updating agents requires node operation permissions.',
+              )
+            : data?.version
+              ? t('Версия для установки · ', 'Target version · ') + data.version
+              : t('Подписанные сборки и история обновлений.', 'Signed builds and update history.')
+        }
+        actions={controls}
+      />
+      {feedback}
       {data && (
         <>
-          <Card className="space-y-3">
-            {edit && (
-              <p className="break-words font-semibold">
-                {data.release
-                  ? 'Версия для установки · ' + data.release.version
-                  : 'Подписанная версия агента недоступна'}
+          <section className={s.card}>
+            <header className={s.line}>
+              <h2 className={s.heading}>
+                <Server size={19} aria-hidden />
+                {t('Ноды проекта', 'Project nodes')} · {data.nodes.length}
+              </h2>
+              {data.checked && (
+                <small>
+                  {t('Проверено', 'Checked')} · <time dateTime={data.checked}>{local(data.checked, t)}</time>
+                </small>
+              )}
+            </header>
+            {edit && !data.version && (
+              <div className={s.warning}>
+                {t('Подписанная версия агента недоступна', 'No signed agent build available')}
+              </div>
+            )}
+            {data.live && (
+              <div className={s.note} role="status">
+                {t(
+                  'Идёт обновление. Состояние очереди обновляется каждые 5 секунд.',
+                  'Update in progress. This queue refreshes every 5 seconds.',
+                )}
+              </div>
+            )}
+            {!data.nodes.length ? (
+              <p>
+                {t(
+                  'Нет нод для обновления. Ноды в режиме «Без агента» исключены.',
+                  'No nodes available. Agentless nodes are excluded.',
+                )}
               </p>
+            ) : (
+              <div className={s.options}>
+                {data.nodes.map((n) => {
+                  const state = edit
+                    ? n.eligible
+                      ? t('Готов к обновлению', 'Ready to update')
+                      : label(n.reason)
+                    : label(n.agent_status === 'not_installed' ? 'missing' : n.agent_status);
+                  return (
+                    <label className={s.select} key={n.id} data-agent-id={n.id}>
+                      {edit && (
+                        <input
+                          type="checkbox"
+                          checked={ids.includes(n.id)}
+                          disabled={busy || !!review || !data.ready || !n.eligible}
+                          onChange={(e) => toggle(n.id, e.target.checked)}
+                        />
+                      )}
+                      <span>
+                        <strong>{n.name}</strong>
+                        <small>{n.agent_version || t('Версия неизвестна', 'Unknown version')}</small>
+                        <span className={n.eligible || n.reason === 'already_current' ? s.ok : s.detail}>
+                          {state}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
             )}
-            {data.nodes.map((n) => (
-              <label key={n.id} className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  disabled={!data.release || busy || active || !data.candidates[n.id]?.eligible}
-                  checked={selected.includes(n.id)}
-                  onChange={(e) =>
-                    choose(e.target.checked ? [...selected, n.id] : selected.filter((x) => x !== n.id))
-                  }
-                />
-                <span className="min-w-0 break-words">
-                  <span className="block font-medium">{n.name}</span>
-                  <span className="block text-sm text-[var(--axo-text-muted)]">
-                    {agentDetails(n, data.candidates[n.id])}
-                  </span>
-                </span>
-              </label>
-            ))}
-            {data.release && (
-              <Button disabled={busy || active || !selected.length} onClick={start}>
-                Обновить выбранных ({selected.length})
-              </Button>
-            )}
-          </Card>
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="font-semibold">История</h2>
-            {data.checked && (
-              <small className="text-[var(--axo-text-muted)]">
-                Последняя проверка · {new Date(data.checked).toLocaleTimeString('ru-RU')}
-              </small>
-            )}
-          </div>
-          {!data.history.length && <p>Обновлений пока нет.</p>}
-          {data.history.map((r) => (
-            <Card key={r.id} className="break-words">
-              {r.target_version} · {statusText(r.status)} · {new Date(r.created_at).toLocaleString()}
-              {r.error_message && <p role="alert">{statusText(r.error_message)}</p>}
-              {r.nodes?.map((n) => (
-                <p key={n.node_id}>
-                  {n.ordinal}. {n.node_name} · {n.phase === 'canary' ? 'Пробная группа' : 'Очередь'} ·{' '}
-                  {statusText(n.status)}
-                  {n.reason && ' · ' + statusText(n.reason)}
-                </p>
+            {edit &&
+              data.ready &&
+              !!eligible.length &&
+              (!review ? (
+                <div className={s.line}>
+                  <Button
+                    type="button"
+                    disabled={busy}
+                    variant="outline"
+                    onClick={() => choose(ids.length === eligible.length ? [] : eligible.map((n) => n.id))}
+                  >
+                    {ids.length === eligible.length
+                      ? t('Снять выбор', 'Clear selection')
+                      : t('Выбрать доступные', 'Select eligible')}
+                  </Button>
+                  <Button
+                    type="button"
+                    leftIcon={<CloudDownload size={17} aria-hidden />}
+                    disabled={busy || !chosen.length}
+                    onClick={() => ask('update')}
+                  >
+                    {t('Обновить выбранных', 'Update selected')} ({chosen.length})
+                  </Button>
+                </div>
+              ) : (
+                <div className={s.confirm} data-rollout-confirm="">
+                  <strong>
+                    {t('Установить версию ', 'Install version ')}
+                    {data.version}?
+                  </strong>
+                  <p>
+                    {t(
+                      'Сначала обновится первый агент. После подтверждения остальные пойдут по очереди. При первом сбое процесс остановится.',
+                      'The first agent updates as a canary. After confirmation, the rest update in order. The first failure stops the rollout.',
+                    )}
+                  </p>
+                  <ol>
+                    {chosen.map((n) => (
+                      <li key={n.id}>{n.name}</li>
+                    ))}
+                  </ol>
+                  <div className={s.buttons}>
+                    <Button type="button" variant="outline" disabled={busy} onClick={() => ask(null)}>
+                      {t('Назад', 'Back')}
+                    </Button>
+                    <Button type="button" loading={busy} onClick={() => void submit()}>
+                      {t('Начать обновление', 'Start update')}
+                    </Button>
+                  </div>
+                </div>
               ))}
-            </Card>
-          ))}
+          </section>
+          <section className={s.card}>
+            <h2 className={s.heading}>
+              <History size={19} aria-hidden />
+              {t('История', 'History')}
+            </h2>
+            {!data.history.length && <p>{t('Обновлений пока нет.', 'No updates yet.')}</p>}
+            {data.history.map((r) => (
+              <article className={s.group} data-rollout-id={r.id} key={r.id}>
+                <div className={s.line}>
+                  <div>
+                    <strong>{r.target_version}</strong>
+                    <small>
+                      <time dateTime={r.created_at}>{local(r.created_at, t)}</time>
+                    </small>
+                  </div>
+                  <StatusLabel
+                    tone={
+                      r.status === 'succeeded'
+                        ? 'ok'
+                        : active(r)
+                          ? 'warn'
+                          : r.status === 'failed'
+                            ? 'crit'
+                            : 'muted'
+                    }
+                  >
+                    {label(r.status)}
+                  </StatusLabel>
+                </div>
+                {r.error_message && (
+                  <div className={s.warning}>
+                    {Object.hasOwn(format, r.error_message)
+                      ? label(r.error_message)
+                      : t('Проверьте журнал ноды.', 'Check the node log.')}
+                  </div>
+                )}
+                {!!r.nodes?.length && (
+                  <details open={active(r)}>
+                    <summary>
+                      {t('Ноды', 'Nodes')} · {r.nodes.filter((n) => n.status === 'succeeded').length} /{' '}
+                      {r.nodes.length}
+                    </summary>
+                    {r.nodes.map((n) => (
+                      <div className={s.row} key={n.node_id}>
+                        <div>
+                          <strong>
+                            {n.ordinal}. {n.node_name || n.node_id}
+                          </strong>
+                          <small>{n.phase === 'canary' ? label('canary') : t('Очередь', 'Queue')}</small>
+                        </div>
+                        <div>
+                          {label(n.status)}
+                          {n.reason && <small>{label(n.reason)}</small>}
+                        </div>
+                      </div>
+                    ))}
+                  </details>
+                )}
+              </article>
+            ))}
+          </section>
         </>
       )}
     </div>
-  );
-}
-
-function agentDetails(node, candidate) {
-  const status = candidate?.agent_status || node.agent_status;
-  if (candidate?.reason === 'missing' || (!candidate && status === 'not_installed'))
-    return 'Агент отсутствует';
-  const label =
-    candidate?.message ||
-    (status === 'online' ? 'В сети' : status === 'offline' ? 'Нет связи' : 'Нет данных');
-  const version = candidate ? candidate.version : node.agent_version;
-  return version ? label + ' · ' + version : label;
-}
-
-function statusText(value) {
-  return (
-    {
-      waiting: 'Ожидает',
-      in_progress: 'Устанавливается',
-      succeeded: 'Готово',
-      failed: 'Ошибка',
-      blocked: 'Пропущено',
-      rolling: 'Основная группа',
-      canary: 'Пробная группа',
-      'stopped after failure': 'Остановлено после сбоя',
-      'one or more Agent updates failed': 'Не удалось обновить одного или нескольких агентов',
-      'agent registration changed': 'Регистрация агента изменилась',
-      'paired release changed': 'Сборка изменилась',
-      restored: 'Возврат к предыдущей версии',
-      'no update confirmation within one hour': 'За час обновление не подтверждено',
-    }[value] || value
   );
 }

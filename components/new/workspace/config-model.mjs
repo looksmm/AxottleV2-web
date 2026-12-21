@@ -68,7 +68,8 @@ export function result(cell) {
   return [level, cellLabels[code] || (metric(cell) !== '—' ? metric(cell) : 'Норма')];
 }
 export function memberState(m) {
-  if (m.management_mode === 'agentless') return ['muted', 'Без агента'];
+  if (m.management_mode === 'agentless' || m.agent_status === 'agentless') return ['muted', 'Без агента'];
+  if (m.online == null) return ['muted', 'Нет замера'];
   if (!m.online) return ['warn', 'Агент не в сети'];
   if (m.service === 'inactive') return ['crit', 'Служба остановлена'];
   const ports = m.inlets || [];
@@ -80,9 +81,19 @@ export function memberState(m) {
 export function poolMemberState(m) {
   if (!m.enabled) return ['muted', 'Выключен'];
   if (m.drained) return ['muted', 'Выведен'];
-  if (m.agent_status === 'agentless') return ['muted', 'Без агента'];
+  if (m.agent_status === 'agentless' || m.management_mode === 'agentless') return ['muted', 'Без агента'];
+  if (!m.agent_status || m.agent_status === 'unknown') return ['muted', 'Нет замера'];
   return m.agent_status === 'online' ? ['ok', 'В сети'] : ['warn', 'Нет связи'];
 }
+export function coverage(values) {
+  const active = values.filter(([, status]) => !['Без агента', 'Выключен', 'Выведен'].includes(status));
+  return active.length
+    ? active.filter(([tone]) => tone === 'ok').length + ' / ' + active.length
+    : values.some(([, status]) => status === 'Без агента')
+      ? 'Без агента'
+      : '—';
+}
+
 function state(flow, ready, cells, members) {
   const { applied, observed } = flow.state || {};
   if (
@@ -95,7 +106,10 @@ function state(flow, ready, cells, members) {
   if (applied?.transition === 'applying') return ['muted', 'Применяется'];
   if (!flow.active_version_id) return ['muted', 'Черновик'];
   const fresh = observed?.freshness === 'fresh';
-  if ((fresh && observed.status === 'critical') || cells?.tunnel?.status === 'critical')
+  if (
+    (fresh && observed.status === 'critical') ||
+    (cells?.tunnel?.status === 'critical' && cells.tunnel.freshness !== 'stale')
+  )
     return ['crit', 'Сбой'];
   for (const key of ['capacity', 'certificates', 'regional_reachability', 'resilience']) {
     const c = cells?.[key];
@@ -105,8 +119,11 @@ function state(flow, ready, cells, members) {
   if (
     (fresh && observed.status === 'degraded') ||
     members.some((m) => ['warn', 'crit'].includes(memberState(m)[0])) ||
-    [cells?.deployment, cells?.config, cells?.latency, cells?.tunnel, cells?.pool_eligibility].some(
-      (c) => c?.status === 'critical' || (c?.status === 'warning' && c?.code === 'tunnel_partial'),
+    [cells?.deployment, cells?.config].some((c) => c?.status === 'critical') ||
+    [cells?.latency, cells?.tunnel, cells?.pool_eligibility].some(
+      (c) =>
+        c?.freshness !== 'stale' &&
+        (c?.status === 'critical' || (c?.status === 'warning' && c?.code === 'tunnel_partial')),
     )
   )
     return ['warn', 'Есть сбой'];
@@ -148,7 +165,7 @@ export function directory(
         : expired
           ? { ...raw, tunnel: stale, latency: stale }
           : raw;
-      const members = ready?.members || [];
+      const members = Array.isArray(ready?.members) ? ready.members : [];
       const item = {
         ...flow,
         ready,
@@ -199,9 +216,11 @@ export function findRows(rows, query) {
     ? rows.filter((row) =>
         [
           row.name,
-          ...row.members.flatMap((m) => [m.node_name, m.relay_name]),
+          row.id,
+          row.description,
+          ...row.members.flatMap((m) => [m.node_name, m.relay_name, m.node_id]),
           ...row.links.map((l) => l.name),
-        ].some((s) => s?.toLowerCase().includes(q)),
+        ].some((s) => typeof s === 'string' && s.toLowerCase().includes(q)),
       )
     : rows;
 }
@@ -228,7 +247,11 @@ export function traceLabel({ timing, node_source } = {}) {
   if (node_source === 'entry_fallback') parts.push('Привязка по входу');
   if (timing?.entry_family === 'ipv4') parts.push('Вход IPv4');
   if (timing?.entry_family === 'ipv6') parts.push('Вход IPv6');
-  for (const [phase, label] of [['connect', 'Локальный Xray'], ['tls', 'TLS в туннеле'], ['response', 'Ответ']]) {
+  for (const [phase, label] of [
+    ['connect', 'Локальный Xray'],
+    ['tls', 'TLS в туннеле'],
+    ['response', 'Ответ'],
+  ]) {
     const ms = timing?.[phase + '_ms'];
     if (Number.isSafeInteger(ms) && ms >= 0)
       parts.push(label + ' ' + ms + ' мс' + (timing.phase === phase ? ' (обрыв)' : ''));
@@ -240,4 +263,60 @@ export function siteLabel(status) {
   if (status === -1) return 'Главная страница не ответила по HTTPS';
   if (!Number.isInteger(status) || status < 100 || status > 599) return '';
   return 'Главная страница · HEAD / · HTTP ' + status;
+}
+
+const optionalRows = (items, valid = () => true) =>
+  items == null ||
+  (Array.isArray(items) && items.every((item) => item && typeof item === 'object' && valid(item)));
+
+export function validReadings(data, project, field) {
+  const values = data?.[field];
+  const key = field === 'flows' ? 'id' : 'flow_id';
+  return (
+    Array.isArray(values) &&
+    (!data.project_id || data.project_id === project) &&
+    values.every(
+      (item) =>
+        typeof item?.[key] === 'string' &&
+        item[key] &&
+        (!item.project_id || item.project_id === project) &&
+        optionalRows(item.tunnel?.checks) &&
+        optionalRows(item.members, (member) =>
+          optionalRows(member.inlets, (inlet) => typeof inlet.protocol === 'string'),
+        ),
+    ) &&
+    new Set(values.map((item) => item[key])).size === values.length
+  );
+}
+
+export function validCatalog(data, project) {
+  return (
+    Array.isArray(data?.items) &&
+    (!data.project_id || data.project_id === project) &&
+    data.items.every(
+      (x) =>
+        x?.project_id === project &&
+        typeof x.id === 'string' &&
+        x.id &&
+        typeof x.name === 'string' &&
+        optionalRows(x.members) &&
+        optionalRows(x.flow_links),
+    ) &&
+    new Set(data.items.map((x) => x.id)).size === data.items.length
+  );
+}
+
+export function selection(saved, target) {
+  if (target) return { query: '', chip: 'Все', selected: target };
+  return {
+    query: typeof saved?.query === 'string' ? saved.query : '',
+    chip: Object.hasOwn(filters, saved?.chip) ? saved.chip : 'Все',
+    selected: typeof saved?.selected === 'string' ? saved.selected : '',
+  };
+}
+
+export function routeHistory(data, id) {
+  if (data?.connection_unit_id !== id || !Array.isArray(data.probes) || !optionalRows(data.probes))
+    return null;
+  return data.probes.filter((item) => typeof item.details?.path === 'string' && item.details.path);
 }

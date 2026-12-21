@@ -1,4 +1,5 @@
 'use strict';
+const { managed, uncertain, sourcesOK } = require('./provision.cjs');
 function installation(form, domain, fingerprint, active) {
   const attach = form.remnawave_attach_mode === 'attach_existing';
   const bot = form.remnawave_attach_mode === 'bot_runner';
@@ -137,6 +138,11 @@ function Wizard({ onClose, onCreated, ui }) {
     [listError, setListError] = useState(false);
   const sending = useRef(false);
   const [progress, setProgress] = useState('');
+  const [unconfirmed, freeze] = useState(false);
+  const permissions = { sites: ui.sites !== false, security: ui.security !== false };
+  const viewPanels = ui.viewPanels !== false;
+  const cdnAllowed = permissions.sites && permissions.security && viewPanels;
+  const styles = ui.styles || {};
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -214,6 +220,7 @@ function Wizard({ onClose, onCreated, ui }) {
       /^Shadowsocks_[0-9]+$/.test(profile.inbounds[0].tag) &&
       String(profile.inbounds[0].type).toLowerCase() === 'shadowsocks');
   const siteAvailable =
+    permissions.sites &&
     create &&
     !cdn &&
     issue &&
@@ -225,9 +232,40 @@ function Wizard({ onClose, onCreated, ui }) {
         Number(i.port) === 443 &&
         !['hysteria', 'hysteria2', 'hy2', 'tuic', 'wireguard'].includes(String(i.type).toLowerCase()),
     );
-  const message = (e) => e?.message || String(e || t('Не удалось выполнить запрос.', 'Request failed.'));
+  const message = (e) =>
+    ({
+      400: t('Проверьте адреса, порты и настройки ноды.', 'Check node addresses, ports and settings.'),
+      401: t('Сессия истекла. Войдите повторно.', 'Session expired. Sign in again.'),
+      403: t('Права на установку отозваны.', 'Installation access revoked.'),
+      409: t(
+        'Состояние ноды изменилось. Сверьте его с карточкой.',
+        'The node changed. Check its current state.',
+      ),
+      422: t(
+        'Проверьте доступ по SSH, отпечаток ключа и состояние сервера.',
+        'Check SSH access, host key fingerprint and server state.',
+      ),
+      429: t(
+        'Другие установки ещё выполняются. Повторите позже.',
+        'Other installations are running. Retry later.',
+      ),
+    })[e?.status] ||
+    t(
+      'Панель не ответила или прислала неполные данные.',
+      'The panel is unavailable or returned incomplete data.',
+    );
   const setForm = (value) => {
     let next = typeof value === 'function' ? value(form) : value;
+    if (next.ssh_auth_mode !== form.ssh_auth_mode) next = { ...next, ssh_password: '', ssh_key: '' };
+    if (next.connection_id !== conn)
+      next = {
+        ...next,
+        api_sources: undefined,
+        remnawave_node_id: '',
+        relay_target_id: '',
+        config_profile_uuid: '@primary',
+      };
+    if (!permissions.security) next = { ...next, setup_ufw: false, allow_ufw_inbounds: false };
     if (
       next.connection_id !== conn ||
       next.setup_ufw !== form.setup_ufw ||
@@ -255,6 +293,7 @@ function Wizard({ onClose, onCreated, ui }) {
     fail('');
   };
   useEffect(() => {
+    if (!viewPanels) return;
     let live = true;
     api
       .get('/api/v1/remnawave/connections')
@@ -277,7 +316,7 @@ function Wizard({ onClose, onCreated, ui }) {
   const [sources, sourceState] = useState('idle'),
     [sourceTry, retrySources] = useState(0);
   useEffect(() => {
-    if (!conn || !create) {
+    if (!conn || !create || !permissions.security) {
       sourceState('idle');
       return;
     }
@@ -314,7 +353,7 @@ function Wizard({ onClose, onCreated, ui }) {
       api
         .post(base + 'relay-targets', { connection_id: conn })
         .then((data) => {
-          if (live) save({ id: conn, targets: data.targets || [] });
+          if (live) save({ id: conn, targets: (data.targets || []).filter((n) => managed(n, ui.project)) });
         })
         .catch((e) => {
           if (live) {
@@ -377,13 +416,14 @@ function Wizard({ onClose, onCreated, ui }) {
   }, [step, domain, ip, revision]);
   useEffect(() => {
     let live = true;
+    if (!viewPanels) return;
     setListError(false);
     api
       .post(base + 'standby', {})
       .then((r) => {
         if (live) {
-          setStandby(r.nodes || []);
-          setUnfinished(r.resumable || []);
+          setStandby((r.nodes || []).filter((n) => managed(n, ui.project)));
+          setUnfinished((r.resumable || []).filter((n) => managed(n, ui.project)));
           setRetryID(null);
         }
       })
@@ -395,7 +435,15 @@ function Wizard({ onClose, onCreated, ui }) {
     };
   }, [again]);
   async function retryInstall(n) {
-    if (!n.online || sending.current || busy || retryID !== n.failed_task_id) return;
+    if (
+      !managed(n, ui.project) ||
+      unconfirmed ||
+      !n.online ||
+      sending.current ||
+      busy ||
+      retryID !== n.failed_task_id
+    )
+      return;
     sending.current = true;
     lock(true);
     fail('');
@@ -404,19 +452,24 @@ function Wizard({ onClose, onCreated, ui }) {
         recipe_id: n.recipe_id,
         failed_task_id: n.failed_task_id,
       });
+      if (!mounted.current) return;
       if (result?.id !== n.id || result.recipe_id !== n.recipe_id)
         throw Error(t('Проверьте журнал ноды.', 'Check the node log.'));
       onCreated(n.id);
       onClose();
     } catch (e) {
-      fail(message(e));
+      if (!mounted.current) return;
+      if (uncertain(e)) freeze(true);
+      else {
+        fail(message(e));
+        reload((v) => v + 1);
+      }
       lock(false);
       sending.current = false;
-      reload((v) => v + 1);
     }
   }
   function register(n) {
-    if (!n.online || busy) return;
+    if (!managed(n, ui.project) || unconfirmed || !n.online || busy) return;
     setResume(n);
     setForm({
       ...ui.defaults,
@@ -442,7 +495,8 @@ function Wizard({ onClose, onCreated, ui }) {
     showKey(null);
     try {
       const r = await api.post(base + 'host-key', { ip, ssh_port: port, ssh_user: user });
-      if (!r?.fingerprint) throw Error(t('Сервер не предоставил ключ.', 'No host key.'));
+      if (typeof r?.fingerprint !== 'string' || !r.fingerprint.trim())
+        throw Error(t('Сервер не предоставил ключ.', 'No host key.'));
       showKey({ fingerprint: r.fingerprint, ip, port, user });
     } catch (e) {
       fail(message(e));
@@ -456,7 +510,7 @@ function Wizard({ onClose, onCreated, ui }) {
       'name',
       t('Как назовём ноду?', 'Name your node'),
       t('От 3 до 30 символов.', '3 to 30 characters.'),
-      ui.nameOK(form.name) && form.name.trim().length >= 3 && form.name.trim().length <= 30,
+      ui.nameOK(form.name) && (!cdn || cdnAllowed),
     ],
     [
       'access',
@@ -464,7 +518,7 @@ function Wizard({ onClose, onCreated, ui }) {
       t('Вход по SSH понадобится только для установки.', 'SSH is used for installation only.'),
       ui.ipOK(ip) &&
         (!cdn || (!ip.includes(':') && ![80, 443, 9003, 1234].includes(port))) &&
-        user &&
+        ui.userOK(user) &&
         ui.portOK(form.ssh_port) &&
         (form.ssh_auth_mode === 'key' ? form.ssh_key.trim() : form.ssh_password),
     ],
@@ -550,8 +604,10 @@ function Wizard({ onClose, onCreated, ui }) {
       t('Проверим перед запуском', 'Review installation'),
       t('Этапы установки появятся в журнале ноды.', 'Follow progress in the node log.'),
       !create ||
-        !!form.api_sources?.trim() ||
-        (!cdn && (form.setup_ufw === false || form.confirmOpenAPI === true)),
+        (form.setup_ufw === false && !cdn) ||
+        (sourcesOK(form.ssh_sources) &&
+          sourcesOK(form.api_sources) &&
+          (!!form.api_sources?.trim() || (!cdn && form.confirmOpenAPI === true))),
     ],
   ].filter(([id]) =>
     bot
@@ -563,15 +619,23 @@ function Wizard({ onClose, onCreated, ui }) {
   const index = steps.findIndex((s) => s[0] === step);
   const valid = steps.every((s) => s[3]);
   function move(i) {
-    if (busy || i < 0 || i >= steps.length || (i > index && !steps.slice(0, i).every((s) => s[3]))) return;
+    if (
+      busy ||
+      unconfirmed ||
+      i < 0 ||
+      i >= steps.length ||
+      (i > index && !steps.slice(0, i).every((s) => s[3]))
+    )
+      return;
     fail('');
     go(steps[i][0]);
   }
   async function start() {
-    if (sending.current || step !== 'review' || !valid) return;
+    if (unconfirmed || sending.current || step !== 'review' || !valid) return;
     sending.current = true;
     lock(true);
     fail('');
+    let hasTicket = false;
     try {
       const initial = resume
         ? await api.post(base + 'register', {
@@ -593,6 +657,7 @@ function Wizard({ onClose, onCreated, ui }) {
               active,
             ),
           );
+      hasTicket = !!initial?.ticket;
       const response = await waitForLogin(
         api,
         base,
@@ -616,14 +681,10 @@ function Wizard({ onClose, onCreated, ui }) {
     } catch (e) {
       if (!mounted.current) return;
       setProgress('');
-      fail(
-        e.status
-          ? message(e)
-          : t(
-              'Ответ панели не получен. Перед повторным запуском проверьте список нод.',
-              'No response from the panel. Check the node list before starting again.',
-            ),
-      );
+      if (uncertain(e) || (hasTicket && e.status === 404)) {
+        freeze(true);
+        set((f) => ({ ...f, ssh_password: '', ssh_key: '' }));
+      } else fail(message(e));
       lock(false);
       sending.current = false;
     }
@@ -640,7 +701,7 @@ function Wizard({ onClose, onCreated, ui }) {
       },
       text,
     );
-  const stack = (...parts) => h('div', { className: 'space-y-4' }, ...parts);
+  const stack = (...parts) => h('div', { 'data-install-stack': '' }, ...parts);
   const mono = (text) =>
     h(
       'div',
@@ -653,7 +714,7 @@ function Wizard({ onClose, onCreated, ui }) {
   const check = (title, checked, change, key) =>
     h(
       'label',
-      { key, className: 'flex items-center gap-2 text-sm' },
+      { key, 'data-install-check': '' },
       h('input', { type: 'checkbox', checked, onChange: (e) => change(e.target.checked) }),
       title,
     );
@@ -755,72 +816,100 @@ function Wizard({ onClose, onCreated, ui }) {
             retry,
           ),
         h(Name, input),
-        h(Choice, {
-          title: t('Обычная нода', 'Standard node'),
-          selected: !relay && !cdn && !bot,
-          hint: t('Remnanode и профили Remnawave', 'Remnanode and Remnawave profiles'),
-          onSelect: () => {
-            if (relay || cdn || bot)
+        h(
+          'div',
+          { className: styles.choices },
+          h(Choice, {
+            mode: 'standard',
+            disabled: !viewPanels,
+            title: t('Обычная нода', 'Standard node'),
+            selected: !relay && !cdn && !bot,
+            hint: t(
+              'Агент Axottle и Remnanode с профилем Remnawave.',
+              'Axottle agent and Remnanode with a Remnawave profile.',
+            ),
+            onSelect: () => {
+              if (relay || cdn || bot)
+                setForm({
+                  ...form,
+                  cdn: false,
+                  remnawave_attach_mode: 'create_new',
+                  use_domain: ui.defaults.use_domain,
+                  node_port: ui.defaults.node_port,
+                  publish_inkdown: ui.defaults.publish_inkdown,
+                });
+            },
+          }),
+          h(Choice, {
+            mode: 'bots',
+            title: t('Только боты', 'Bots only'),
+            selected: bot,
+            hint: t(
+              'Агент Axottle и боты франшиз. Без Docker, Remnanode и настройки VPN.',
+              'Franchise bots and Axottle agent only.',
+            ),
+            onSelect: () =>
+              setForm({ ...form, remnawave_attach_mode: 'bot_runner', cdn: false, use_domain: false }),
+          }),
+          h(Choice, {
+            mode: 'cdn',
+            disabled: !cdnAllowed,
+            title: 'Yandex Cloud CDN',
+            selected: !!cdn,
+            hint: t(
+              'Nginx с HTTPS и локальный XHTTP. Выходы выберете в Flow.',
+              'HTTPS origin and local XHTTP. Choose pools in Flow.',
+            ),
+            onSelect: () =>
               setForm({
                 ...form,
-                cdn: false,
+                cdn: true,
+                use_domain: true,
+                cert_mode: 'auto_issue',
+                dns_mode: 'manual',
+                standby: false,
+                setup_ufw: true,
+                publish_inkdown: false,
                 remnawave_attach_mode: 'create_new',
-                use_domain: ui.defaults.use_domain,
-                node_port: ui.defaults.node_port,
-                publish_inkdown: ui.defaults.publish_inkdown,
-              });
-          },
-        }),
-        h(Choice, {
-          title: t('Только боты', 'Bots only'),
-          selected: bot,
-          hint: t(
-            'Агент Axottle и боты франшиз. Без Docker, Remnanode и настройки VPN.',
-            'Franchise bots and Axottle agent only.',
-          ),
-          onSelect: () =>
-            setForm({ ...form, remnawave_attach_mode: 'bot_runner', cdn: false, use_domain: false }),
-        }),
-        h(Choice, {
-          title: 'Yandex Cloud CDN',
-          selected: !!cdn,
-          hint: t(
-            'Nginx с HTTPS и локальный XHTTP. Выходы выберете в Flow.',
-            'HTTPS origin and local XHTTP. Choose pools in Flow.',
-          ),
-          onSelect: () =>
-            setForm({
-              ...form,
-              cdn: true,
-              use_domain: true,
-              cert_mode: 'auto_issue',
-              dns_mode: 'manual',
-              standby: false,
-              setup_ufw: true,
-              publish_inkdown: false,
-              remnawave_attach_mode: 'create_new',
-              config_profile_uuid: '@primary',
-              node_port: '2222',
-            }),
-        }),
-        h(Choice, {
-          title: t('TCP-ретранслятор', 'TCP relay'),
-          selected: relay,
-          hint: t(
-            'Nginx Stream или systemd. Без Docker и Remnanode.',
-            'Nginx Stream or systemd. No Docker or Remnanode.',
-          ),
-          onSelect: () =>
-            setForm({
-              ...form,
-              remnawave_attach_mode: 'relay',
-              cdn: false,
-              use_domain: false,
-              relay_backend: form.relay_backend || 'nginx',
-              relay_port: form.relay_port || 443,
-              relay_limit: form.relay_limit || 256,
-            }),
-        }),
+                config_profile_uuid: '@primary',
+                node_port: '2222',
+              }),
+          }),
+          h(Choice, {
+            mode: 'relay',
+            disabled: !viewPanels,
+            title: t('TCP-ретранслятор', 'TCP relay'),
+            selected: relay,
+            hint: t(
+              'Агент Axottle и Nginx Stream или systemd. Docker не нужен.',
+              'Axottle agent with Nginx Stream or systemd. No Docker required.',
+            ),
+            onSelect: () =>
+              setForm({
+                ...form,
+                remnawave_attach_mode: 'relay',
+                cdn: false,
+                use_domain: false,
+                relay_backend: form.relay_backend || 'nginx',
+                relay_port: form.relay_port || 443,
+                relay_limit: form.relay_limit || 256,
+              }),
+          }),
+        ),
+        !viewPanels
+          ? note(
+              t(
+                'Без права просмотра Remnawave доступен только сервер для ботов.',
+                'Only bot servers are available without permission to view Remnawave.',
+              ),
+            )
+          : !cdnAllowed &&
+              note(
+                t(
+                  'Для CDN нужны права управления защитой и сайтами.',
+                  'CDN requires permissions to manage security and websites.',
+                ),
+              ),
       );
       break;
     case 'access':
@@ -897,7 +986,7 @@ function Wizard({ onClose, onCreated, ui }) {
               label,
               h('input', {
                 type: 'number',
-                className: 'axo-input',
+                'data-install-input': '',
                 value: form[k],
                 onChange: (e) => setForm({ ...form, [k]: e.target.value }),
               }),
@@ -922,7 +1011,8 @@ function Wizard({ onClose, onCreated, ui }) {
         break;
       }
       body = stack(
-        connections?.length > 1 &&
+        cdn &&
+          connections?.length > 1 &&
           h(Select, {
             ariaLabel: 'Remnawave',
             value: conn,
@@ -1214,7 +1304,8 @@ function Wizard({ onClose, onCreated, ui }) {
               'Before starting the agent, check system tools and install missing packages using APT or DNF.',
             ),
           ),
-        resume &&
+        permissions.security &&
+          resume &&
           !automatic &&
           check(
             t(
@@ -1224,7 +1315,16 @@ function Wizard({ onClose, onCreated, ui }) {
             !!form.allow_ufw_inbounds,
             (value) => setForm({ ...form, allow_ufw_inbounds: value }),
           ),
-        create &&
+        !permissions.security &&
+          create &&
+          note(
+            t(
+              'Мастер не изменит UFW. Для настройки нужны права управления защитой.',
+              'UFW will remain unchanged. Configuration requires security management permissions.',
+            ),
+          ),
+        permissions.security &&
+          create &&
           !cdn &&
           check(
             t('Настроить UFW при установке', 'Set up UFW during installation'),
@@ -1299,13 +1399,23 @@ function Wizard({ onClose, onCreated, ui }) {
                 { key: k, className: 'flex flex-col gap-2' },
                 i ? 'SSH' : 'Remnanode API',
                 h('input', {
-                  className: 'axo-input',
+                  'data-install-input': '',
                   value: form[k] || '',
                   placeholder: 'IPv4, IPv6',
                   onChange: (e) => setForm({ ...form, [k]: e.target.value }),
                 }),
               ),
             ),
+          ),
+        create &&
+          form.setup_ufw !== false &&
+          (!sourcesOK(form.api_sources) || !sourcesOK(form.ssh_sources)) &&
+          note(
+            t(
+              'Укажите до 16 отдельных IP-адресов для каждого порта.',
+              'Enter up to 16 individual IP addresses per port.',
+            ),
+            'alert',
           ),
         siteAvailable &&
           check(
@@ -1351,23 +1461,27 @@ function Wizard({ onClose, onCreated, ui }) {
       steps: steps.map(([id, label, hint]) => ({ id, label, heading: label, hint })),
       step,
       onStep: (id) => move(steps.findIndex((s) => s[0] === id)),
-      footer: h(
-        'div',
-        { className: 'flex w-full items-center justify-end gap-2' },
-        btn(index ? t('Назад', 'Back') : t('Отмена', 'Cancel'), () => (index ? move(index - 1) : onClose())),
-        step === 'review'
-          ? btn(
-              busy
-                ? t('Подключаемся…', 'Connecting…')
-                : resume
-                  ? t('Зарегистрировать ноду', 'Register node')
-                  : t('Запустить установку', 'Start installation'),
-              start,
-              !valid,
-              'primary',
-            )
-          : btn(t('Продолжить', 'Continue'), () => move(index + 1), !steps[index][3], 'primary'),
-      ),
+      footer: unconfirmed
+        ? btn(t('Закрыть', 'Close'), onClose)
+        : h(
+            'div',
+            { className: styles.footer, 'data-final': step === 'review' },
+            btn(index ? t('Назад', 'Back') : t('Отмена', 'Cancel'), () =>
+              index ? move(index - 1) : onClose(),
+            ),
+            step === 'review'
+              ? btn(
+                  busy
+                    ? t('Подключаемся…', 'Connecting…')
+                    : resume
+                      ? t('Зарегистрировать ноду', 'Register node')
+                      : t('Запустить установку', 'Start installation'),
+                  start,
+                  !valid,
+                  'primary',
+                )
+              : btn(t('Продолжить', 'Continue'), () => move(index + 1), !steps[index][3], 'primary'),
+          ),
     },
     h(
       'form',
@@ -1379,8 +1493,16 @@ function Wizard({ onClose, onCreated, ui }) {
       },
       h(
         'fieldset',
-        { disabled: busy, className: 'space-y-4' },
-        body,
+        { disabled: busy || unconfirmed },
+        unconfirmed
+          ? note(
+              t(
+                'Нет подтверждения запуска. Проверьте список нод и журнал установки, прежде чем начинать заново.',
+                'Start unconfirmed. Check the node list and installation log before starting again.',
+              ),
+              'alert',
+            )
+          : body,
         progress && note(progress),
         error && note(error, 'alert'),
       ),

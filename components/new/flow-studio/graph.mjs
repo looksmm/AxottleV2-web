@@ -22,7 +22,15 @@ export const make = {
   edge: (source, target) => ({ id: crypto.randomUUID(), source, target }),
 };
 export function unpack(graph) {
-  const ids = new Set();
+  if (
+    !graph ||
+    (!Array.isArray(graph.blocks) && !(Array.isArray(graph.nodes) && !graph.nodes.length)) ||
+    !Array.isArray(graph.edges)
+  ) {
+    throw Error('Нет полного набора блоков и связей.');
+  }
+  const ids = new Set(),
+    edgeIds = new Set();
   const nodes = (graph.blocks || []).map((b) => {
     if (!b.id || ids.has(b.id) || !b.type) throw Error('Повтор идентификатора или неизвестный формат блока.');
     ids.add(b.id);
@@ -47,7 +55,9 @@ export function unpack(graph) {
       },
     };
   });
-  const edges = (graph.edges || []).map((e) => {
+  const edges = graph.edges.map((e) => {
+    if (!e.id || edgeIds.has(e.id)) throw Error('Связь без идентификатора или повтор идентификатора.');
+    edgeIds.add(e.id);
     if (!ids.has(e.source_block_id) || !ids.has(e.target_block_id))
       throw Error('В схеме есть связь с отсутствующим блоком.');
     return {
@@ -103,6 +113,7 @@ export function allowed(graph, link, check) {
 }
 export function remove(graph, item) {
   if (item.type === 'block' && fixed.has(item.data.blockType)) return graph;
+  if (item.type !== 'block' && (item.deletable === false || item.data?.locked)) return graph;
   if (item.type !== 'block') return { ...graph, edges: graph.edges.filter((e) => e.id !== item.id) };
   return {
     nodes: graph.nodes.filter((n) => n.id !== item.id),

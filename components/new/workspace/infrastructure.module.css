@@ -1,0 +1,187 @@
+.stack,
+.card,
+.list,
+.form,
+.facts,
+.details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  gap: 16px;
+}
+.stack,
+.form {
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--axo-text);
+  font-variant-numeric: tabular-nums;
+}
+.stack {
+  container-type: inline-size;
+  gap: 20px;
+}
+.stack :where(button, input, fieldset),
+.form :where(button, input, fieldset) {
+  max-width: 100%;
+  min-width: 0;
+}
+.stack button,
+.form button {
+  white-space: normal;
+  height: auto;
+  min-height: 40px;
+  padding-block: 9px;
+}
+.card {
+  padding: clamp(16px, 2.4cqw, 26px);
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  gap: 20px;
+}
+.head,
+.actions,
+.row,
+.title,
+.check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.head,
+.row {
+  justify-content: space-between;
+}
+.head > *,
+.row > *,
+.title > *,
+.actions > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.title {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.36;
+  letter-spacing: -0.015em;
+  flex-wrap: nowrap;
+}
+.title svg {
+  box-sizing: content-box;
+  padding: 9px;
+  border-radius: 12px;
+  color: var(--axo-accent);
+  background: color-mix(in srgb, var(--axo-accent) 10%, transparent);
+  flex: none;
+}
+.muted,
+.facts dt,
+.hint {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+}
+.row {
+  border-top: 1px solid var(--axo-border);
+  padding-top: 16px;
+  gap: 16px;
+}
+.row > div:first-child {
+  flex: 1 1 190px;
+}
+.row strong {
+  font-weight: 600;
+  font-size: 15px;
+}
+.row strong + p {
+  margin-top: 5px;
+}
+.row code,
+.details code {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.facts {
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 12px;
+}
+.facts div,
+.hint,
+.notice,
+.issue,
+.details {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--axo-text) 4%, transparent);
+}
+.facts dd {
+  font-size: 15px;
+  font-weight: 550;
+  margin-top: 5px;
+}
+.issue {
+  background: color-mix(in srgb, var(--axo-danger, #e55c67) 11%, var(--axo-surface));
+  border-left: 3px solid var(--axo-danger, #e55c67);
+}
+.notice {
+  background: color-mix(in srgb, var(--axo-accent) 9%, var(--axo-surface));
+  border-left: 3px solid var(--axo-accent);
+}
+.pill {
+  display: inline-flex;
+  font-size: 13px;
+  border-radius: 18px;
+  padding: 5px 12px;
+  background: color-mix(in srgb, var(--axo-text) 6%, transparent);
+}
+.pill[data-tone='ok'] {
+  background: color-mix(in srgb, var(--axo-accent) 14%, transparent);
+}
+.pill[data-tone='bad'] {
+  background: color-mix(in srgb, var(--axo-danger, #e55c67) 15%, transparent);
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+.check {
+  flex-wrap: nowrap;
+  min-height: 40px;
+}
+.check input {
+  flex: none;
+  accent-color: var(--axo-accent);
+  width: 18px;
+  height: 18px;
+}
+.details pre {
+  max-height: 230px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+@container (max-width:520px) {
+  .actions {
+    width: 100%;
+  }
+  .actions button,
+  .head > button,
+  .row > button {
+    flex: 1 1 100%;
+  }
+  .facts div {
+    padding: 12px;
+  }
+  .card {
+    gap: 16px;
+  }
+  .row {
+    align-items: flex-start;
+  }
+}
