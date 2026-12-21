@@ -1,7 +1,24 @@
-import { confirmed, Denied, mutation, readDirectory, sameActor,
-  type Actor, type Call, type Directory, type Draft, type Intent, type Issue } from "./model";
+import {
+  confirmed,
+  Denied,
+  mutation,
+  readDirectory,
+  sameActor,
+  type Actor,
+  type Call,
+  type Directory,
+  type Draft,
+  type Intent,
+  type Issue,
+} from "./model";
 
-export type Submission = { actor: Actor; intent: Intent; draft: Draft; password: string; confirmation: string };
+export type Submission = {
+  actor: Actor;
+  intent: Intent;
+  draft: Draft;
+  password: string;
+  confirmation: string;
+};
 export type Phase = "idle" | "read" | "write";
 export type Problem = Issue | "duplicate" | "protected" | "invalid";
 export type Notice = "saved" | "deleted" | "uncertain" | "unavailable" | "accessChanged";
@@ -11,13 +28,15 @@ type Events = {
   failed: (state: "denied" | "stale") => void;
   problem: (error: Problem) => void;
   finish: (notice: Notice) => void;
+  restricted?: (ids: string[]) => void;
 };
 const statusOf = (e: unknown) => (e as { status?: number })?.status;
 
-// Serialize polls, manual refreshes and writes. The API has no revision field,
-// so re-read the target and current grants immediately before a narrow PATCH.
+// Refresh target and operator grants before each write. On current servers
+// PATCH also checks the editor's original revision inside the transaction.
 export function directoryController(call: Call, actor: Actor, project: string, events: Events) {
-  let closed = false, running = false;
+  let closed = false,
+    running = false;
   let active: AbortController | undefined;
   async function bounded<T>(run: (signal: AbortSignal) => Promise<T>) {
     const controller = new AbortController();
@@ -33,13 +52,16 @@ export function directoryController(call: Call, actor: Actor, project: string, e
   }
   async function fetchDirectory() {
     try {
-      const current = await bounded(signal => readDirectory(call, actor, project, signal));
+      const current = await bounded((signal) =>
+        readDirectory(call, actor, project, signal, events.restricted),
+      );
       if (!closed) {
         events.loaded(current);
         return current;
       }
     } catch (e) {
-      if (!closed) events.failed(e instanceof Denied || [401, 403].includes(statusOf(e) || 0) ? "denied" : "stale");
+      if (!closed)
+        events.failed(e instanceof Denied || [401, 403].includes(statusOf(e) || 0) ? "denied" : "stale");
     }
   }
   async function run(submission?: Submission) {
@@ -51,19 +73,40 @@ export function directoryController(call: Call, actor: Actor, project: string, e
       if (!current || closed || !submission) return;
       const { intent, draft, password, confirmation } = submission;
       if (!sameActor(current.actor, submission.actor)) return events.finish("accessChanged");
+      if (intent.row && current.accounts.find((row) => row.id === intent.row?.id)?.can_manage === false)
+        return events.finish("unavailable");
       const action = mutation(intent, draft, current, project, password, confirmation);
       if (typeof action === "string") return events.problem(action);
       try {
-        const response = await bounded(signal => call(action.path, {
-          signal, project: actor.is_bootstrap_superuser ? "" : project, method: action.method, body: action.body,
-        }));
+        const response = await bounded((signal) =>
+          call(action.path, {
+            signal,
+            project: actor.is_bootstrap_superuser ? "" : project,
+            method: action.method,
+            body: action.body,
+          }),
+        );
         if (closed) return;
-        events.finish(!confirmed(action, intent, draft, response) ? "uncertain"
-          : intent.kind === "delete" ? "deleted" : "saved");
+        events.finish(
+          !confirmed(action, intent, draft, response)
+            ? "uncertain"
+            : intent.kind === "delete"
+              ? "deleted"
+              : "saved",
+        );
       } catch (e) {
         if (closed) return;
         const status = statusOf(e);
         if (status === 401 || status === 403) return events.failed("denied");
+        if (
+          status === 409 &&
+          action.method !== "POST" &&
+          (e as { code?: string })?.code === "account_changed"
+        ) {
+          events.problem("changed");
+          await fetchDirectory();
+          return;
+        }
         if (status === 409) return events.problem(intent.kind === "create" ? "duplicate" : "protected");
         if (status === 400) return events.problem("invalid");
         // Errors after a commit cannot be distinguished from a failed write.
@@ -79,6 +122,9 @@ export function directoryController(call: Call, actor: Actor, project: string, e
   return {
     refresh: () => run(),
     save: (submission: Submission) => run(submission),
-    close() { closed = true; active?.abort(); },
+    close() {
+      closed = true;
+      active?.abort();
+    },
   };
 }

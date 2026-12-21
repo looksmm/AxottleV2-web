@@ -8,7 +8,7 @@ function load(path, imports = {}, signals = AbortSignal) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const lib = {};
-  new Function('require', 'exports', 'AbortSignal', output)(id => imports[id], lib, signals);
+  new Function('require', 'exports', 'AbortSignal', output)((id) => imports[id], lib, signals);
   return lib;
 }
 const imports = {
@@ -19,31 +19,46 @@ const { loginClient, telegramCallback } = load('../app/login/login-model.ts', im
 const tick = () => new Promise(setImmediate);
 const complete = { setup_complete: true, has_admin: true, sealed: true };
 const opened = { setup_complete: false, needs_setup: true, has_admin: false };
-const username = 'sample-login', password = 'sample-pass', code = '012345';
+const username = 'sample-login',
+  password = 'sample-pass',
+  code = '012345';
 const success = { expires_at: new Date(Date.now() + 3600000).toISOString() };
 const path = 'workspace/telegram/';
-const fail = (status, code) => () => { throw Object.assign(new Error('private-error'), { status, code }); };
+const fail = (status, code) => () => {
+  throw Object.assign(new Error('private-error'), { status, code });
+};
 
 function screen(callback = null, handlers = {}, factory = loginClient) {
-  const calls = [], history = [], cleared = [], targets = [];
+  const calls = [],
+    history = [],
+    cleared = [],
+    targets = [];
   const replies = {
     'setup/status': complete,
     [path + 'status']: { enabled: true },
     ...handlers,
   };
-  const client = factory({
-    request: async (route, options) => {
-      calls.push({ route, ...options });
-      const value = replies[route];
-      return typeof value === 'function' ? value() : value;
+  const client = factory(
+    {
+      request: async (route, options) => {
+        calls.push({ route, ...options });
+        const value = replies[route];
+        return typeof value === 'function' ? value() : value;
+      },
+      publish: (state) => history.push(state),
+      clear: (fields) => cleared.push(fields),
+      navigate: (url) => targets.push(url),
     },
-    publish: state => history.push(state),
-    clear: fields => cleared.push(fields),
-    navigate: url => targets.push(url),
-  }, callback);
+    callback,
+  );
   return {
-    ...client, calls, cleared, targets, replies, state: () => history.at(-1),
-    writes: () => calls.filter(c => c.method !== 'GET').map(c => [c.route, c.body]),
+    ...client,
+    calls,
+    cleared,
+    targets,
+    replies,
+    state: () => history.at(-1),
+    writes: () => calls.filter((c) => c.method !== 'GET').map((c) => [c.route, c.body]),
     async mount(workspace = true) {
       client.configure(workspace);
       await client.check();
@@ -62,15 +77,23 @@ function screen(callback = null, handlers = {}, factory = loginClient) {
 }
 
 test('open setup redirects once, sealed setup and unreadable status keep credentials out of reach', async () => {
-  for (const [status, stage] of [[opened, 'leaving'], [{ ...opened, sealed: true }, 'sealed'],
-    [{}, 'unavailable'], [{ setup_complete: 'true' }, 'unavailable'], [fail(503), 'unavailable']]) {
+  for (const [status, stage] of [
+    [opened, 'leaving'],
+    [{ ...opened, sealed: true }, 'sealed'],
+    [{}, 'unavailable'],
+    [{ setup_complete: 'true' }, 'unavailable'],
+    [fail(503), 'unavailable'],
+  ]) {
     const ui = screen('finish', { 'setup/status': status });
     await ui.mount();
     assert.equal(ui.state().stage, stage);
     await ui.signIn(username, password, code);
     await ui.begin();
     await ui.telegramCode(code);
-    assert.deepEqual(ui.calls.map(c => c.route), ['setup/status']);
+    assert.deepEqual(
+      ui.calls.map((c) => c.route),
+      ['setup/status'],
+    );
     assert.deepEqual(ui.targets, stage === 'leaving' ? ['/setup/'] : []);
     ui.private();
   }
@@ -155,10 +178,17 @@ test('back clears all fields and permits a fresh sign-in without the old code', 
 });
 
 test('unexpected success bodies, rate limits and connection errors cannot mark the user signed in', async () => {
-  for (const [reply, issue] of [[{}, 'unconfirmed'], [{ expires_at: 'invalid' }, 'unconfirmed'],
+  for (const [reply, issue] of [
+    [{}, 'unconfirmed'],
+    [{ expires_at: 'invalid' }, 'unconfirmed'],
     [{ expires_at: '2000-01-01T10:00:00Z' }, 'unconfirmed'],
-    [fail(403), 'denied'], [fail(429), 'limited'], [fail(503), 'network'], [fail(504), 'unconfirmed'],
-    [fail(), 'unconfirmed'], [fail(400, 'TOTP_REQUIRED'), 'credentials']]) {
+    [fail(403), 'denied'],
+    [fail(429), 'limited'],
+    [fail(503), 'network'],
+    [fail(504), 'unconfirmed'],
+    [fail(), 'unconfirmed'],
+    [fail(400, 'TOTP_REQUIRED'), 'credentials'],
+  ]) {
     const ui = screen(null, { 'auth/login': reply });
     await ui.mount();
     await ui.signIn(username, password, '');
@@ -239,7 +269,11 @@ test('Telegram callback waits for workspace support and consumes its ticket only
 });
 
 test('disabled workspace and error callbacks never submit Telegram finish', async () => {
-  for (const [flag, workspace] of [['finish', false], ['error', true], ['error', false]]) {
+  for (const [flag, workspace] of [
+    ['finish', false],
+    ['error', true],
+    ['error', false],
+  ]) {
     const ui = screen(flag);
     await ui.mount(workspace);
     assert.equal(ui.state().stage, 'password');
@@ -262,7 +296,10 @@ test('Telegram challenge is separate from credentials and sends no other fields'
   await ui.telegramCode(code);
   ui.back();
   await work;
-  assert.deepEqual(ui.writes(), [[path + 'finish', { totp_code: '' }], [path + 'finish', { totp_code: code }]]);
+  assert.deepEqual(ui.writes(), [
+    [path + 'finish', { totp_code: '' }],
+    [path + 'finish', { totp_code: code }],
+  ]);
   assert.deepEqual(ui.targets, ['/new/']);
   ui.private();
 });
@@ -283,8 +320,14 @@ test('a failed Telegram challenge consumes the ticket and requires a new login',
 });
 
 test('invalid Telegram completion cannot redirect to the panel', async () => {
-  for (const [value, expected = 'unconfirmed'] of [[{}], [{ ok: 'true' }], [{ ok: true, totp_required: true }],
-    [{ ok: true, totp_required: 0 }], [fail(429), 'limited'], [fail(503)]]) {
+  for (const [value, expected = 'unconfirmed'] of [
+    [{}],
+    [{ ok: 'true' }],
+    [{ ok: true, totp_required: true }],
+    [{ ok: true, totp_required: 0 }],
+    [fail(429), 'limited'],
+    [fail(503)],
+  ]) {
     const ui = screen('finish', { [path + 'finish']: value });
     await ui.mount();
     assert.equal(ui.state().stage, 'password');
@@ -358,4 +401,152 @@ test('timeout clears the password, leaves login unconfirmed, and does not retry 
   assert.equal(ui.writes().length, 1);
   assert.equal(ui.cleared.at(-1), 'password');
   assert.deepEqual(ui.targets, []);
+});
+
+test('conflicting or calendar-invalid session acknowledgements never enable the authenticated panel', async () => {
+  for (const data of [
+    { ...success, error: 'private-error' },
+    { ...success, ok: false },
+    { ...success, ok: 'true' },
+    { ...success, authenticated: false },
+    { ...success, totp_required: 'true' },
+    { ...success, success: false },
+    { ...success, error_message: 'private-error' },
+    { ...success, totp_required: true },
+    { expires_at: '2099-02-29T12:00:00Z' },
+    { expires_at: '2099-04-31T12:00:00.123456789+03:00' },
+    { expires_at: '2099-05-01T24:00:00Z' },
+  ]) {
+    const ui = screen(null, { 'auth/login': data });
+    await ui.mount();
+    await ui.signIn(username, password, '');
+    assert.equal(ui.state().issue, 'unconfirmed');
+    assert.equal(ui.cleared.at(-1), 'password');
+    assert.deepEqual(ui.targets, []);
+    ui.private();
+  }
+  const ui = screen(null, { 'auth/login': { expires_at: '2096-02-29T12:00:00.123456789+03:00' } });
+  await ui.mount(false);
+  await ui.signIn(username, password, '');
+  assert.deepEqual(ui.targets, ['/new/']);
+});
+
+test('only a complete six-digit authenticator code can be sent, even after a grouped paste', async () => {
+  for (const telegram of [false, true]) {
+    const route = telegram ? path + 'finish' : 'auth/login';
+    const ui = screen(telegram ? 'finish' : null, {
+      [route]: telegram ? { totp_required: true } : fail(401, 'TOTP_REQUIRED'),
+    });
+    await ui.mount();
+    if (!telegram) await ui.signIn(username, password, '');
+    const verify = (text) => (telegram ? ui.telegramCode(text) : ui.signIn(username, password, text));
+    for (const invalid of ['012-3456', '012 3456', '012+345', '012 three', '0123 45']) {
+      await verify(invalid);
+      assert.equal(ui.state().issue, 'code');
+      ui.edited();
+      assert.equal(ui.state().issue, undefined);
+    }
+    assert.equal(ui.writes().length, 1);
+    ui.replies[route] = telegram ? { ok: true } : success;
+    await verify(telegram ? '012-345' : ' 012 345 ');
+    assert.equal(ui.writes().length, 2);
+    assert.equal(ui.writes().at(-1)[1].totp_code, '012345');
+    assert.deepEqual(ui.targets, ['/new/']);
+    ui.private();
+  }
+});
+
+test('local validation accounts for the complete 16 KiB sign-in payload without trimming password bytes', async () => {
+  const ui = screen(null, { 'auth/login': success });
+  await ui.mount(false);
+  await ui.signIn('Я'.repeat(8192), password, '');
+  assert.deepEqual(ui.writes(), []);
+  assert.equal(ui.state().issue, 'length');
+  assert.equal(ui.cleared.at(-1), 'password');
+  await ui.signIn(username, password, '');
+  assert.deepEqual(ui.targets, ['/new/']);
+  ui.private();
+});
+
+test('a late 401 after an expired sign-in must not display a challenge or repeat the POST', async () => {
+  const deadlines = [];
+  const signals = {
+    any: AbortSignal.any,
+    timeout() {
+      const timer = new AbortController();
+      deadlines.push(timer);
+      return timer.signal;
+    },
+  };
+  const factory = load('../app/login/login-model.ts', imports, signals).loginClient;
+  const gate = Promise.withResolvers();
+  const ui = screen(null, { 'auth/login': () => gate.promise }, factory);
+  await ui.mount(false);
+  const pending = ui.signIn(username, password, '');
+  deadlines.at(-1).abort();
+  gate.reject(Object.assign(Error('private-error'), { status: 401, code: 'TOTP_REQUIRED' }));
+  await pending;
+  assert.equal(ui.state().stage, 'password');
+  assert.equal(ui.state().issue, 'unconfirmed');
+  assert.equal(ui.cleared.at(-1), 'password');
+  assert.equal(ui.writes().length, 1);
+  ui.private();
+});
+
+test('mobile clients without AbortSignal.any still cancel in-flight reads and writes', async () => {
+  const factory = load('../app/login/login-model.ts', imports, {}).loginClient;
+  const gate = Promise.withResolvers();
+  const ui = screen(null, { 'auth/login': () => gate.promise }, factory);
+  await ui.mount();
+  const pending = ui.signIn(username, password, '');
+  assert.equal(ui.state().busy, 'password');
+  ui.dispose();
+  assert.equal(ui.calls.at(-1).signal.aborted, true);
+  gate.resolve(success);
+  await pending;
+  assert.equal(ui.cleared.at(-1), 'all');
+  assert.deepEqual(ui.targets, []);
+  ui.private();
+});
+
+test('provider errors take precedence over contradictory flags, names and redirect URLs', async () => {
+  const ui = screen('finish', { [path + 'finish']: { ok: true, error: 'private-error' } });
+  await ui.mount();
+  assert.equal(ui.state().stage, 'password');
+  assert.equal(ui.state().issue, 'unconfirmed');
+  ui.replies[path + 'login'] = {
+    url: 'https://oauth.telegram.org/auth?state=private-state',
+    error: 'private-error',
+  };
+  await ui.begin();
+  assert.equal(ui.state().issue, 'provider');
+  assert.equal(ui.targets.length, 0);
+  ui.private();
+});
+
+test('an explicit provider refusal must not open login or grant a session, while a pending challenge still works', async () => {
+  const ui = screen(null, {
+    [path + 'status']: { enabled: true, ok: false },
+    [path + 'login']: { ok: false, url: 'https://oauth.telegram.org/auth?state=private-state' },
+  });
+  await ui.mount();
+  assert.equal(ui.state().provider, 'unavailable');
+  await ui.begin();
+  assert.equal(ui.writes().length, 0);
+  ui.replies[path + 'status'] = { enabled: true };
+  await ui.provider();
+  await ui.begin();
+  assert.equal(ui.state().issue, 'provider');
+  assert.deepEqual(ui.targets, []);
+  const pending = screen('finish', {
+    [path + 'finish']: { ok: false, authenticated: false, totp_required: true },
+  });
+  await pending.mount();
+  assert.equal(pending.state().stage, 'telegram-code');
+  pending.replies[path + 'finish'] = { ok: true, authenticated: false };
+  await pending.telegramCode(code);
+  assert.deepEqual(pending.targets, []);
+  assert.equal(pending.state().issue, 'unconfirmed');
+  ui.private();
+  pending.private();
 });

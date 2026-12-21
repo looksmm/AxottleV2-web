@@ -1,5 +1,5 @@
 .scene[data-access-scene] {
-  --card-width: 416px;
+  --card-width: 432px;
   position: relative;
   isolation: isolate;
   min-height: 100svh;
@@ -12,7 +12,9 @@
   font-size: 14px;
   line-height: 1.5;
 }
-.scene[data-wide="true"] { --card-width: 510px; }
+.scene[data-wide="true"] {
+  --card-width: 510px;
+}
 /* Keep both picture wrappers out of the grid, including before images load. */
 .scene > picture {
   position: absolute;
@@ -32,11 +34,28 @@
   user-select: none;
 }
 /* The tiny inline preview remains underneath if the full image fails. */
-.backgroundPreview { filter: blur(18px); transform: scale(1.04); }
-.backgroundFull { opacity: 0; filter: blur(18px); transform: scale(1.04); transition: opacity 700ms ease, filter 900ms ease, transform 900ms ease; }
-.backgroundReady { opacity: 1; filter: blur(0); transform: scale(1); }
+.backgroundPreview {
+  filter: blur(18px);
+  transform: scale(1.04);
+}
+.backgroundFull {
+  opacity: 0;
+  filter: blur(18px);
+  transform: scale(1.04);
+  transition:
+    opacity 700ms ease,
+    filter 900ms ease,
+    transform 900ms ease;
+}
+.backgroundReady {
+  opacity: 1;
+  filter: blur(0);
+  transform: scale(1);
+}
 @media (prefers-reduced-motion: reduce) {
-  .backgroundFull { transition: none; }
+  .backgroundFull {
+    transition: none;
+  }
 }
 .scene::before {
   content: "";
@@ -46,7 +65,9 @@
   background: linear-gradient(90deg, transparent 34%, #130b1280 100%);
   pointer-events: none;
 }
-.header, .tools, .brand {
+.header,
+.tools,
+.brand {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -56,7 +77,8 @@
   flex-wrap: wrap;
   color: #fff3f6;
 }
-.brand, .tools button {
+.brand,
+.tools button {
   background: #24121ed9;
   border: 1px solid #ffcadd45;
   backdrop-filter: blur(10px);
@@ -89,7 +111,9 @@
   font-size: 13px;
   cursor: pointer;
 }
-.tools button:hover { background: #482433; }
+.tools button:hover {
+  background: #482433;
+}
 .tools button:focus-visible {
   outline: 2px solid #ffe7f1;
   outline-offset: 3px;
@@ -108,28 +132,42 @@
   min-width: 0;
   padding: clamp(20px, 3vw, 30px);
   background: var(--axo-surface);
-  background: color-mix(in srgb, var(--axo-surface) 96%, transparent);
+  background:
+    radial-gradient(ellipse 75% 180px at 94% 0, var(--axo-accent-soft), transparent),
+    color-mix(in srgb, var(--axo-surface) 97%, transparent);
   color: var(--axo-text);
   border: 1px solid var(--axo-border);
   border-radius: var(--axo-radius-2xl);
-  box-shadow: 0 2px 6px #11070f14, 0 18px 72px #1007124a;
+  box-shadow:
+    0 2px 6px #11070f14,
+    0 18px 72px #1007124a;
   backdrop-filter: blur(16px);
   overflow-wrap: anywhere;
 }
-.card :where(div, section, label, input, button, p, a, form, h1, h2, span) { min-width: 0; }
-.card :is(button,input):focus-visible {
+.card :where(div, section, label, input, button, p, a, form, h1, h2, span) {
+  min-width: 0;
+}
+.card :is(button, input):focus-visible {
   outline: 2px solid var(--axo-accent);
   outline-offset: 2px;
 }
-.login, .form, .fields:not([hidden]), .status, .alternate {
+.login,
+.form,
+.fields:not([hidden]),
+.status,
+.alternate {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
-.login { gap: 20px; }
+.login {
+  gap: 20px;
+}
 .heading {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 76px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--axo-divider);
   align-items: center;
   gap: 8px;
 }
@@ -137,7 +175,7 @@
   font-size: clamp(24px, 2.2vw, 30px);
   line-height: 1.14;
   font-weight: 650;
-  letter-spacing: -.035em;
+  letter-spacing: -0.035em;
   text-wrap: balance;
 }
 .heading p {
@@ -145,14 +183,61 @@
   font-size: 14px;
   color: var(--axo-text-muted);
 }
-.mascot svg { display: block; width: 100%; }
+.mascot svg {
+  display: block;
+  width: 100%;
+}
 .login input {
   font-size: 16px;
   min-height: 46px;
   border-radius: var(--axo-radius-sm);
 }
-.login input[autocomplete="current-password"] { padding-inline-end: 52px; }
-.login input[autocomplete="one-time-code"] { font-variant-numeric: tabular-nums; letter-spacing: .3em; }
+.login input[autocomplete="current-password"] {
+  padding-inline-end: 52px;
+}
+.login input[autocomplete="one-time-code"] {
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  font-size: 19px;
+  min-height: 48px;
+  padding-inline-end: 40px;
+  letter-spacing: 0.35em;
+}
+.challenge {
+  display: grid;
+  gap: 12px;
+}
+.challenge > p {
+  color: var(--axo-text-muted);
+  font-size: 14px;
+}
+.codeHeader,
+.codeHeader span:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.codeHeader {
+  justify-content: space-between;
+  color: var(--axo-text-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.codeHeader span:first-child {
+  width: fit-content;
+  font-weight: 580;
+  color: var(--axo-accent);
+  background: var(--axo-accent-soft);
+  padding: 6px 10px;
+  border-radius: var(--axo-radius-xs);
+}
+.login input[aria-invalid="true"] {
+  border-color: var(--axo-status-crit);
+}
+.challenge[data-login-code-state="complete"] input:not([aria-invalid]) {
+  border-color: var(--axo-status-ok);
+}
 .login button {
   white-space: normal;
   height: auto;
@@ -171,8 +256,12 @@
   color: var(--axo-text-muted);
   cursor: pointer;
 }
-.passwordToggle:hover { background: var(--axo-surface-2); color: var(--axo-text); }
-.error, .info {
+.passwordToggle:hover {
+  background: var(--axo-surface-2);
+  color: var(--axo-text);
+}
+.error,
+.info {
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -186,8 +275,14 @@
   color: var(--axo-status-crit);
   background: var(--axo-status-crit-soft);
 }
-.info svg, .error svg { flex: 0 0 auto; margin-top: 2px; }
-.alternate { gap: 12px; }
+.info svg,
+.error svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.alternate {
+  gap: 12px;
+}
 .separator {
   display: flex;
   align-items: center;
@@ -195,7 +290,8 @@
   color: var(--axo-text-muted);
   font-size: 13px;
 }
-.separator::before, .separator::after {
+.separator::before,
+.separator::after {
   content: "";
   height: 1px;
   background: var(--axo-border);
@@ -210,31 +306,74 @@
     height: auto;
     mask-image: linear-gradient(black 60%, transparent 100%);
   }
-  .scene::before { background: linear-gradient(transparent 8%, #190d1570 65%); }
+  .scene::before {
+    background: linear-gradient(transparent 8%, #190d1570 65%);
+  }
   .main {
     width: 100%;
     padding: clamp(60px, min(60vw, 27svh), 225px) 0 0;
     align-content: center;
   }
-  .scene[data-wide="true"] .main { padding-top: clamp(28px, 18svh, 160px); }
-  .header { gap: 8px; }
-  .brand { gap: 8px; border-radius: 12px; padding: 6px 10px; }
-  .brand img { width: 30px; height: 30px; }
-  .brand strong { font-size: 22px; }
+  .scene:has([data-stage="code"], [data-stage="telegram-code"]) .main,
+  .scene[data-wide="true"] .main {
+    padding-top: clamp(28px, 16svh, 144px);
+  }
+  .header {
+    gap: 8px;
+  }
+  .brand {
+    gap: 8px;
+    border-radius: 12px;
+    padding: 6px 10px;
+  }
+  .brand img {
+    width: 30px;
+    height: 30px;
+  }
+  .brand strong {
+    font-size: 22px;
+  }
 }
 @media (min-width: 768px) and (max-width: 839px) {
-  .background { height: 100%; object-position: left center; }
+  .background {
+    height: 100%;
+    object-position: left center;
+  }
 }
 @media (max-width: 410px) {
-  .scene[data-access-scene] { padding-inline: 12px; }
-  .card { padding: 18px 16px; border-radius: var(--axo-radius-lg); }
-  .heading { grid-template-columns: minmax(0,1fr) 58px; }
-  .heading h1 { font-size: 22px; letter-spacing: -.025em; }
-  .heading p { font-size: 13px; }
-  .login, .form, .fields:not([hidden]) { gap: 14px; }
-  .tools { gap: 8px; }
-  .brand strong { font-size: 20px; }
+  .scene[data-access-scene] {
+    padding-inline: 12px;
+  }
+  .card {
+    padding: 18px 16px;
+    border-radius: var(--axo-radius-lg);
+  }
+  .heading {
+    grid-template-columns: minmax(0, 1fr) 58px;
+  }
+  .heading h1 {
+    font-size: 22px;
+    letter-spacing: -0.025em;
+  }
+  .heading p {
+    font-size: 13px;
+  }
+  .login,
+  .form,
+  .fields:not([hidden]) {
+    gap: 14px;
+  }
+  .tools {
+    gap: 8px;
+  }
+  .brand strong {
+    font-size: 20px;
+  }
 }
 @media (max-height: 690px) and (max-width: 839px) {
-  .main, .scene[data-wide="true"] .main { padding-top: 24px; }
+  .main,
+  .scene:has([data-stage]) .main,
+  .scene[data-wide="true"] .main {
+    padding-top: 24px;
+  }
 }

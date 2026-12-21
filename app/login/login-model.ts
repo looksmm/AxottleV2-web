@@ -1,9 +1,26 @@
-import { setupStatus } from "@/app/setup/status";
+import { setupStatus, validResponse } from "@/app/setup/status";
 import { authorizationURL } from "@/components/new/workspace/sign-in-model";
 
-export type Stage = "checking" | "unavailable" | "sealed" | "password" | "code" | "telegram" | "telegram-code" | "leaving";
+export type Stage =
+  | "checking"
+  | "unavailable"
+  | "sealed"
+  | "password"
+  | "code"
+  | "telegram"
+  | "telegram-code"
+  | "leaving";
 type Provider = "hidden" | "checking" | "available" | "unavailable";
-type Issue = "credentials" | "code" | "denied" | "limited" | "unconfirmed" | "telegram" | "provider" | "network";
+type Issue =
+  | "length"
+  | "credentials"
+  | "code"
+  | "denied"
+  | "limited"
+  | "unconfirmed"
+  | "telegram"
+  | "provider"
+  | "network";
 export type LoginState = {
   stage: Stage;
   provider: Provider;
@@ -13,9 +30,15 @@ export type LoginState = {
 export const initial: LoginState = { stage: "checking", provider: "hidden" };
 type Callback = "finish" | "error" | null;
 type Environment = {
-  request: (path: string, options: {
-    method: string; project: string; signal: AbortSignal; body?: object;
-  }) => Promise<unknown>;
+  request: (
+    path: string,
+    options: {
+      method: string;
+      project: string;
+      signal: AbortSignal;
+      body?: object;
+    },
+  ) => Promise<unknown>;
   publish: (state: LoginState) => void;
   clear: (fields: "all" | "code" | "password") => void;
   navigate: (target: string) => void;
@@ -23,6 +46,33 @@ type Environment = {
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const telegram = "workspace/telegram/";
+
+// Accept the common grouped clipboard format. Never truncate an extra digit.
+export function authenticatorCode(value: string) {
+  return value.trim().replace(/^([0-9]{3})[ -]([0-9]{3})$/, "$1$2");
+}
+
+function sessionAllowed(data: Record<string, unknown>) {
+  return (
+    data.ok !== false &&
+    (data.authenticated === undefined || data.authenticated === true) &&
+    (data.totp_required === undefined || data.totp_required === false)
+  );
+}
+
+function sessionConfirmed(data: unknown) {
+  if (!validResponse(data) || !sessionAllowed(data)) return false;
+  const stamp = data.expires_at;
+  if (
+    typeof stamp !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(stamp) ||
+    !(Date.parse(stamp) > Date.now())
+  )
+    return false;
+  // Date.parse rolls some invalid dates forward, e.g. 31 February.
+  const day = stamp.slice(0, 10);
+  return new Date(day + "T00:00:00Z").toISOString().startsWith(day);
+}
 
 export function telegramCallback(search: string): Callback {
   const values = new URLSearchParams(search).getAll("telegram");
@@ -41,15 +91,35 @@ export function loginClient(env: Environment, callback: Callback) {
   const lifetime = new AbortController();
   const live = () => active && state.stage !== "leaving";
   function update(patch: Partial<LoginState>) {
-    if (live()) env.publish(state = { ...state, ...patch });
+    if (live()) env.publish((state = { ...state, ...patch }));
   }
   async function call(path: string, body?: object) {
-    const sources = [lifetime.signal, AbortSignal.timeout(15000)];
+    const sources = [lifetime.signal];
     if (path.startsWith(telegram)) sources.push(connection.signal);
-    const signal = AbortSignal.any(sources);
-    const value = await env.request(path, { project: "", method: body ? "POST" : "GET", signal, body });
-    signal.throwIfAborted();
-    return value;
+    // Some mobile WebViews implement AbortController but do not support
+    // composing signals. Keep the same cancellation semantics in both cases.
+    let signal: AbortSignal;
+    let cleanup: (() => void) | undefined;
+    if (typeof AbortSignal.any === "function" && typeof AbortSignal.timeout === "function") {
+      signal = AbortSignal.any([...sources, AbortSignal.timeout(15000)]);
+    } else {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      const timer = setTimeout(stop, 15000);
+      for (const source of sources) source.addEventListener("abort", stop, { once: true });
+      cleanup = () => {
+        clearTimeout(timer);
+        for (const source of sources) source.removeEventListener("abort", stop);
+      };
+      signal = controller.signal;
+    }
+    try {
+      return await env.request(path, { project: "", method: body ? "POST" : "GET", signal, body });
+    } finally {
+      cleanup?.();
+      // A late HTTP error must not reopen an expired sign-in challenge.
+      if (signal.aborted) throw new DOMException("Sign-in request cancelled", "AbortError");
+    }
   }
   function leave(target: string) {
     if (!live()) return;
@@ -59,13 +129,20 @@ export function loginClient(env: Environment, callback: Callback) {
     env.navigate(target);
   }
   async function provider() {
-    if (!live() || !workspace || state.stage !== "password" || state.busy === "telegram" ||
-      state.provider === "checking" || state.provider === "available") return;
+    if (
+      !live() ||
+      !workspace ||
+      state.stage !== "password" ||
+      state.busy === "telegram" ||
+      state.provider === "checking" ||
+      state.provider === "available"
+    )
+      return;
     const current = connection;
     update({ provider: "checking" });
     try {
       const data = await call(telegram + "status");
-      if (!record(data) || typeof data.enabled !== "boolean") throw Error();
+      if (!validResponse(data) || data.ok === false || typeof data.enabled !== "boolean") throw Error();
       if (connection === current) update({ provider: data.enabled ? "available" : "hidden" });
     } catch {
       if (connection === current) update({ provider: "unavailable" });
@@ -103,7 +180,10 @@ export function loginClient(env: Environment, callback: Callback) {
       if (!live()) return;
       if (result === "open") return leave("/setup/");
       if (result !== "complete") return update({ stage: result === "sealed" ? "sealed" : "unavailable" });
-      update({ stage: callback === "finish" ? "telegram" : "password", issue: callback === "error" ? "telegram" : undefined });
+      update({
+        stage: callback === "finish" ? "telegram" : "password",
+        issue: callback === "error" ? "telegram" : undefined,
+      });
       resume();
     } catch {
       update({ stage: "unavailable" });
@@ -121,16 +201,21 @@ export function loginClient(env: Environment, callback: Callback) {
       update({ stage: "password", issue: "credentials" });
       return;
     }
+    code = authenticatorCode(code);
     if (verifying && !/^[0-9]{6}$/.test(code)) return update({ issue: "code" });
+    const body = { username, password, ...(verifying ? { totp_code: code } : {}) };
+    if (new TextEncoder().encode(JSON.stringify(body)).length > 16384) {
+      env.clear("password");
+      update({ stage: "password", issue: "length" });
+      return;
+    }
     update({ busy: "password", issue: undefined });
     env.clear("code");
     let issue: Issue = "unconfirmed";
     try {
-      const data = await call("auth/login", { username, password, ...(verifying ? { totp_code: code } : {}) });
+      const data = await call("auth/login", body);
       if (!live()) return;
-      if (record(data) && typeof data.expires_at === "string" &&
-          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(data.expires_at) &&
-          Date.parse(data.expires_at) > Date.now()) return leave("/new/");
+      if (sessionConfirmed(data)) return leave("/new/");
     } catch (e) {
       if (!live()) return;
       const status = record(e) ? e.status : undefined;
@@ -149,13 +234,14 @@ export function loginClient(env: Environment, callback: Callback) {
   }
 
   async function begin() {
-    if (!live() || !workspace || state.stage !== "password" || state.busy || state.provider !== "available") return;
+    if (!live() || !workspace || state.stage !== "password" || state.busy || state.provider !== "available")
+      return;
     const current = connection;
     env.clear("all");
     update({ busy: "telegram", issue: undefined });
     try {
       const data = await call(telegram + "login", {});
-      const target = authorizationURL(record(data) && data.url);
+      const target = authorizationURL(validResponse(data) && data.ok !== false && data.url);
       if (current === connection) return leave(target);
       return;
     } catch (e) {
@@ -166,7 +252,14 @@ export function loginClient(env: Environment, callback: Callback) {
     update({ busy: undefined, issue: "provider" });
   }
   async function finish(code: string) {
-    if (!live() || !workspace || state.busy || (state.stage !== "telegram" && state.stage !== "telegram-code")) return;
+    if (
+      !live() ||
+      !workspace ||
+      state.busy ||
+      (state.stage !== "telegram" && state.stage !== "telegram-code")
+    )
+      return;
+    code = authenticatorCode(code);
     if (state.stage === "telegram-code" && !/^[0-9]{6}$/.test(code)) return update({ issue: "code" });
     const current = connection;
     update({ busy: "telegram", issue: undefined });
@@ -174,9 +267,9 @@ export function loginClient(env: Environment, callback: Callback) {
     try {
       const data = await call(telegram + "finish", { totp_code: code });
       if (!live() || current !== connection) return;
-      if (record(data) && data.ok === true && (data.totp_required === undefined || data.totp_required === false))
-        return leave("/new/");
-      if (record(data) && data.totp_required === true && (data.ok === undefined || data.ok === false)) {
+      if (!validResponse(data)) return reset("unconfirmed");
+      if (data.ok === true && sessionAllowed(data)) return leave("/new/");
+      if (data.totp_required === true && (data.ok === undefined || data.ok === false)) {
         update({ stage: "telegram-code", busy: undefined, issue: code ? "code" : undefined });
         return;
       }
@@ -190,8 +283,15 @@ export function loginClient(env: Environment, callback: Callback) {
     }
   }
   return {
-    check, configure, provider, signIn, begin,
-    telegramCode: (code: string) => state.stage === "telegram-code" ? finish(code) : undefined,
+    check,
+    configure,
+    provider,
+    signIn,
+    begin,
+    edited() {
+      if (!state.busy && state.issue) update({ issue: undefined });
+    },
+    telegramCode: (code: string) => (state.stage === "telegram-code" ? finish(code) : undefined),
     back() {
       if (live() && !state.busy && (state.stage === "code" || state.stage === "telegram-code")) reset();
     },

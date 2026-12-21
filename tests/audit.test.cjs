@@ -248,3 +248,62 @@ test('a username of system is distinct from a system actor; clock times survive 
   assert.equal(lib.actorName({ ...row, actor_type: 'system' }, true).name, 'Система');
   assert.equal(lib.actorName({ ...row, actor_type: 'system' }, false).name, 'System');
 });
+
+test('the project filter resets the cursor and keeps the selected outcome and search', async t => {
+  const ui = state(t);
+  const local = entry(30, { project_id: 'p' });
+  const external = entry(29, { project_id: 'other' });
+  ui.poll();
+  await ui.answer({ ...page([local, external], true), scope_project_id: '' });
+  assert.equal(ui.view().canScope, true);
+  ui.move(true);
+  const stale = ui.calls.at(-1);
+  ui.scope(true);
+  assert(stale.signal.aborted);
+  assert.equal(params(ui.calls.at(-1).path).get('project_id'), 'p');
+  assert.equal(params(ui.calls.at(-1).path).has('before_id'), false);
+  await ui.answer({ ...page([local]), scope_project_id: 'p' });
+  await ui.answer({ ...page([entry(20)]), scope_project_id: '' }, stale);
+  assert.deepEqual(ui.ids(), ['30']);
+  ui.filter('operator', 'ok');
+  const q = params(ui.calls.at(-1).path);
+  assert.equal(q.get('project_id'), 'p');
+  assert.equal(q.get('outcome'), 'ok');
+  assert.equal(q.get('q'), 'operator');
+  await ui.answer({ ...page([local]), scope_project_id: 'p' });
+  ui.clear();
+  assert.equal(params(ui.calls.at(-1).path).has('project_id'), false);
+  await ui.answer({ ...page([local, external]), scope_project_id: '' });
+  assert.deepEqual(ui.ids(), ['30','29']);
+  assert.equal(ui.view().currentOnly, false);
+});
+
+test('scoped views fail closed on missing scope, mismatched records or legacy responses', async t => {
+  const ui = state(t);
+  ui.poll();
+  await ui.answer({ ...page([]), scope_project_id: '' });
+  for (const raw of [page([]), { entries: [] }, { ...page([]), scope_project_id: 'x' },
+    { ...page([entry(4, { project_id: 'other' })]), scope_project_id: 'p' }]) {
+    ui.scope(true);
+    await ui.answer(raw);
+    assert.deepEqual(ui.ids(), []);
+    assert.equal(ui.view().phase, 'error');
+  }
+  ui.retry();
+  await ui.answer(denied(403));
+  assert.equal(ui.view().canScope, false);
+  assert.equal(ui.view().currentOnly, false);
+  assert.equal(ui.view().phase, 'denied');
+});
+
+test('project controls stay hidden on older servers, invalid separators do not go to the server', async t => {
+  const ui = state(t);
+  ui.poll();
+  await ui.answer(page([entry(2)]));
+  ui.scope(true);
+  assert.equal(ui.view().canScope, false);
+  assert.equal(ui.calls.length, 1);
+  ui.filter('bad\x1fdata', 'ok');
+  assert.equal(ui.view().phase, 'invalid');
+  assert.equal(ui.calls.length, 1);
+});

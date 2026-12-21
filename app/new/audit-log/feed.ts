@@ -2,6 +2,7 @@ export const pageSize = 25;
 export const outcomes = ["all", "ok", "failed", "unknown"] as const;
 export type Outcome = (typeof outcomes)[number];
 export type Entry = {
+  project_id?: string;
   id: string;
   actor_type: string;
   actor_id: string;
@@ -14,6 +15,8 @@ export type Entry = {
   created_at: string;
 };
 export type Snapshot = {
+  currentOnly: boolean;
+  canScope: boolean;
   query: string;
   outcome: Outcome;
   mode: "feed" | "legacy" | "checking";
@@ -96,8 +99,9 @@ const fold = (v: string) => v.trim().toLowerCase();
 function matches(names: string[], term: string) {
   return names.some(s => s.toLowerCase().includes(term));
 }
-export function feedPath(query: string, filter: Outcome, before: string) {
+export function feedPath(query: string, filter: Outcome, before: string, project = "") {
   const params = new URLSearchParams({ view: "feed", limit: String(pageSize) });
+  if (project) params.set("project_id", project);
   if (before) params.set("before_id", before);
   if (filter !== "all") params.set("outcome", filter);
   const term = fold(query);
@@ -138,16 +142,20 @@ function rowsOf(data: unknown, limit: number, before = ""): Entry[] {
     if (!id || (previous && !older(id, previous)) || typeof v.action !== "string") throw new Error("invalid audit order");
     previous = id;
     return {
-      id, action: display(v.action), actor_type: display(v.actor_type), actor_id: display(v.actor_id),
+      id, project_id: typeof v.project_id === "string" ? display(v.project_id) : undefined,
+      action: display(v.action), actor_type: display(v.actor_type), actor_id: display(v.actor_id),
       resource_type: display(v.resource_type), resource_id: display(v.resource_id), resource_name: display(v.resource_name),
       summary: display(v.summary), status: display(v.status),
       created_at: typeof v.created_at === "string" && Number.isFinite(Date.parse(v.created_at)) ? v.created_at : "",
     };
   });
 }
-export function parsePage(raw: unknown, before = "") {
+export function parsePage(raw: unknown, before = "", scope = "") {
   if (!record(raw)) throw new Error("invalid audit response");
+  if ((scope || Object.hasOwn(raw, "scope_project_id")) && raw.scope_project_id !== scope)
+    throw new Error("unconfirmed audit project");
   if (!Object.hasOwn(raw, "next_before")) {
+    if (scope) throw new Error("unsupported audit project");
     if (Object.hasOwn(raw, "items") || Object.hasOwn(raw, "total")) return { mode: "refetch" as const };
     if (Object.hasOwn(raw, "has_more")) throw new Error("missing audit cursor");
     return { mode: "legacy" as const, entries: rowsOf(raw.entries, 100) };
@@ -157,11 +165,12 @@ export function parsePage(raw: unknown, before = "") {
   if (raw.limit !== pageSize || typeof raw.has_more !== "boolean" || typeof cursor !== "string" ||
       (raw.has_more ? !cursor || entries.at(-1)?.id !== cursor : cursor !== ""))
     throw new Error("invalid audit cursor");
-  return { mode: "feed" as const, entries, cursor };
+  if (scope && entries.some(e => e.project_id !== scope)) throw new Error("inconsistent audit project");
+  return { mode: "feed" as const, entries, cursor, canScope: raw.scope_project_id === scope };
 }
 
 export const initial: Snapshot = {
-  phase: "loading", checking: false, mode: "checking", page: 1, more: false, entries: [], query: "", outcome: "all",
+  currentOnly: false, canScope: false, phase: "loading", checking: false, mode: "checking", page: 1, more: false, entries: [], query: "", outcome: "all",
 };
 type Read = (path: string, options: { project: string; signal: AbortSignal }) => Promise<unknown>;
 export function auditFeed(read: Read, project: string, publish: (view: Snapshot) => void) {
@@ -185,7 +194,7 @@ export function auditFeed(read: Read, project: string, publish: (view: Snapshot)
     const matches = localFilter(legacy, view.query, view.outcome);
     const page = Math.max(1, Math.min(view.page, Math.ceil(matches.length / pageSize)));
     const end = page * pageSize;
-    set({ mode: "legacy", phase: "ready", checking: false, entries: matches.slice(end - pageSize, end),
+    set({ mode: "legacy", canScope: false, currentOnly: false, phase: "ready", checking: false, entries: matches.slice(end - pageSize, end),
       more: matches.length > end, page, available: legacy.length });
   }
   async function load(quiet = false) {
@@ -215,12 +224,14 @@ export function auditFeed(read: Read, project: string, publish: (view: Snapshot)
         legacy = rows;
         return local();
       }
-      const page = parsePage(await get(feedPath(view.query, view.outcome, before.at(-1)!)), before.at(-1));
+      const selected = view.currentOnly ? project : "";
+      const anchor = before.at(-1)!;
+      const page = parsePage(await get(feedPath(view.query, view.outcome, anchor, selected)), anchor, selected);
       if (!valid()) return;
       if (page.mode === "feed") {
         legacy = undefined;
         cursor = page.cursor;
-        set({ mode: "feed", phase: "ready", checking: false, entries: page.entries, available: undefined,
+        set({ mode: "feed", canScope: page.canScope && !!project, phase: "ready", checking: false, entries: page.entries, available: undefined,
           more: !!cursor, page: before.length });
       } else {
         if (page.mode === "refetch") {
@@ -246,15 +257,15 @@ export function auditFeed(read: Read, project: string, publish: (view: Snapshot)
       if (valid()) active = undefined;
     }
   }
-  function filter(query: string, outcome: Outcome, delay = false) {
-    if (closed || view.phase === "denied") return;
+  function filter(query: string, outcome: Outcome, delay = false, currentOnly = view.currentOnly) {
+    if (closed || view.phase === "denied" || (currentOnly && !view.canScope)) return;
     // Filtering the already-loaded batch must not cancel an in-flight
     // permission check for older installations.
     if (!legacy) stop();
     before = [""];
     cursor = "";
-    set({ query, outcome, page: 1, more: false, entries: [], checking: false });
-    if (query.includes("\0") || new TextEncoder().encode(query.trim()).length > 256) {
+    set({ currentOnly, query, outcome, page: 1, more: false, entries: [], checking: false });
+    if (/[\0\x1f]/.test(query) || new TextEncoder().encode(query.trim()).length > 256) {
       stop();
       legacy = undefined;
       return set({ phase: "invalid", available: undefined });
@@ -277,6 +288,8 @@ export function auditFeed(read: Read, project: string, publish: (view: Snapshot)
   }
   return {
     filter, move,
+    scope: (current: boolean) => filter(view.query, view.outcome, false, current),
+    clear: () => filter("", "all", false, false),
     refresh() {
       if (view.phase === "invalid" || closed) return;
       before = [""];
