@@ -1,0 +1,668 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const fs = require("node:fs");
+const ts = require("typescript");
+
+function source(file, append = "") {
+  const source =
+    fs.readFileSync(require.resolve("../app/new/franchises/" + file), "utf8") +
+    append;
+  return ts.transpileModule(source, {
+    fileName: file,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  }).outputText;
+}
+const modelText = source("model.ts"),
+  workspaceText = source("workspace.ts"),
+  pageText = source("page.tsx", "\nexport {Workspace};");
+const model = {};
+new Function("exports", modelText)(model);
+const commerce = {};
+new Function("exports", source("commerce.ts"))(commerce);
+const w = {};
+new Function("exports", "require", workspaceText)(w, (key) =>
+  key === "./model" ? model : key === "./commerce" ? commerce : {},
+);
+const { FranchiseError, fresh } = model;
+const ru = (ru, en) => ru;
+const defaults = {
+  Plans: [],
+  Trial: model.plan(true),
+  Cabinet: { Packs: [], Methods: {} },
+  About: { Buttons: [] },
+  Help: { Buttons: [] },
+};
+const item = (changes = {}) => ({
+  ID: "studio",
+  Revision: 2,
+  Published: 1,
+  HasToken: true,
+  Username: "studio_bot",
+  Running: true,
+  Last: null,
+  Draft: { ...fresh(), Name: "Studio", Connection: "server", External: "shop" },
+  ...changes,
+});
+const list = (items = [item()]) => ({
+  items,
+  canBill: true,
+  defaults,
+  nodes: [{ ID: "n", Name: "Node", Ready: true, Bots: true }],
+  connections: [{ id: "server", name: "RW" }],
+  icons: {},
+  zones: {},
+});
+const summary = {
+  ID: "studio",
+  Clients: 4,
+  NewClients: 3,
+  FirstOrders: 2,
+  Active: 1,
+  RUB: 2000,
+  XTR: 0,
+  Balances: null,
+};
+const tick = () => new Promise(setImmediate);
+
+test("directory overview is complete, unique and scoped before any amounts can be presented", () => {
+  const data = list([item(), item({ ID: "second" })]);
+  const a = { ...summary, Pending: 2 },
+    b = { ...summary, ID: "second", Pending: 0 };
+  assert.equal(
+    w.readOverview({ summaries: [b, a] }, data).get("studio").Pending,
+    2,
+  );
+  for (const summaries of [
+    [a],
+    [a, a],
+    [b, { ...a, ID: "wrong" }],
+    [a, { ...b, RUB: "bad" }],
+    [a, { ...b, Pending: -2 }],
+    [b, { ...a, Balances: [{}] }],
+  ]) {
+    assert.throws(() => w.readOverview({ summaries }, data), FranchiseError);
+  }
+  assert.throws(
+    () =>
+      w.readSummary(
+        { summary: { ...summary, Merchants: null, Payouts: [] } },
+        "second",
+      ),
+    FranchiseError,
+  );
+});
+
+test("invalid balances and returns do not become payout or refund limits", () => {
+  const balance = {
+    Beneficiary: "123",
+    Currency: "RUB",
+    Earned: 20,
+    Reserved: 0,
+    Waiting: 0,
+    Paid: 40,
+    Available: -20,
+  };
+  const read = (patch, Payouts = null) =>
+    w.readSummary(
+      {
+        summary: {
+          ...summary,
+          Merchants: null,
+          Payouts,
+          Balances: [{ ...balance, ...patch }],
+        },
+      },
+      summary.ID,
+    );
+  assert.equal(read({}).Balances[0].Available, -20);
+  for (const patch of [
+    { Beneficiary: "0" },
+    { Beneficiary: "bad" },
+    { Currency: "EUR" },
+    { Reserved: -1 },
+    { Waiting: undefined },
+    { Earned: 1.5 },
+    { Available: 100000 },
+    { Paid: NaN },
+  ])
+    assert.throws(() => read(patch), FranchiseError);
+  assert.throws(
+    () =>
+      read({}, [{ ID: "p1", Currency: "RUB", State: "reserved", Amount: 10 }]),
+    FranchiseError,
+  );
+  const order = (patch) =>
+    w.readReport({
+      report: {
+        Days: null,
+        Orders: [
+          {
+            ID: "o",
+            Status: "delivered",
+            Currency: "RUB",
+            Amount: 100,
+            Returned: 0,
+            ...patch,
+          },
+        ],
+      },
+    });
+  for (const patch of [
+    { Currency: "EUR" },
+    { Returned: -1 },
+    { Returned: 101 },
+    { Amount: undefined },
+  ])
+    assert.throws(() => order(patch), FranchiseError);
+  assert.equal(order({ Currency: "TRIAL", Amount: 0 }).Orders[0].Amount, 0);
+  assert.equal(order({ Returned: 100 }).Orders[0].Returned, 100);
+});
+
+test("incomplete or foreign service replies cannot replace the local configuration", () => {
+  for (const x of [
+    item({ Project: "foreign" }),
+    item({ Revision: 0 }),
+    item({ Published: 5 }),
+    item({ Draft: null }),
+    item({ Running: undefined }),
+  ])
+    assert.throws(() => w.readList(list([x]), "p"));
+  assert.throws(() => w.readList(list([item(), item()]), "p"));
+  assert.equal(
+    w.readList(
+      list([
+        item({
+          Draft: {
+            Name: "Legacy",
+            Plans: null,
+            Business: { Rate: 0, Hold: 0, MaxDiscount: 0 },
+          },
+        }),
+      ]),
+      "p",
+    ).items[0].Draft.Business.MaxDiscount,
+    0,
+  );
+  assert.throws(() => w.readReport({ report: { Days: [{}], Orders: null } }));
+  assert.deepEqual(
+    w.readReport({ report: { Days: null, Orders: null, History: null } })
+      .History,
+    [],
+  );
+  assert.deepEqual(
+    w.readCatalog({ catalog: { Internal: null, External: [] } }).Internal,
+    [],
+  );
+});
+
+test("navigation restores the chosen tab, drops missing or forbidden targets and preserves unrelated query/hash", () => {
+  const href = "https://panel.test/new/franchises?other=1#area";
+  for (let i = 0; i < w.sections.length; i++) {
+    const url = new URL(w.workspaceURL(href, "studio", i));
+    assert.equal(w.selection(list(), url.search).tab, i);
+    assert.equal(w.workspaceURL(url.href, undefined, 0), href);
+  }
+  const q = "?franchise=studio&section=payouts";
+  assert.deepEqual(w.selection(list([]), q), { x: undefined, tab: 0 });
+  assert.equal(w.selection({ ...list(), canBill: false }, q).tab, 0);
+  assert.equal(w.selection(list(), "?franchise=studio&section=other").tab, 0);
+});
+
+test("agent freshness uses the received time and does not mislabel future, invalid or old measurements", () => {
+  const now = Date.parse("2026-03-03T03:03:00Z");
+  const check = (patch, status) =>
+    assert.equal(w.botState(item(patch), now), status);
+  check({ Last: new Date(now - 74999).toISOString() }, "online");
+  for (const time of [
+    new Date(now - 75000).toISOString(),
+    new Date(now + 9999).toISOString(),
+    "invalid",
+  ])
+    check({ Last: time }, "stale");
+  check({}, "waiting");
+  check({ Fault: "fault" }, "fault");
+  check({ Running: false }, "paused");
+  check({ Deleting: true }, "deleting");
+  check({ Running: false, Published: 0 }, "draft");
+});
+test("a trial can be offered without a paid plan or custom domain", () => {
+  const config = {
+    ...fresh(),
+    Trial: { ...model.plan(true), Squads: ["basic"] },
+    Node: "n",
+  };
+  const steps = w.readySteps(list(), item(), config, undefined, ru);
+  assert.equal(steps.find((x) => x.tab === 1).ok, true);
+  assert.ok(!steps.some((x) => x.tab === 4 || x.tab === 2));
+  config.Plans = [{ ...config.Trial, Kopecks: 10000, Squads: [] }];
+  const paid = w.readySteps(list(), item(), config, undefined, ru);
+  assert.ok(!paid.find((x) => x.tab === 1).ok);
+  assert.ok(paid.some((x) => x.tab === 4));
+});
+test("bind confirms the same revision, publication and pause require the next revision and matching state", () => {
+  assert.equal(
+    w.checkReply("bind", item({ Bound: true }), "p", item()).Revision,
+    2,
+  );
+  assert.throws(() =>
+    w.checkReply("publish", item({ Revision: 3 }), "p", item()),
+  );
+  assert.throws(() =>
+    w.checkReply("pause", item({ Revision: 3 }), "p", item()),
+  );
+  assert.throws(() =>
+    w.checkReply("save", item({ Revision: 3, ID: "other" }), "p", item()),
+  );
+  assert.equal(
+    w.checkReply("publish", item({ Revision: 3, Published: 3 }), "p", item())
+      .Published,
+    3,
+  );
+  assert.throws(() => w.deletionPlan({ Name: "Studio", Digest: "" }, item()));
+});
+
+test("requests enforce the selected project, abort, and do not echo private gateway messages", async () => {
+  const calls = [];
+  let reply = { project: "p", accepted: true },
+    status = 200;
+  const local = {};
+  new Function("exports", "fetch", modelText)(local, async (path, options) => {
+    calls.push({ path, ...options });
+    return { ok: status === 200, status, json: async () => reply };
+  });
+  await local.api("p", "save", { ID: "studio", Project: "other" });
+  assert.equal(JSON.parse(calls[0].body).Project, "p");
+  assert.equal(calls[0].headers["X-Axottle-Project"], "p");
+  assert.ok(calls[0].signal instanceof AbortSignal);
+  reply = { project: "other" };
+  await assert.rejects(local.api("p", ""), (e) => e.status === 0);
+  reply = { project: "p", canBill: false };
+  await assert.rejects(local.api("p", "overview"), (e) => local.lostAccess(e));
+  reply = { error: "Secret fixture. Токен private-1234" };
+  status = 422;
+  await assert.rejects(
+    local.api("p", "save", {}),
+    (e) =>
+      e.status === 422 &&
+      !JSON.stringify(e).includes("private-1234") &&
+      !e.message.includes("private-1234"),
+  );
+  reply = { error: "Хранилище франшиз недоступно." };
+  await assert.rejects(local.api("p", "reserve", {}), (e) => e.status === 0);
+  status = 403;
+  await assert.rejects(local.api("p", "reserve", {}), (e) =>
+    local.lostAccess(e),
+  );
+  const c = new AbortController();
+  c.abort();
+  await assert.rejects(
+    local.api("p", "", undefined, c.signal),
+    (e) => e.name === "AbortError",
+  );
+  assert.equal(calls.length, 6);
+});
+
+// Exercise the actual editor state machine with delayed replies. No external
+// services, persisted credentials, timers or browser globals are required.
+function screen(search = "?franchise=studio&section=overview") {
+  const slots = [],
+    calls = [],
+    events = [],
+    hooks = [],
+    pending = [];
+  const noop = () => {};
+  let i,
+    view,
+    answer = true;
+  const hook = {
+    useState(init) {
+      const index = i++;
+      if (!(index in slots))
+        slots[index] = typeof init === "function" ? init() : init;
+      return [
+        slots[index],
+        (value) => {
+          slots[index] =
+            typeof value === "function" ? value(slots[index]) : value;
+        },
+      ];
+    },
+    useRef(initial) {
+      return (slots[i++] ??= { current: initial });
+    },
+    useCallback(callback) {
+      return (slots[i++] ??= callback);
+    },
+    useEffect(cb, deps) {
+      const n = i++;
+      if (!hooks[n] || deps.some((d, j) => !Object.is(d, hooks[n].deps[j]))) {
+        pending.push(() => {
+          hooks[n]?.off?.();
+          hooks[n] = { deps, off: cb() };
+        });
+      }
+    },
+  };
+  const jsx = (type, props) => ({ type, props });
+  const location = new URL("https://panel.test/new/franchises" + search),
+    history = {
+      replaceState(_, __, url) {
+        location.href = url;
+      },
+    };
+  const timers = new Map();
+  const onTimeout = (fn, delay) => {
+    timers.set(fn, delay);
+    return fn;
+  };
+  const doc = {
+    hidden: false,
+    addEventListener: noop,
+    removeEventListener: noop,
+  };
+  const objects = {
+    react: hook,
+    "./commerce": commerce,
+    "./model": {
+      ...model,
+      api: (pid, path, body, signal) => {
+        const gate = Promise.withResolvers();
+        calls.push({ pid, path, body, signal, ...gate });
+        return gate.promise;
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+    "./artwork": {
+      artDraft: () => ({ changed: false, selected: {} }),
+      materializeArt: async (d) => d,
+    },
+    "@/lib/state": { useText: () => ru },
+  };
+  const requireMod = (k) =>
+    objects[k] ?? new Proxy({}, { get: (_, key) => String(key) });
+  function compile(text) {
+    const out = {};
+    new Function(
+      "exports",
+      "require",
+      "location",
+      "history",
+      "document",
+      "window",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "confirm",
+      text,
+    )(
+      out,
+      requireMod,
+      location,
+      history,
+      doc,
+      { scrollTo: noop },
+      onTimeout,
+      (f) => timers.delete(f),
+      noop,
+      noop,
+      (msg) => {
+        events.push(msg);
+        return answer;
+      },
+    );
+    return out;
+  }
+  objects["./workspace"] = compile(workspaceText);
+  const { Workspace } = compile(pageText);
+  function render() {
+    i = 0;
+    view = Workspace({ pid: "p", project: "Demo", canNodes: true });
+    pending.splice(0).forEach((f) => f());
+    return view;
+  }
+  function elements(x) {
+    if (Array.isArray(x)) return x.flatMap(elements);
+    if (!x?.props) return [];
+    return [
+      x,
+      ...elements(x.props.children),
+      ...elements(x.props.actions),
+      ...elements(x.props.description),
+    ];
+  }
+  const find = (pred) =>
+    elements(view).find((n) => pred(n.props, n.type))?.props;
+  const click = (name) => {
+    const button = find(
+      (p) =>
+        p.onClick &&
+        (p["aria-label"] === name ||
+          p.children === name ||
+          (Array.isArray(p.children) && p.children.includes(name))),
+    );
+    assert.ok(button, "missing " + name);
+    if (!button.disabled) void button.onClick();
+    render();
+  };
+  render();
+  return {
+    calls,
+    location,
+    events,
+    click,
+    render,
+    find,
+    last: () => calls.at(-1),
+    ask: (v) => {
+      answer = v;
+    },
+    doc,
+    poll() {
+      const [fn] = timers.keys();
+      assert.ok(fn);
+      timers.delete(fn);
+      void fn();
+    },
+    root: () => find((p) => p["data-franchise-section"]),
+    edit(name) {
+      find((p) => p.name === "franchiseName").onChange({
+        target: { value: name },
+      });
+      render();
+    },
+    async reply(data, call = calls.at(-1)) {
+      if (data instanceof Error) call.reject(data);
+      else call.resolve(data);
+      await tick();
+      render();
+      render();
+    },
+  };
+}
+test("a read-only deep link skips private queries and stale ids return to the directory", async () => {
+  const ui = screen("?franchise=studio&section=payouts");
+  await ui.reply({ ...list(), canBill: false });
+  assert.ok(!ui.calls.find((x) => x.path.startsWith("business")));
+  assert.equal(ui.root()["data-franchise-section"], "overview");
+  assert.match(ui.location.search, /section=overview/);
+  const missing = screen();
+  await missing.reply(list([]));
+  assert.equal(missing.location.search, "");
+});
+test("a hidden view never requests charts or financial data; completed reports are reused across tabs", async () => {
+  const ui = screen("?franchise=studio&section=nodes");
+  await ui.reply(list());
+  assert.equal(ui.calls.length, 1);
+  ui.click("История");
+  assert.equal(ui.last().path, "report?id=studio");
+  await ui.reply({ report: { Days: [], Orders: [], History: [] } });
+  ui.click("Ноды");
+  ui.click("История");
+  assert.equal(ui.calls.length, 2);
+});
+test("reverting input removes the dirty flag and leaving the editor requires explicit consent", async () => {
+  const ui = screen();
+  await ui.reply(list());
+  ui.edit("Edited");
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+  ui.edit("Studio");
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+  ui.edit("Another");
+  ui.ask(false);
+  ui.click("Все франшизы");
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+  ui.ask(true);
+  ui.click("Все франшизы");
+  assert.equal(ui.location.search, "");
+  assert.equal(ui.events.length, 2);
+});
+test("a save conflict cannot silently rebase or drop the draft", async () => {
+  const ui = screen();
+  await ui.reply(list());
+  ui.edit("Local");
+  ui.click("Сохранить черновик");
+  ui.click("Сохранить черновик");
+  await tick();
+  assert.equal(ui.calls.filter((x) => x.path === "save").length, 1);
+  await ui.reply(new FranchiseError(409));
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+  ui.ask(false);
+  ui.click("Обновить");
+  await ui.reply(list([item({ Revision: 3 })]));
+  assert.equal(ui.find((p) => p.name === "franchiseName").value, "Local");
+  assert.equal(
+    ui.find((p) => p["aria-label"] === "Сохранить черновик"),
+    undefined,
+  );
+  ui.ask(true);
+  ui.click("Обновить");
+  await ui.reply(list([item({ Revision: 3 })]));
+  assert.equal(ui.find((p) => p.name === "franchiseName").value, "Studio");
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+});
+test("a separate payment-provider form cannot block publishing a saved draft", async () => {
+  const ui = screen("?franchise=studio&section=merchants");
+  await ui.reply(list());
+  ui.find((_, tag) => tag === "fieldset").ref.current = {
+    querySelectorAll: () => [
+      {
+        closest: (q) => q.split(",").includes("form"),
+        focus: () => assert.fail("focus moved to a provider credential"),
+      },
+    ],
+  };
+  ui.click("Опубликовать бота");
+  assert.equal(ui.last().path, "publish");
+});
+test("publication uses the new saved revision, and uncertain publication cannot be repeated blindly", async () => {
+  const ui = screen();
+  await ui.reply(list());
+  ui.edit("Edited");
+  ui.click("Опубликовать бота");
+  await tick();
+  const { Draft } = ui.last().body;
+  assert.equal(ui.last().path, "save");
+  await ui.reply({ item: item({ Revision: 3, Draft }) });
+  assert.equal(ui.last().path, "publish");
+  assert.equal(ui.last().body.Revision, 3);
+  await ui.reply(new FranchiseError(504));
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+  assert.equal(ui.find((p) => p.name === "franchiseName").value, "Edited");
+  assert.equal(
+    ui.find((p) => p["aria-label"] === "Опубликовать бота"),
+    undefined,
+  );
+});
+test("a revoked project immediately drops the editor even while another request is outstanding", async () => {
+  const ui = screen();
+  await ui.reply(list());
+  ui.edit("Private");
+  await ui.reply(
+    new FranchiseError(403),
+    ui.calls.find((c) => c.path.startsWith("business")),
+  );
+  assert.equal(ui.root()["data-franchise-section"], "denied");
+  assert.equal(
+    ui.find((p) => p.name === "franchiseName"),
+    undefined,
+  );
+  await ui.reply(
+    { catalog: { Internal: [], External: [] } },
+    ui.calls.find((c) => c.path.startsWith("catalog")),
+  );
+  assert.equal(ui.root()["data-franchise-section"], "denied");
+});
+const status = (changes = {}) => ({
+  canBill: true,
+  now: new Date().toISOString(),
+  nodes: list().nodes,
+  items: [
+    {
+      ID: "studio",
+      Revision: 2,
+      Published: 1,
+      Running: true,
+      Deleting: false,
+      Last: new Date().toISOString(),
+      Fault: "",
+      ...changes,
+    },
+  ],
+});
+test("status-only refresh does not replace a draft or trigger reports, list or payout reloads", async () => {
+  const ui = screen("");
+  const first = list();
+  await ui.reply(first);
+  const old = ui.find((_, tag) => tag === "Directory");
+  ui.poll();
+  assert.equal(ui.last().path, "status");
+  await ui.reply(status({ Draft: { Name: "unexpected" } }));
+  const next = ui.find((_, tag) => tag === "Directory");
+  assert.equal(next.source, old.source);
+  assert.equal(next.stamp, old.stamp);
+  assert.equal(next.list.items[0].Draft.Name, "Studio");
+  assert.equal(w.botState(next.list.items[0], Date.now()), "online");
+  assert.deepEqual(
+    ui.calls.map((c) => c.path),
+    ["", "status"],
+  );
+  ui.poll();
+  await ui.reply(status({ Revision: 3 }));
+  const stale = ui.find((_, tag) => tag === "Directory");
+  assert.equal(stale.list.items[0].Revision, 2);
+  assert.ok(stale.stale.has("studio"));
+});
+test("heartbeat refuses changed revisions and expired owner permissions", async () => {
+  const ui = screen();
+  await ui.reply(list());
+  ui.edit("Local");
+  ui.poll();
+  await ui.reply(status({ Revision: 3 }));
+  assert.equal(ui.find((p) => p.name === "franchiseName").value, "Local");
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+  assert.equal(
+    ui.find((p) => p["aria-label"] === "Сохранить черновик"),
+    undefined,
+  );
+  const owner = screen("");
+  await owner.reply(list());
+  owner.poll();
+  await owner.reply({ ...status(), canBill: false });
+  assert.equal(owner.root()["data-franchise-section"], "denied");
+});
+test("no background polling in a hidden tab or without running bots", async () => {
+  const ui = screen("");
+  await ui.reply(list());
+  ui.doc.hidden = true;
+  ui.poll();
+  await tick();
+  assert.equal(ui.calls.length, 1);
+  const paused = screen("");
+  await paused.reply(list([item({ Running: false })]));
+  assert.throws(() => paused.poll());
+});

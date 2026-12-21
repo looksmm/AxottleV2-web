@@ -1,14 +1,20 @@
-import { useState, type ReactNode } from "react";
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BadgePercent,
+  Calculator,
   CreditCard,
   LockKeyhole,
   Plus,
   Wallet,
+  Clock3,
+  CircleDollarSign,
 } from "lucide-react";
 import { Button } from "@/components/new/button";
-import { Input } from "@/components/new/input";
+import { Input, Textarea } from "@/components/new/input";
 import { StatusLabel } from "@/components/new/section-nav";
+import { useText } from "@/lib/state";
 import {
   type Balance,
   type Business,
@@ -18,17 +24,31 @@ import {
   type Summary,
   type Plan,
   type Catalog,
-  plan,
   money,
   date,
 } from "./model";
-import s from "./panel.module.css";
+import {
+  units,
+  partner,
+  preview,
+  reference,
+  matches,
+  type Decision,
+  type Payout,
+} from "./commerce";
+import { PayoutRow } from "./payouts";
+import s from "./commerce.module.css";
 
-export type Run = (action: string, data?: Payload) => Promise<void>;
+export type Run = (action: string, data?: Payload) => Promise<boolean>;
+type T = ReturnType<typeof useText>;
+
 export function Field({
   label,
   value,
   onChange,
+  onValidity,
+  disabled,
+  issue,
   scale = 1,
   max = 100000000,
   min = 0,
@@ -36,29 +56,66 @@ export function Field({
   label: string;
   value: number;
   onChange: (n: number) => void;
+  onValidity?: (valid: boolean) => void;
+  disabled?: boolean;
+  issue?: string;
   scale?: number;
   max?: number;
   min?: number;
 }) {
+  const t = useText();
   const [draft, setDraft] = useState<string>();
+  const raw = draft ?? String(value / scale);
+  const parsed = units(raw, scale);
+  const maxUnits = Math.round(max * scale);
+  const minUnits = Math.round(min * scale);
+  const invalid =
+    parsed === undefined || parsed > maxUnits || parsed < minUnits;
   return (
     <label>
       {label}
       <Input
-        type="number"
-        step={1 / scale}
-        min={min}
-        max={max}
-        value={draft ?? String(value / scale)}
+        type="text"
+        disabled={disabled}
+        inputMode={scale === 1 ? "numeric" : "decimal"}
+        value={raw}
+        invalid={invalid || !!issue}
         onChange={(e) => {
-          setDraft(e.target.value);
-          onChange(Math.round(Number(e.target.value) * scale));
+          const next = e.target.value;
+          setDraft(next);
+          const n = units(next, scale);
+          onValidity?.(n !== undefined && n <= maxUnits && n >= minUnits);
+          if (n !== undefined && n <= maxUnits) onChange(n);
         }}
-        onBlur={() => setDraft(undefined)}
+        onBlur={() => {
+          if (!invalid) {
+            if (parsed !== value) onChange(parsed);
+            setDraft(undefined);
+          }
+        }}
       />
+      {issue || min > max ? (
+        <span className={s.invalid}>
+          {issue ||
+            t(
+              "Поднимите верхний предел или удалите скидку.",
+              "Raise the limit or remove this discount.",
+            )}
+        </span>
+      ) : (
+        invalid && (
+          <span className={s.invalid}>
+            {t("Допустимо", "Allowed")} {min}–{max}
+            {scale === 100
+              ? t(" · до 2 знаков после запятой", " · up to 2 decimals")
+              : t(" · целое число", " · whole numbers")}
+          </span>
+        )
+      )}
     </label>
   );
 }
+
 export function Stat({
   name,
   value,
@@ -69,7 +126,7 @@ export function Stat({
   detail?: ReactNode;
 }) {
   return (
-    <div className={s.card}>
+    <div className={s.stat}>
       <small>{name}</small>
       <b>{value}</b>
       {detail && <small>{detail}</small>}
@@ -77,239 +134,464 @@ export function Stat({
   );
 }
 const merchants = [
-  ["cardlink", "Cardlink", "Токен API и ID магазина."],
-  ["rollypay", "RollyPay", "API-ключ кассы. Проверка статуса по API."],
-  [
-    "cryptobot",
-    "CryptoBot",
-    "Токен приложения Crypto Pay. Счёт выставляется в рублях.",
-  ],
+  ["cardlink", "Cardlink"],
+  ["rollypay", "RollyPay"],
+  ["cryptobot", "CryptoBot"],
 ];
+
 function Register({
   name,
   id,
-  hint,
   merchant,
   run,
+  editing,
+  onEdit,
 }: {
   name: string;
   id: string;
-  hint: string;
   merchant?: Merchant;
   run: Run;
+  editing: string;
+  onEdit: (id: string) => void;
 }) {
-  const [shop, setShop] = useState(merchant?.Shop ?? "");
+  const t = useText();
+  const [shop, setShop] = useState(merchant?.Shop || "");
   const [enabled, setEnabled] = useState(!!merchant?.Enabled);
+  const [hasKey, key] = useState(false);
+  const [error, fail] = useState(false);
+  const token = useRef<HTMLInputElement>(null);
+  const locked = useRef(false);
+  const [busy, wait] = useState(false);
+  const shopChanged = shop.trim() !== (merchant?.Shop || "");
+  const changed = shopChanged || enabled !== !!merchant?.Enabled || hasKey;
+  const blocked = busy || (!!editing && editing !== id);
+  const hint =
+    id === "cardlink"
+      ? t(
+          "Нужны API-токен и ID магазина.",
+          "Requires an API token and shop ID.",
+        )
+      : id === "cryptobot"
+        ? t(
+            "Токен Crypto Pay. Счёт выставляется в рублях.",
+            "Crypto Pay token. Invoices are in roubles.",
+          )
+        : t(
+            "Используйте API-ключ кассы RollyPay.",
+            "Use the RollyPay API key.",
+          );
+  function reset() {
+    if (token.current) token.current.value = "";
+    key(false);
+    fail(false);
+    setShop(merchant?.Shop || "");
+    setEnabled(!!merchant?.Enabled);
+    onEdit("");
+  }
+  function mark(nextShop: string, isEnabled: boolean, filled: boolean) {
+    onEdit(
+      nextShop.trim() !== (merchant?.Shop || "") ||
+        isEnabled !== !!merchant?.Enabled ||
+        filled
+        ? id
+        : "",
+    );
+    fail(false);
+  }
+  async function send(check: boolean) {
+    if (blocked || locked.current) return;
+    const Token = token.current?.value.trim() || "";
+    if (
+      !check &&
+      ((!Token && (!merchant || shopChanged)) ||
+        (!!Token && !/^[!-~]{8,512}$/.test(Token)) ||
+        (id === "cardlink" && !reference.test(shop.trim())))
+    ) {
+      fail(true);
+      return;
+    }
+    locked.current = true;
+    wait(true);
+    try {
+      if (!check) {
+        if (token.current) token.current.value = "";
+        key(false);
+        mark(shop, enabled, false);
+      }
+      const ok = await run(
+        check ? "merchant-check" : "merchant",
+        check
+          ? { Provider: id }
+          : { Provider: id, Token, Shop: shop.trim(), Enabled: enabled },
+      );
+      if (ok && !check) onEdit("");
+    } finally {
+      locked.current = false;
+      wait(false);
+    }
+  }
   return (
     <form
-      className={s.card}
+      data-register={id}
+      className={s.panel}
       autoComplete="off"
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
-        const input = e.currentTarget.elements.namedItem(
-          "token",
-        ) as HTMLInputElement;
-        const Token = input.value.trim();
-        input.value = "";
-        if (!Token && !merchant) return;
-        await run("merchant", {
-          Provider: id,
-          Shop: shop.trim(),
-          Token,
-          Enabled: enabled,
-        });
+        void send(false);
       }}
     >
-      <div className={s.spread}>
-        <h2 className={s.row}>
-          <CreditCard size={19} />
+      <div className={s.line}>
+        <h2 className={s.heading}>
+          <CreditCard size={19} aria-hidden />
           {name}
         </h2>
-        <StatusLabel tone={merchant?.Enabled ? "good" : "muted"}>
+        <StatusLabel tone={merchant?.Enabled ? "ok" : "muted"}>
           {merchant?.Enabled
-            ? "Включена"
+            ? t("Включена", "Enabled")
             : merchant
-              ? "Отключена"
-              : "Нет ключа"}
+              ? t("Отключена", "Disabled")
+              : t("Нет ключа", "No key")}
         </StatusLabel>
       </div>
       <p>{hint}</p>
       {id === "cardlink" && (
         <label>
-          ID магазина
+          {t("ID магазина", "Shop ID")}
           <Input
             value={shop}
-            onChange={(e) => setShop(e.target.value)}
             maxLength={128}
             required
+            disabled={blocked}
+            onChange={(e) => {
+              setShop(e.target.value);
+              mark(e.target.value, enabled, hasKey);
+            }}
           />
         </label>
       )}
       <label>
-        {merchant ? "Новый ключ для замены" : "Секретный ключ"}
+        {merchant
+          ? t("Новый ключ для замены", "Replacement key")
+          : t("Секретный ключ", "Secret key")}
         <Input
           name="token"
           autoComplete="new-password"
           type="password"
           maxLength={512}
           minLength={8}
-          required={!merchant || merchant.Shop !== shop}
+          required={!merchant || shopChanged}
+          ref={token}
+          disabled={blocked}
           placeholder={
-            merchant ? "Сохранён · оставить пустым" : "Введите токен"
+            merchant
+              ? t("Оставить прежний", "Keep existing key")
+              : t("Введите токен", "Enter token")
           }
+          onChange={(e) => {
+            key(!!e.target.value);
+            mark(shop, enabled, !!e.target.value);
+          }}
         />
       </label>
-      <div className={s.spread}>
-        <label className={s.check}>
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
-          />
-          Принимать оплату
-        </label>
-        <Button type="submit" variant="outline">
-          Сохранить кассу
+      <label className={s.check}>
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={blocked}
+          onChange={(e) => {
+            setEnabled(e.target.checked);
+            mark(shop, e.target.checked, hasKey);
+          }}
+        />
+        {t("Принимать оплату", "Accept payments")}
+      </label>
+      {error && (
+        <p role="alert" className={s.invalid}>
+          {t(
+            "Проверьте ключ и ID магазина. Для смены магазина нужен новый ключ.",
+            "Check the key and shop ID. Changing shops requires a new key.",
+          )}
+        </p>
+      )}
+      <div className={s.actions}>
+        <Button type="submit" disabled={blocked || !changed} loading={busy}>
+          {t("Сохранить кассу", "Save provider")}
         </Button>
+        {changed && (
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={reset}
+            variant="outline"
+          >
+            {t("Сбросить", "Reset")}
+          </Button>
+        )}
       </div>
       {merchant && (
         <Button
-          variant="ghost"
           type="button"
-          onClick={() => run("merchant-check", { Provider: id })}
+          disabled={blocked || changed}
+          variant="outline"
+          onClick={() => send(true)}
         >
-          Проверить сохранённый ключ
+          {t("Проверить сохранённый ключ", "Test saved key")}
         </Button>
       )}
     </form>
   );
 }
+
 export function Registers({
   summary,
   domain,
   run,
+  onDirty,
 }: {
   summary: Summary;
   domain: string;
   run: Run;
+  onDirty?: (value: boolean) => void;
 }) {
+  const t = useText();
+  const [editing, select] = useState("");
+  const edit = (id: string) => {
+    select(id);
+    onDirty?.(!!id);
+  };
   return (
     <div className={s.stack}>
-      <div className={s.note}>
-        <LockKeyhole size={15} style={{ display: "inline" }} /> Ключи доступны
-        для записи только главному администратору. Изменения кассы вступают в
-        силу сразу. Существующие счета продолжают проверяться после отключения.
-      </div>
-      <div className={s.grid}>
-        {merchants.map(([id, name, hint]) => (
+      <section className={s.panel}>
+        <div className={s.heading}>
+          <span className={s.symbol}>
+            <LockKeyhole size={19} aria-hidden />
+          </span>
+          <div>
+            <h2>{t("Приём платежей", "Payment processing")}</h2>
+            <small>
+              {domain
+                ? "https://" + domain + "/shop"
+                : t("Укажите домен выдачи", "Set the delivery domain")}
+            </small>
+          </div>
+        </div>
+        <p>
+          {t(
+            "Изменения вступают в силу сразу. Существующие счета проверяются и после отключения кассы.",
+            "Changes take effect immediately. Existing invoices are still checked after disabling a provider.",
+          )}
+        </p>
+        {editing && (
+          <div className={s.notice} role="status">
+            {t(
+              "Сохраните изменения этой кассы или сбросьте их перед настройкой другой.",
+              "Save or reset this provider before editing another.",
+            )}
+          </div>
+        )}
+      </section>
+      <div className={s.registers}>
+        {merchants.map(([id, name]) => (
           <Register
             key={id}
             id={id}
             name={name}
-            hint={hint}
             merchant={summary.Merchants?.find((m) => m.Provider === id)}
             run={run}
+            editing={editing}
+            onEdit={edit}
           />
         ))}
-        <div className={s.card}>
-          <h2>Где оплачивает клиент</h2>
-          <p>
-            Кнопка покупки открывает страницу оплаты на домене франшизы.
-            Подписку также можно продлить в личном кабинете.
-          </p>
-          <b>
-            {domain ? "https://" + domain + "/shop" : "Укажите домен выдачи"}
-          </b>
-          <p>
-            Укажите цену в рублях и опубликуйте тариф. Персональная ссылка
-            действует 10 минут. Для нового счёта откройте главное меню бота ещё
-            раз.
-          </p>
-          <p>
-            Сначала сохраните ключ с выключенным приёмом оплаты. Проверьте
-            доступ к API, затем включите кассу. Для проверки реальной оплаты
-            нужен отдельный тестовый заказ.
-          </p>
-        </div>
       </div>
     </div>
   );
 }
-function Reserve({ b, run }: { b: Balance; run: Run }) {
-  const [ref, setRef] = useState(""),
-    [amount, setAmount] = useState(0);
-  return (
-    <div className={s.card}>
-      <div className={s.spread}>
-        <h2>
-          ID {b.Beneficiary} · {b.Currency}
-        </h2>
-        <b className={s.highlight}>
-          {b.Available < 0 ? "Долг " : "Доступно "}
-          {money(Math.abs(b.Available), b.Currency)}
-        </b>
-      </div>
-      <div className={s.stats}>
-        {(
-          [
-            ["Начислено", b.Earned],
-            ["Ожидает", b.Waiting],
-            ["Зарезервировано", b.Reserved],
-            ["Выплачено", b.Paid],
-          ] as const
-        ).map(([k, n]) => (
-          <Stat key={k} name={k} value={money(n, b.Currency)} />
-        ))}
-      </div>
-      {b.Available > 0 && (
-        <div className={s.row}>
-          <Field
-            label={"Резерв · " + b.Currency}
-            value={amount}
-            scale={b.Currency === "RUB" ? 100 : 1}
-            onChange={setAmount}
-          />
-          <label>
-            Номер операции
-            <Input
-              value={ref}
-              onChange={(e) => setRef(e.target.value)}
-              maxLength={128}
-            />
-          </label>
-          <Button
-            leftIcon={<Wallet size={16} />}
-            disabled={!ref.trim() || amount <= 0 || amount > b.Available}
-            onClick={() =>
-              run("reserve", {
-                Beneficiary: b.Beneficiary,
-                Currency: b.Currency,
+
+function Transaction({
+  run,
+  balance,
+  order,
+  recheck = false,
+}: {
+  run: Run;
+  balance?: Balance;
+  order?: Report["Orders"][number];
+  recheck?: boolean;
+}) {
+  const t = useText();
+  const [amount, change] = useState(0),
+    [ref, identify] = useState(""),
+    [confirm, ask] = useState(false),
+    [busy, wait] = useState(false);
+  const active = useRef(false);
+  const [valid, validate] = useState(true);
+  const currency = balance?.Currency || order?.Currency || "RUB";
+  const scale = currency === "RUB" ? 100 : 1;
+  const max = balance
+    ? balance.Available
+    : order
+      ? order.Amount - order.Returned
+      : 0;
+  const refOK = reference.test(ref.trim()) || (recheck && !ref.trim());
+  const allowed =
+    valid &&
+    refOK &&
+    (recheck || (amount >= 1 && amount <= max && Number.isSafeInteger(amount)));
+  const label = balance
+    ? t("Зарезервировать", "Reserve")
+    : recheck
+      ? t("Сверить с кассой", "Check invoice")
+      : t("Учесть возврат", "Record refund");
+  async function submit() {
+    if (!allowed || active.current) return;
+    active.current = true;
+    wait(true);
+    try {
+      const Reference = ref.trim();
+      const done = balance
+        ? await run("reserve", {
+            Beneficiary: balance.Beneficiary,
+            Currency: currency,
+            Amount: amount,
+            Reference,
+          })
+        : order &&
+          (recheck
+            ? await run("recheck", { Payment: order.ID, Reference })
+            : await run("reverse", {
+                Payment: order.ID,
+                Reference,
                 Amount: amount,
-                Reference: ref.trim(),
-              })
+              }));
+      if (done) {
+        change(0);
+        identify("");
+      }
+    } finally {
+      ask(false);
+      wait(false);
+      active.current = false;
+    }
+  }
+  return (
+    <form
+      className={s.section}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (
+          !allowed ||
+          busy ||
+          e.currentTarget.querySelector("[aria-invalid=true]")
+        )
+          return;
+        if (!confirm) return ask(true);
+        void submit();
+      }}
+    >
+      <div className={s.grid} inert={confirm || undefined}>
+        {!recheck && (
+          <Field
+            value={amount}
+            onValidity={validate}
+            scale={scale}
+            max={max / scale}
+            label={
+              balance
+                ? t("Резерв", "Reserve") + " · " + currency
+                : t("Сумма возврата, ₽", "Refund, ₽")
             }
-          >
-            Зарезервировать
-          </Button>
+            onChange={change}
+          />
+        )}
+        <label>
+          {balance
+            ? t("Номер операции", "Transaction reference")
+            : recheck
+              ? t(
+                  "ID счёта · если ещё не привязан",
+                  "Invoice ID · if not linked",
+                )
+              : t("Номер возврата", "Refund reference")}
+          <Input
+            value={ref}
+            maxLength={128}
+            onChange={(e) => identify(e.target.value)}
+            invalid={!!ref.trim() && !refOK}
+          />
+          {!!ref.trim() && !refOK && (
+            <span className={s.invalid}>
+              {t(
+                "Латинские буквы, цифры, дефис и подчёркивание",
+                "Letters A–Z, digits, hyphens and underscores",
+              )}
+            </span>
+          )}
+        </label>
+      </div>
+      {confirm ? (
+        <div className={s.confirm} role="group" aria-label={label}>
+          <strong>
+            {label}
+            {recheck
+              ? ""
+              : " · " + money(amount, currency, t("ru-RU", "en-GB"))}
+          </strong>
+          <p>
+            {balance
+              ? t(
+                  "Сумма станет недоступна для других заявок до оплаты или отмены.",
+                  "The amount stays reserved until paid or released.",
+                )
+              : recheck
+                ? t(
+                    "Проверяется состояние счёта без создания нового платежа.",
+                    "Checks the existing invoice without creating a payment.",
+                  )
+                : t(
+                    "Подтверждайте только возврат, уже выполненный в кассе. Сумма будет вычтена из расчётов.",
+                    "Only confirm a completed refund. The amount will be deducted from settlements.",
+                  )}
+          </p>
+          <div className={s.actions}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => ask(false)}
+            >
+              {t("Назад", "Back")}
+            </Button>
+            <Button type="submit" loading={busy} disabled={!allowed}>
+              {t("Подтвердить", "Confirm")}
+            </Button>
+          </div>
         </div>
+      ) : (
+        <Button type="submit" variant="outline" disabled={!allowed}>
+          {label}
+        </Button>
       )}
-    </div>
+    </form>
   );
 }
-const statuses: Record<string, string> = {
-  pending: "Ожидает",
-  verify: "Сверка",
-  refund_check: "Сверка возврата",
-  paid: "Выдача",
-  delivered: "Выдано",
-  refunded: "Возврат",
-  creating: "Создаётся",
-  review: "Нужна сверка",
-  invoiced: "Выставлен",
-  closed: "Закрыт · сверка",
-  cancelled: "Отменён",
-  failed: "Закрыт",
-};
+
+function statusText(t: T): Record<string, string> {
+  return {
+    pending: t("Ожидает", "Pending"),
+    verify: t("Сверка", "Checking"),
+    refund_check: t("Сверка возврата", "Checking refund"),
+    paid: t("Выдача", "Processing"),
+    delivered: t("Выдано", "Delivered"),
+    refunded: t("Возврат", "Refunded"),
+    creating: t("Создаётся", "Creating"),
+    review: t("Нужна сверка", "Review needed"),
+    invoiced: t("Выставлен", "Invoiced"),
+    closed: t("Закрыт · сверка", "Closed · review"),
+    cancelled: t("Отменён", "Cancelled"),
+    failed: t("Закрыт", "Failed"),
+  };
+}
+
 export function Finance({
   summary: x,
   report,
@@ -319,168 +601,176 @@ export function Finance({
   report: Report;
   run: Run;
 }) {
-  const [refund, setRefund] = useState(""),
-    [amount, setAmount] = useState(0),
-    [ref, setRef] = useState("");
+  const t = useText();
+  const locale = t("ru-RU", "en-GB");
+  const [choice, ask] = useState<{ item: Payout; action: Decision }>();
+  const [done, remember] = useState<string[]>([]);
+  const [busy, wait] = useState(false);
+  const posted = useRef(false);
+  const status = statusText(t);
+  useEffect(() => {
+    ask(undefined);
+    remember([]);
+  }, [x.ID]);
+  useEffect(() => {
+    if (choice && !x.Payouts?.some((p) => matches(p, choice.item)))
+      ask(undefined);
+  }, [choice, x.Payouts]);
+  async function submit(p: Payout) {
+    if (
+      posted.current ||
+      done.includes(p.ID) ||
+      !choice ||
+      !matches(p, choice.item) ||
+      p.State !== "reserved"
+    )
+      return;
+    posted.current = true;
+    wait(true);
+    try {
+      if (await run(choice.action, { Payment: p.ID }))
+        remember((old) => [...old, p.ID]);
+    } finally {
+      ask(undefined);
+      wait(false);
+      posted.current = false;
+    }
+  }
   return (
-    <div className={s.stack}>
-      <div className={s.note}>
-        Сначала создайте резерв. После перевода подтвердите выплату. Переводы и
-        возвраты выполняются вручную вне панели.
-      </div>
-      {x.Balances?.map((b) => (
-        <Reserve key={b.Beneficiary + b.Currency} b={b} run={run} />
-      )) ?? (
-        <p>
-          Начислений пока нет. Доля учитывается после выдачи оплаченной
-          подписки.
-        </p>
-      )}
-      {!!x.Payouts?.length && (
-        <div className={s.card}>
-          <h2>Выплаты</h2>
-          {x.Payouts.map((p) => (
-            <div key={p.ID} className={s.spread}>
-              <div>
-                <b>
-                  {p.Contact ? "Заявка партнёра" : "№ " + p.Reference} · {money(p.Amount, p.Currency)}
-                </b>
-                <p>
-                  ID {p.Beneficiary} · {date(p.Created)}
-                  {p.Contact && <> · <a className={s.highlight} href={"https://t.me/" + p.Contact.slice(1)} target="_blank" rel="noreferrer">{p.Contact}</a></>}
-                </p>
-              </div>
-              {p.State === "reserved" ? (
-                <div className={s.row}>
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      if (confirm("Освободить резерв без выплаты?"))
-                        void run("cancel", { Payment: p.ID });
-                    }}
-                  >
-                    Снять резерв
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      if (
-                        confirm(
-                          "Подтвердить выполненный вручную перевод " +
-                            money(p.Amount, p.Currency) +
-                            " партнёру " +
-                            p.Beneficiary +
-                            "?",
-                        )
-                      )
-                        void run("settle", { Payment: p.ID });
-                    }}
-                  >
-                    Оплачено
-                  </Button>
-                </div>
-              ) : (
-                <span>{p.State === "paid" ? "Оплачено" : "Отменено"}</span>
+    <div className={s.stack} data-franchise-finance="">
+      <section className={s.panel}>
+        <div className={s.heading}>
+          <span className={s.symbol}>
+            <Wallet size={19} aria-hidden />
+          </span>
+          <div>
+            <h2>{t("Заявки и резервы", "Requests and reservations")}</h2>
+            <small>
+              {t(
+                "Переведите деньги вручную и только затем отметьте выплату.",
+                "Transfer the money manually before marking it paid.",
               )}
-            </div>
-          ))}
+            </small>
+          </div>
+        </div>
+        {!x.Payouts?.length ? (
+          <div className={s.empty}>
+            {t("Заявок пока нет", "No requests yet")}
+          </div>
+        ) : (
+          x.Payouts.map((p) => (
+            <PayoutRow
+              key={p.ID}
+              item={p}
+              busy={busy}
+              disabled={busy || !!choice || done.includes(p.ID)}
+              action={
+                choice && matches(choice.item, p) ? choice.action : undefined
+              }
+              onChoose={(action) =>
+                ask(action ? { item: p, action } : undefined)
+              }
+              onSubmit={() => void submit(p)}
+            />
+          ))
+        )}
+      </section>
+      {!x.Balances?.length && (
+        <div className={s.notice}>
+          {t(
+            "Баланс появится после выдачи оплаченной подписки.",
+            "Balances appear after a paid subscription is delivered.",
+          )}
         </div>
       )}
-      <div className={s.card}>
-        <h2>Заказы</h2>
-        {!report.Orders?.length && <p>Заказов ещё нет.</p>}
-        {report.Orders?.map((o) => (
-          <div className={s.stack} key={o.ID}>
-            <hr />
-            <div className={s.spread}>
-              <div>
-                <b>
-                  {o.Plan} ·{" "}
-                  {o.Currency === "TRIAL"
-                    ? "Пробный"
-                    : money(o.Amount, o.Currency)}
-                </b>{" "}
-                · {o.Provider} · {statuses[o.Status] || o.Status}
-                <p>
-                  {date(o.At)} · ID {o.Chat} · {o.ID}
-                </p>
-                {o.Returned > 0 && (
-                  <p>
-                    Возвращено {money(o.Returned, o.Currency)} · Остаток{" "}
-                    {money(o.Amount - o.Returned, o.Currency)}
-                  </p>
-                )}
-                <small>{o.Detail}</small>
+      {x.Balances?.map((b) => {
+        const cash = (v: number) => money(v, b.Currency, locale);
+        return (
+          <section className={s.panel} key={b.Beneficiary + b.Currency}>
+            <div className={s.line}>
+              <h2>
+                {t("Баланс", "Balance")} · ID {b.Beneficiary}
+              </h2>
+              <div className={s.meta}>
+                <small>
+                  {b.Available < 0
+                    ? t("Долг", "Debt")
+                    : t("Доступно", "Available")}
+                </small>
+                <strong className={s.amount}>
+                  {cash(Math.abs(b.Available))}
+                </strong>
               </div>
-              {o.Currency === "RUB" &&
-                o.Status === "delivered" &&
-                o.Returned < o.Amount && (
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setRefund(refund === o.ID ? "" : o.ID);
-                      setAmount(0);
-                      setRef("");
-                    }}
-                  >
-                    Учесть возврат
-                  </Button>
-                )}
-              {o.Status === "review" && (
-                <Button
-                  onClick={() => {
-                    const Reference = prompt(
-                      "ID счёта из кассы. Если уже привязан, оставьте поле пустым.",
-                    );
-                    if (Reference !== null)
-                      void run("recheck", {
-                        Payment: o.ID,
-                        Reference: Reference.trim(),
-                      });
-                  }}
-                >
-                  Сверить с кассой
-                </Button>
+            </div>
+            <div className={s.stats}>
+              <Stat name={t("Начислено", "Earned")} value={cash(b.Earned)} />
+              <Stat name={t("Ожидает", "Waiting")} value={cash(b.Waiting)} />
+              <Stat
+                name={t("В резерве", "Reserved")}
+                value={cash(b.Reserved)}
+              />
+              <Stat name={t("Выплачено", "Paid")} value={cash(b.Paid)} />
+            </div>
+            {b.Available > 0 && (
+              <details>
+                <summary>{t("Создать резерв", "Create reservation")}</summary>
+                <Transaction key={b.Available} balance={b} run={run} />
+              </details>
+            )}
+          </section>
+        );
+      })}
+      <section className={s.panel}>
+        <h2>{t("Заказы", "Orders")}</h2>
+        {!report.Orders?.length && (
+          <div className={s.empty}>
+            {t("Заказов ещё нет.", "No orders yet.")}
+          </div>
+        )}
+        {report.Orders?.map((o) => (
+          <details key={o.ID} className={s.order}>
+            <summary>
+              <span>{o.Plan || o.ID}</span>
+              <span>
+                {o.Currency === "TRIAL"
+                  ? t("Пробный", "Trial")
+                  : money(o.Amount, o.Currency, locale)}
+              </span>
+              <span>{status[o.Status] || o.Status}</span>
+            </summary>
+            <div className={s.section}>
+              <small>
+                {date(o.At, locale)} · Telegram ID {o.Chat} · {o.Provider} ·{" "}
+                {o.ID}
+              </small>
+              {o.Returned > 0 && (
+                <p>
+                  {t("Возвращено", "Refunded")}{" "}
+                  {money(o.Returned, o.Currency, locale)} ·{" "}
+                  {t("Остаток", "Remaining")}{" "}
+                  {money(o.Amount - o.Returned, o.Currency, locale)}
+                </p>
+              )}
+              {o.Detail && <p>{o.Detail}</p>}
+              {(o.Status === "review" ||
+                (o.Currency === "RUB" &&
+                  o.Status === "delivered" &&
+                  o.Returned < o.Amount)) && (
+                <Transaction
+                  key={o.Status + ":" + o.Returned}
+                  order={o}
+                  run={run}
+                  recheck={o.Status === "review"}
+                />
               )}
             </div>
-            {refund === o.ID && (
-              <div className={s.row}>
-                <Field
-                  label="Сумма возврата, ₽"
-                  value={amount}
-                  onChange={setAmount}
-                  scale={100}
-                />
-                <label>
-                  Номер возврата
-                  <Input value={ref} onChange={(e) => setRef(e.target.value)} />
-                </label>
-                <Button
-                  disabled={
-                    !ref.trim() || amount <= 0 || amount > o.Amount - o.Returned
-                  }
-                  onClick={() => {
-                    if (
-                      confirm(
-                        "Возврат уже проведён в кассе? Сумма будет вычтена из расчётов.",
-                      )
-                    )
-                      void run("reverse", {
-                        Payment: o.ID,
-                        Reference: ref.trim(),
-                        Amount: amount,
-                      });
-                  }}
-                >
-                  Подтвердить
-                </Button>
-              </div>
-            )}
-          </div>
+          </details>
         ))}
-      </div>
+      </section>
     </div>
   );
 }
+
 export function Tariff({
   p,
   trial = false,
@@ -494,27 +784,93 @@ export function Tariff({
   onChange: (change: Partial<Plan>) => void;
   onRemove: () => void;
 }) {
+  const t = useText();
+  const [removing, ask] = useState(false);
+  const fields = [
+    ["Days", t("Срок, дней", "Duration, days"), 1, 3660],
+    ["Devices", t("Устройства", "Devices"), 1, 100],
+    ["GB", t("Трафик, ГБ", "Data, GB"), 0, 100000],
+    ["ExtraGB", t("Второй ключ, ГБ", "Second key, GB"), 0, 100000],
+  ] as const;
   return (
-    <section className={s.card}>
-      <div className={s.spread}>
-        <h2>{trial ? "Пробный период" : p.Name || "Новый тариф"}</h2>
-        <Button size="sm" variant="ghost" onClick={onRemove}>
-          Убрать
+    <section data-tariff={trial ? "trial" : "paid"} className={s.panel}>
+      <div className={s.line}>
+        <div className={s.heading}>
+          <span className={s.symbol}>
+            <CircleDollarSign size={19} aria-hidden />
+          </span>
+          <div>
+            <h2>
+              {trial
+                ? t("Пробный период", "Trial")
+                : p.Name || t("Новый тариф", "New plan")}
+            </h2>
+            <small>
+              {trial
+                ? t("Бесплатно", "Free")
+                : money(p.Kopecks || 0, "RUB", t("ru-RU", "en-GB"))}{" "}
+              · {p.Days} {t("дн.", "days")}
+            </small>
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => ask(!removing)}
+        >
+          {t("Убрать", "Remove")}
         </Button>
       </div>
-      <label>
-        Название
-        <Input
-          value={p.Name}
-          maxLength={32}
-          onChange={(e) => onChange({ Name: e.target.value })}
-        />
-      </label>
+      {removing && (
+        <div className={s.confirm}>
+          <strong>
+            {t(
+              "Убрать тариф из черновика?",
+              "Remove this plan from the draft?",
+            )}
+          </strong>
+          <div className={s.actions}>
+            <Button type="button" variant="outline" onClick={() => ask(false)}>
+              {t("Назад", "Back")}
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => {
+                ask(false);
+                onRemove();
+              }}
+            >
+              {t("Убрать тариф", "Remove plan")}
+            </Button>
+          </div>
+        </div>
+      )}
+      <div className={s.grid}>
+        <label>
+          {t("Название", "Name")}
+          <Input
+            value={p.Name}
+            maxLength={32}
+            onChange={(e) => onChange({ Name: e.target.value })}
+          />
+        </label>
+        {!trial && (
+          <Field
+            value={p.Kopecks ?? 0}
+            label={t("Цена, ₽", "Price, ₽")}
+            max={1000000}
+            scale={100}
+            onChange={(Kopecks) => onChange({ Kopecks })}
+          />
+        )}
+      </div>
       {!trial && (
         <label>
-          Описание на странице оплаты
-          <textarea
-            rows={3}
+          {t("Описание на странице оплаты", "Checkout description")}
+          <Textarea
+            rows={2}
             maxLength={600}
             value={p.Description || ""}
             onChange={(e) => onChange({ Description: e.target.value })}
@@ -522,28 +878,23 @@ export function Tariff({
         </label>
       )}
       <div className={s.grid}>
-        {(
-          [
-            ["Days", "Дней", 3660],
-            ["Devices", "Устройств", 100],
-            ["GB", "Трафик, ГБ · 0 без лимита", 100000],
-            ["ExtraGB", "Второй ключ, ГБ", 100000],
-            ["Kopecks", "Цена, ₽", 1000000],
-          ] as const
-        ).map(
-          ([k, label, max]) =>
-            (!trial || k !== "Kopecks") && (
-              <Field
-                key={k}
-                value={p[k] || 0}
-                label={label}
-                max={max}
-                scale={k === "Kopecks" ? 100 : 1}
-                onChange={(v) => onChange({ [k]: v })}
-              />
-            ),
-        )}
+        {fields.map(([k, label, min, max]) => (
+          <Field
+            key={k}
+            value={p[k] || 0}
+            label={label}
+            min={min}
+            max={max}
+            onChange={(v) => onChange({ [k]: v })}
+          />
+        ))}
       </div>
+      <small>
+        {t(
+          "0 ГБ для основного ключа означает безлимитный трафик.",
+          "Set the main key to 0 GB for unlimited traffic.",
+        )}
+      </small>
       {!trial && (
         <>
           <label className={s.check}>
@@ -553,12 +904,15 @@ export function Tariff({
               onChange={(e) =>
                 onChange({ PartnerRate: e.target.checked ? 0 : undefined })
               }
-            />{" "}
-            Отдельная доля партнёра на этом тарифе
+            />
+            {t(
+              "Отдельная доля партнёра на этом тарифе",
+              "Override partner share for this plan",
+            )}
           </label>
           {p.PartnerRate != null && (
             <Field
-              label="Доля на тарифе, %"
+              label={t("Доля на тарифе, %", "Plan share, %")}
               max={100}
               value={p.PartnerRate}
               scale={100}
@@ -569,12 +923,21 @@ export function Tariff({
       )}
       {(["Squads", "Extra"] as const).map((key) => (
         <details key={key}>
-          <summary style={{ cursor: "pointer" }}>
-            {key === "Squads" ? "Внутренние сквады" : "Сквады второго ключа"} ·{" "}
-            {p[key].length}
+          <summary>
+            {key === "Squads"
+              ? t("Внутренние сквады", "Internal squads")
+              : t("Сквады второго ключа", "Second key squads")}{" "}
+            · {p[key].length}
           </summary>
-          <div className={s.stack} style={{ marginTop: 12 }}>
-            {!cat.Internal?.length && <p>Выберите подключение Remnawave.</p>}
+          <div className={s.section}>
+            {!cat.Internal?.length && (
+              <p>
+                {t(
+                  "Выберите подключение Remnawave.",
+                  "Choose a Remnawave connection.",
+                )}
+              </p>
+            )}
             {[
               ...new Set([
                 ...(cat.Internal?.map((x) => x.uuid) || []),
@@ -584,11 +947,12 @@ export function Tariff({
               <label key={id} className={s.check}>
                 <input
                   type="checkbox"
-                  disabled={
-                    p[key === "Squads" ? "Extra" : "Squads"].includes(id) &&
-                    !p[key].includes(id)
-                  }
                   checked={p[key].includes(id)}
+                  disabled={
+                    !p[key].includes(id) &&
+                    (p[key].length >= 48 ||
+                      p[key === "Squads" ? "Extra" : "Squads"].includes(id))
+                  }
                   onChange={(e) =>
                     onChange({
                       [key]: e.target.checked
@@ -606,192 +970,423 @@ export function Tariff({
     </section>
   );
 }
+
+export function CalculatorCard({ b, plans }: { b: Business; plans: Plan[] }) {
+  const t = useText();
+  const [index, select] = useState(0);
+  const [simulation, simulate] = useState<string>();
+  const priced = plans.filter((p) => !!p.Kopecks);
+  const current = priced[index] || priced[0];
+  const example = simulation ?? String(b.Promo ? b.PromoPercent : 0);
+  const percent = units(example);
+  const cash = (v: number) => money(v, "RUB", t("ru-RU", "en-GB"));
+  const messages = {
+    invalid: t(
+      "Проверьте цену, долю и Telegram ID партнёра.",
+      "Check the price, share and partner Telegram ID.",
+    ),
+    limit: t(
+      "Скидка выше установленного потолка.",
+      "The discount exceeds the cap.",
+    ),
+    share: t(
+      "Скидка превышает долю партнёра на этом тарифе.",
+      "Discount exceeds the partner share on this plan.",
+    ),
+    floor: t(
+      "Цена после скидки ниже минимальной.",
+      "The discounted price is below the minimum.",
+    ),
+    budget: t(
+      "Даже одной скидке не хватит месячного бюджета.",
+      "The monthly budget cannot cover this discount.",
+    ),
+    rounding: t(
+      "Скидка меньше копейки. Код не сработает.",
+      "The discount is below one kopeck. The code won’t apply.",
+    ),
+  };
+  if (!current)
+    return (
+      <div className={s.notice}>
+        {t(
+          "Укажите цену тарифа для примера расчёта.",
+          "Enter a plan price to preview the split.",
+        )}
+      </div>
+    );
+  const result =
+    percent === undefined ? undefined : preview(b, current, percent);
+  return (
+    <section data-promo-example="" className={s.panel}>
+      <h2 className={s.heading}>
+        <Calculator size={19} aria-hidden />
+        {t("Расчёт оплаты", "Payment breakdown")}
+      </h2>
+      <div className={s.grid}>
+        <label>
+          {t("Тариф", "Plan")}
+          <select
+            value={priced.indexOf(current)}
+            onChange={(e) => select(Number(e.target.value))}
+          >
+            {priced.map((p, i) => (
+              <option key={i} value={i}>
+                {p.Name || "#" + (i + 1)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {t("Пример скидки, %", "Test discount, %")}
+          <Input
+            inputMode="numeric"
+            value={example}
+            onChange={(e) => simulate(e.target.value)}
+          />
+        </label>
+      </div>
+      {simulation !== undefined && (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => simulate(undefined)}
+        >
+          {t("Вернуть условия промокода", "Use promo settings")}
+        </Button>
+      )}
+      <div className={s.estimate} aria-live="polite">
+        <div>
+          {t("Полная цена", "Full price")}
+          <b>{cash(current.Kopecks!)}</b>
+        </div>
+        {!result ? (
+          <p className={s.invalid}>
+            {t(
+              "Укажите целую скидку в процентах.",
+              "Enter a whole percentage.",
+            )}
+          </p>
+        ) : "problem" in result ? (
+          <p className={s.invalid}>{messages[result.problem!]}</p>
+        ) : (
+          <>
+            <div>
+              {t("Скидка", "Discount")} · {percent}%
+              <b>{cash(result.discount)}</b>
+            </div>
+            <div data-share="paid">
+              {t("Клиент платит", "Customer pays")}
+              <b>{cash(result.paid)}</b>
+            </div>
+            <div data-share="partner">
+              {t("Партнёру", "Partner")}
+              <b>{cash(result.partner)}</b>
+            </div>
+            <div data-share="platform">
+              {t("Вам до расходов", "Platform before costs")}
+              <b>{cash(result.platform)}</b>
+            </div>
+          </>
+        )}
+      </div>
+      <small>
+        {t(
+          "Пример без учёта уже потраченного бюджета и числа активаций. Процент здесь не меняет настройки.",
+          "This example excludes previous spending and redemptions. The test percentage does not change settings.",
+        )}
+      </small>
+    </section>
+  );
+}
+
 export function Rules({
   b,
   set,
   plans,
+  published = false,
+  hideCalculator = false,
 }: {
   b: Business;
   set: (v: Partial<Business>) => void;
   plans: Plan[];
+  published?: boolean;
+  hideCalculator?: boolean;
 }) {
-  const first = plans.find((p) => p.Kopecks),
-    price = first?.Kopecks || 0;
+  const t = useText();
   const personal = b.Personal ?? [];
-  function changePerson(i: number, patch: Partial<(typeof personal)[number]>) {
+  const missingPartner =
+    !b.Partner && plans.some((plan) => plan.PartnerRate != null);
+  const belowFloor = plans.find(
+    (plan) => !!plan.Kopecks && plan.Kopecks < b.Floor,
+  );
+  const cap = partner(b.Partner)
+    ? Math.min(Math.floor(b.Rate / 100), b.MaxDiscount)
+    : 0;
+  const update = (index: number, patch: Partial<(typeof personal)[number]>) =>
     set({
-      Personal: personal.map((d, k) => (k === i ? { ...d, ...patch } : d)),
+      Personal: personal.map((d, i) => (i === index ? { ...d, ...patch } : d)),
     });
-  }
-  const discount = b.Promo ? Math.floor((price * b.PromoPercent) / 100) : 0,
-    net = price - discount,
-    share = b.Partner ? Math.floor((price * (first?.PartnerRate ?? b.Rate)) / 10000) - discount : 0;
   return (
     <div className={s.stack}>
-      <div className={s.card}>
-        <h2 className={s.row}>
-          <BadgePercent size={18} /> Условия партнёра
-        </h2>
+      <section data-partner-rules="" className={s.panel}>
+        <div className={s.line}>
+          <h2 className={s.heading}>
+            <BadgePercent size={19} aria-hidden />
+            {t("Условия партнёра", "Partner terms")}
+          </h2>
+          <StatusLabel tone={published ? "ok" : "muted"}>
+            {published
+              ? t("Опубликовано", "Published")
+              : t("Черновик", "Draft")}
+          </StatusLabel>
+        </div>
         <label>
-          Telegram ID владельца
+          {t("Telegram ID владельца", "Partner Telegram ID")}
           <Input
-            value={b.Partner}
             inputMode="numeric"
+            value={b.Partner}
+            invalid={missingPartner || (!!b.Partner && !partner(b.Partner))}
             onChange={(e) => {
               const Partner = e.target.value.trim();
               set({ Partner, Rate: !Partner ? 0 : b.Partner ? b.Rate : 5000 });
             }}
           />
+          {!!b.Partner && !partner(b.Partner) && (
+            <span className={s.invalid}>
+              {t(
+                "Укажите числовой ID без пробелов.",
+                "Use a numeric ID without spaces.",
+              )}
+            </span>
+          )}
+          {missingPartner && (
+            <span className={s.invalid}>
+              {t(
+                "Укажите Telegram ID или отключите отдельную долю партнёра в тарифах.",
+                "Enter a Telegram ID or remove the partner share overrides from your plans.",
+              )}
+            </span>
+          )}
         </label>
         <div className={s.grid}>
           <Field
-            label="Доля партнёра, %"
+            label={t("Доля партнёра, %", "Partner share, %")}
+            key={b.Partner ? "partner" : "none"}
+            disabled={!b.Partner}
             max={100}
             value={b.Rate}
             scale={100}
-            onChange={(v) => set({ Rate: v })}
+            onChange={(Rate) => set({ Rate })}
           />
           <Field
-            label="Ожидание, дней"
+            label={t("Ожидание, дней", "Hold, days")}
             max={365}
             value={b.Hold}
-            onChange={(v) => set({ Hold: v })}
+            onChange={(Hold) => set({ Hold })}
           />
         </div>
-        <p>
-          Новые условия действуют после публикации. Платформа сохраняет свою долю
-          от полной цены. Скидка вычитается из доли партнёра. Срок идёт с оплаты,
-          деньги доступны после выдачи подписки и окончания ожидания.
-        </p>
-      </div>
-      <div className={s.card}>
-        <h2>Промокоды и скидки</h2>
-        <p>
-          Партнёр управляет своими кодами в Telegram через /partner.
-          Потолок 0% отключает скидки. Ноль в поле бюджета или числа активаций
-          снимает соответствующее ограничение на месяц.
-        </p>
-        <div className={s.note}>
-          {b.Partner && b.Rate >= 100 && b.MaxDiscount
-            ? "После публикации партнёр сможет создавать коды до " + Math.min(Math.floor(b.Rate / 100), b.MaxDiscount) + "%. Скидка целиком вычитается из его доли. На отдельных тарифах действует их собственная доля."
-            : "Чтобы разрешить коды в боте, укажите " + [
-                !b.Partner && "Telegram ID",
-                b.Rate < 100 && "долю от 1%",
-                !b.MaxDiscount && "потолок скидки",
-              ].filter(Boolean).join(", ") + " и опубликуйте настройки."}
+        <div className={s.heading}>
+          <span className={s.symbol}>
+            <Clock3 size={18} aria-hidden />
+          </span>
+          <p>
+            {t(
+              "Отсчёт начинается с оплаты. Вывод доступен после выдачи подписки и окончания ожидания.",
+              "The hold starts at payment. Funds become available after delivery and the end of the hold.",
+            )}
+          </p>
         </div>
-        <label>
-          Промокод платформы · необязательно
-          <Input
-            value={b.Promo}
-            maxLength={32}
-            onChange={(e) => set({ Promo: e.target.value.trim() })}
-          />
-        </label>
+      </section>
+      <section className={s.panel}>
+        <h2>{t("Промокоды и скидки", "Promo codes and discounts")}</h2>
+        <div className={s.notice}>
+          <strong>
+            {cap > 0
+              ? t(
+                  "Новые промокоды партнёра до " + cap + "%",
+                  "New partner codes up to " + cap + "%",
+                )
+              : t(
+                  "Создание промокодов отключено",
+                  "New partner codes disabled",
+                )}
+          </strong>
+          <p>
+            {cap > 0
+              ? t(
+                  "В Telegram через /partner. Скидка целиком вычитается из доли партнёра. На отдельных тарифах действует их собственная доля.",
+                  "Available via /partner in Telegram. The partner funds the entire discount. Plan overrides apply.",
+                )
+              : t(
+                  "Нужны Telegram ID, доля от 1% и ненулевой потолок.",
+                  "Set a Telegram ID, a share of at least 1% and a positive discount cap.",
+                )}
+          </p>
+          {!published && (
+            <small>
+              {t(
+                "Условия изменятся после публикации бота.",
+                "These terms take effect after publishing the bot.",
+              )}
+            </small>
+          )}
+        </div>
         <div className={s.grid}>
-          {(
-            [
-              ["MaxDiscount", "Потолок, %", 1, 99],
-              ["PromoPercent", "Скидка, %", 1, 99],
-              ["Floor", "Мин. цена, ₽", 100, 1000000],
-              ["PromoUses", "Активаций в месяц", 1, 100000],
-              ["Budget", "Бюджет в месяц, ₽", 100, 100000000],
-            ] as const
-          ).map(([k, label, scale, max]) => (
-            <Field
-              key={k}
-              label={label}
-              value={b[k]}
-              scale={scale}
-              max={max}
-              onChange={(v) => set({ [k]: v })}
-            />
-          ))}
+          <Field
+            label={t("Потолок, %", "Discount cap, %")}
+            value={b.MaxDiscount}
+            max={99}
+            onChange={(MaxDiscount) => set({ MaxDiscount })}
+          />
+          <Field
+            label={t("Мин. цена, ₽", "Minimum price, ₽")}
+            issue={
+              belowFloor
+                ? t(
+                    "Минимум выше цены тарифа",
+                    "Minimum exceeds the plan price",
+                  ) +
+                  " · " +
+                  (belowFloor.Name ||
+                    money(belowFloor.Kopecks!, "RUB", t("ru-RU", "en-GB")))
+                : undefined
+            }
+            value={b.Floor}
+            scale={100}
+            max={1000000}
+            onChange={(Floor) => set({ Floor })}
+          />
+          <Field
+            label={t("Активаций в месяц", "Monthly redemptions")}
+            value={b.PromoUses}
+            max={100000}
+            onChange={(PromoUses) => set({ PromoUses })}
+          />
+          <Field
+            label={t("Бюджет в месяц, ₽", "Monthly budget, ₽")}
+            value={b.Budget}
+            scale={100}
+            max={100000000}
+            onChange={(Budget) => set({ Budget })}
+          />
         </div>
-        <h3>Личные скидки · {personal.length} / 100</h3>
-        <p>
-          Скидки не складываются. При равенстве сохраняется личная скидка. Дата
-          окончания включительно, по Москве.
-        </p>
-        {personal.map((d, i) => (
-          <div className={s.stack} key={i}>
+        <small>
+          {t(
+            "Потолок 0% отключает скидки. Ноль в бюджете или активациях снимает соответствующий месячный лимит.",
+            "A 0% cap disables discounts. A zero budget or redemption count removes that monthly limit.",
+          )}
+        </small>
+        <div className={s.section}>
+          <h3>{t("Промокод платформы", "Platform promo code")}</h3>
+          <div className={s.grid}>
             <label>
-              Telegram ID клиента
+              {t("Код · необязательно", "Code · optional")}
               <Input
-                inputMode="numeric"
-                value={d.Chat}
-                maxLength={16}
-                onChange={(e) =>
-                  changePerson(i, { Chat: e.target.value.trim() })
-                }
+                value={b.Promo}
+                maxLength={32}
+                invalid={!!b.Promo && !reference.test(b.Promo)}
+                onChange={(e) => set({ Promo: e.target.value.trim() })}
               />
+              {!!b.Promo && !reference.test(b.Promo) && (
+                <span className={s.invalid}>
+                  {t(
+                    "Латинские буквы, цифры, дефис и подчёркивание",
+                    "Letters A–Z, digits, hyphens and underscores",
+                  )}
+                </span>
+              )}
             </label>
-            <div className={s.grid}>
-              <Field
-                label="Скидка, %"
-                value={d.Percent}
-                max={b.MaxDiscount}
-                onChange={(Percent) => changePerson(i, { Percent })}
-              />
-              <label>
-                Действует до
-                <Input
-                  type="date"
-                  value={d.Until}
-                  onChange={(e) => changePerson(i, { Until: e.target.value })}
-                />
-              </label>
-            </div>
+            <Field
+              label={t("Скидка, %", "Discount, %")}
+              value={b.PromoPercent}
+              min={b.Promo ? 1 : 0}
+              max={b.MaxDiscount}
+              onChange={(PromoPercent) => set({ PromoPercent })}
+            />
+          </div>
+        </div>
+        <details>
+          <summary>
+            {t("Личные скидки", "Personal discounts")} · {personal.length} / 100
+          </summary>
+          <div className={s.section}>
+            <p>
+              {t(
+                "Берётся большая скидка. При равенстве действует личная. Дата включительно по Москве.",
+                "The larger discount applies. Personal discounts win ties. End dates include the full day in Moscow.",
+              )}
+            </p>
+            {personal.map((d, i) => (
+              <div className={s.subpanel} key={i}>
+                <label>
+                  {t("Telegram ID клиента", "Customer Telegram ID")}
+                  <Input
+                    value={d.Chat}
+                    inputMode="numeric"
+                    required
+                    invalid={
+                      !partner(d.Chat) ||
+                      personal.some((q, k) => k !== i && q.Chat === d.Chat)
+                    }
+                    onChange={(e) => update(i, { Chat: e.target.value.trim() })}
+                  />
+                  {(!partner(d.Chat) ||
+                    personal.some((q, k) => k !== i && q.Chat === d.Chat)) && (
+                    <span className={s.invalid}>
+                      {t(
+                        "Укажите числовой ID без повторов.",
+                        "Enter a unique numeric ID.",
+                      )}
+                    </span>
+                  )}
+                </label>
+                <div className={s.grid}>
+                  <Field
+                    label={t("Скидка, %", "Discount, %")}
+                    value={d.Percent}
+                    min={1}
+                    max={b.MaxDiscount}
+                    onChange={(Percent) => update(i, { Percent })}
+                  />
+                  <label>
+                    {t("Действует до", "Valid until")}
+                    <Input
+                      type="date"
+                      value={d.Until}
+                      required
+                      onChange={(e) => update(i, { Until: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    set({ Personal: personal.filter((_, k) => k !== i) })
+                  }
+                >
+                  {t("Убрать скидку", "Remove discount")}
+                </Button>
+              </div>
+            ))}
             <Button
-              variant="ghost"
-              size="sm"
+              type="button"
+              variant="outline"
+              leftIcon={<Plus size={16} />}
+              disabled={personal.length >= 100 || !b.MaxDiscount}
               onClick={() =>
-                set({ Personal: personal.filter((_, k) => k !== i) })
+                set({
+                  Personal: [...personal, { Chat: "", Until: "", Percent: 0 }],
+                })
               }
             >
-              Убрать скидку
+              {t("Добавить личную скидку", "Add personal discount")}
             </Button>
           </div>
-        ))}
-        <Button
-          variant="outline"
-          disabled={personal.length >= 100}
-          onClick={() =>
-            set({
-              Personal: [...personal, { Chat: "", Until: "", Percent: 0 }],
-            })
-          }
-        >
-          Добавить личную скидку
-        </Button>
-        {price > 0 && (
-          <>
-            <hr />
-            <b>
-              {first?.Name} · {money(price)}
-              {discount ? " с промокодом" : ""}
-            </b>
-            {net < b.Floor ||
-            b.PromoPercent > b.MaxDiscount ||
-            (b.Budget > 0 && discount > b.Budget) ||
-            share < 0 || b.Rate > 10000 ? (
-              <p className={s.warn}>Проверьте цену, лимиты и долю.</p>
-            ) : (
-              <>
-                <div className={s.spread}>
-                  Клиент платит<b>{money(net)}</b>
-                </div>
-                <div className={s.spread}>
-                  Партнёру<b className={s.highlight}>{money(share)}</b>
-                </div>
-                <div className={s.spread}>
-                  Вам до расходов<b>{money(net - share)}</b>
-                </div>
-              </>
-            )}
-          </>
-        )}
-      </div>
+        </details>
+      </section>
+      {!hideCalculator && <CalculatorCard b={b} plans={plans} />}
     </div>
   );
 }

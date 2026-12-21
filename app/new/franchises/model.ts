@@ -82,6 +82,7 @@ export type Config = {
   Business: Business;
 };
 export type Item = {
+  Project?: string;
   ID: string;
   Draft: Config;
   LiveNode?: string;
@@ -96,6 +97,7 @@ export type Item = {
   Fault: string;
 };
 export type List = {
+  now?: string;
   items: Item[];
   defaults: Defaults;
   partnerIP?: string;
@@ -143,6 +145,9 @@ export type Summary = {
       }[]
     | null;
 };
+export type Overview = Omit<Summary, "Payouts" | "Merchants"> & {
+  Pending: number;
+};
 export type Report = {
   Days: {
     Day: string;
@@ -180,20 +185,22 @@ export type Preview = {
   Hosts: string[];
   DNS: string[];
 };
-export const money = (n: number, currency = "RUB") =>
+export const money = (n: number, currency = "RUB", locale = "ru-RU") =>
   currency === "XTR"
-    ? n.toLocaleString("ru-RU") + " ★"
-    : new Intl.NumberFormat("ru-RU", {
+    ? n.toLocaleString(locale) + " ★"
+    : new Intl.NumberFormat(locale, {
         style: "currency",
         currency: "RUB",
         minimumFractionDigits: 0,
         maximumFractionDigits: 2,
       }).format(n / 100);
-export const date = (s: string) =>
-  new Date(s).toLocaleString("ru-RU", {
-    dateStyle: "short",
-    timeStyle: "short",
-  });
+export const date = (s: string, locale = "ru-RU") =>
+  Number.isFinite(Date.parse(s))
+    ? new Date(s).toLocaleString(locale, {
+        dateStyle: "short",
+        timeStyle: "short",
+      })
+    : "—";
 export const plan = (trial = false): Plan => ({
   Name: trial ? "Пробный период" : "Стандарт",
   Product: trial ? undefined : crypto.randomUUID(),
@@ -303,10 +310,20 @@ export function fresh(defaults?: Defaults): Config {
 }
 export function normalize(raw: Config): Config {
   const d = structuredClone(raw);
+  for (const key of [
+    "Name",
+    "Node",
+    "Domain",
+    "External",
+    "Connection",
+    "Support",
+    "Logo",
+  ] as const)
+    d[key] ??= "";
   d.Icons ??= {};
   d.Screens ??= {};
   d.Plans ??= [];
-  d.Business ??= { ...fresh().Business, Theme: "" };
+  d.Business = { ...fresh().Business, ...(d.Business ?? { Theme: "" }) };
   for (const p of [...d.Plans, d.Trial])
     if (p) {
       p.Squads ??= [];
@@ -314,8 +331,11 @@ export function normalize(raw: Config): Config {
       p.Kopecks ??= 0;
     }
   delete d.Screens.servers;
-  for (const sc of Object.values(d.Screens))
+  for (const sc of Object.values(d.Screens)) {
+    sc.Text ??= "";
+    sc.Image ??= "";
     sc.Buttons = (sc.Buttons || []).filter((b) => b.Action !== "servers");
+  }
   if (d.Cabinet) {
     d.Cabinet.Methods ??= {};
     d.Cabinet.Packs ??= [];
@@ -323,24 +343,60 @@ export function normalize(raw: Config): Config {
   return d;
 }
 export type Payload = Record<string, unknown>;
+export class FranchiseError extends Error {
+  constructor(
+    public status: number,
+    public reason = "",
+  ) {
+    super("Не удалось подтвердить ответ панели.");
+  }
+}
+
+export const lostAccess = (e: unknown) =>
+  e instanceof FranchiseError && (e.status === 401 || e.status === 403);
+
 export async function api<T>(
   pid: string,
   path: string,
   body?: Payload,
   signal?: AbortSignal,
 ): Promise<T> {
+  const limit = AbortSignal.timeout(body ? 90000 : 20000);
+  const scope = signal ? AbortSignal.any([signal, limit]) : limit;
+  scope.throwIfAborted();
   const r = await fetch("/api/v1/franchises" + (path ? "/" + path : ""), {
     method: body ? "POST" : "GET",
     headers: { "X-Axottle-Project": pid, "Content-Type": "application/json" },
     cache: "no-store",
-    signal,
+    signal: scope,
     body: body ? JSON.stringify({ ...body, Project: pid }) : undefined,
   });
   const v = await r.json().catch(() => null);
-  if (!r.ok || v?.project !== pid)
-    throw Error(
-      v?.error ||
-        "Не удалось получить ответ панели. Проверьте проект и обновите данные.",
-    );
+  scope.throwIfAborted();
+  if (!r.ok) {
+    // Match known failure classes only. Never copy a gateway response or token into the UI.
+    const msg = typeof v?.error === "string" ? v.error : "";
+    // Older Core releases also return 422 on an unconfirmed database commit.
+    if (r.status === 422 && msg === "Хранилище франшиз недоступно.")
+      throw new FranchiseError(0);
+    const reason = /токен|BotFather|Telegram API/i.test(msg)
+      ? "token"
+      : /сквад|Remnawave/i.test(msg)
+        ? "squad"
+        : /домен|DNS|сертификат|HTTPS/i.test(msg)
+          ? "domain"
+          : /тариф|скидк|промокод|процент/i.test(msg)
+            ? "plans"
+            : /нод|агент/i.test(msg)
+              ? "node"
+              : "";
+    throw new FranchiseError(r.status, reason);
+  }
+  if (v?.project !== pid) throw new FranchiseError(0);
+  if (
+    v.canBill === false &&
+    (body || /^(business|payouts|overview)(\?|$)/.test(path))
+  )
+    throw new FranchiseError(403);
   return v;
 }

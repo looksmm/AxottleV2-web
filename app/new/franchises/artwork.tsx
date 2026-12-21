@@ -1,3 +1,4 @@
+import { useText } from "@/lib/state";
 import { useEffect, useRef, useState } from "react";
 import { Download, RefreshCw, RotateCcw, Upload, Eye, X } from "lucide-react";
 import { Button } from "@/components/new/button";
@@ -20,6 +21,32 @@ import { screenNames, type Config } from "./model";
 import s from "./panel.module.css";
 import a from "./artwork.module.css";
 
+const themeNames: Record<string, string> = {
+  horizon: "Horizon",
+  north: "North",
+  orbit: "Orbit",
+  forma: "Amber",
+};
+const sceneNames: Record<string, string> = {
+  start: "Main menu",
+  subscriptions: "My subscriptions",
+  buy: "Checkout",
+  devices: "Devices",
+  traffic: "Traffic",
+  gift: "Gifts",
+  support: "Support",
+  partner: "Partner",
+  promo: "Promo code",
+};
+const screenLabels: Record<string, string> = {
+  new: "New customer",
+  account: "My subscription",
+  active: "Subscriber",
+  expired: "Expired",
+  about: "About",
+  help: "Help",
+};
+class AssetError extends Error {}
 const defaults: Record<string, string> = {
   new: "start",
   active: "start",
@@ -64,7 +91,10 @@ export function artDraft(config: Config): ArtDraft {
   };
 }
 function style(c: Config) {
-  const theme = c.Business.Theme || "horizon";
+  const theme =
+    c.Business.Theme && Object.hasOwn(themes, c.Business.Theme)
+      ? c.Business.Theme
+      : "horizon";
   return {
     theme,
     letter: c.Business.BrandMark || firstLetter(c.Name) || "A",
@@ -172,6 +202,17 @@ type Props = {
   onWork: (v: boolean) => void;
 };
 export function Artwork({ config, ready, draft, change, onWork }: Props) {
+  const tx = useText();
+  const lock = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const [unavailable, fail] = useState(false);
+  const [attempt, retry] = useState(0);
   const { theme, letter, color, variation } = style(config);
   const { selected, custom, avatar } = draft;
   const [message, tell] = useState(""),
@@ -193,6 +234,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
     p: Partial<ArtDraft> = {},
     name?: string,
   ) {
+    if (!mounted.current) return;
     tell("");
     change(
       {
@@ -204,6 +246,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
   }
   useEffect(() => {
     drawn(false);
+    fail(false);
     let disposed = false;
     const frame = requestAnimationFrame(async () => {
       try {
@@ -213,10 +256,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
         art.current = bg;
         redraw((n) => n + 1);
       } catch {
-        if (!disposed)
-          tell(
-            "Не удалось загрузить шрифты. Проверьте соединение и откройте вкладку ещё раз.",
-          );
+        if (!disposed) fail(true);
       }
     });
     return () => {
@@ -225,7 +265,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
       if (art.current) art.current.width = 1;
       art.current = null;
     };
-  }, [theme, variation]);
+  }, [theme, variation, attempt]);
   useEffect(() => {
     const bg = art.current;
     if (!bg) return;
@@ -254,25 +294,39 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
     return () => cancelAnimationFrame(id);
   }, []);
   async function run(fn: () => Promise<void>) {
-    if (working) return;
+    if (lock.current) return;
+    lock.current = true;
     tell("");
     work(true);
     onWork(true);
     try {
       await fn();
     } catch (err) {
-      tell(
-        err instanceof Error && err.message
-          ? err.message
-          : "Проверьте формат и размер файла.",
-      );
+      if (mounted.current)
+        tell(
+          err instanceof AssetError
+            ? err.message
+            : tx(
+                "Не удалось обработать файл. Проверьте формат и размер.",
+                "Could not process this file. Check its format and size.",
+              ),
+        );
     } finally {
-      work(false);
-      onWork(false);
+      lock.current = false;
+      if (mounted.current) {
+        work(false);
+        onWork(false);
+      }
     }
   }
   function background() {
-    if (!art.current) throw Error("Дождитесь загрузки предпросмотра.");
+    if (!art.current)
+      throw new AssetError(
+        tx(
+          "Дождитесь загрузки предпросмотра.",
+          "Wait for the preview to load.",
+        ),
+      );
     return art.current;
   }
   function output(k: string) {
@@ -307,12 +361,20 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
     save("bot-design.zip", await zip(data));
   }
   async function restore(f: File) {
-    if (f.size > 8000000) throw Error("Файл стиля больше 8 МБ.");
+    if (f.size > 8000000)
+      throw new AssetError(
+        tx("Файл стиля больше 8 МБ.", "Style file exceeds 8 MB."),
+      );
     let v: Record<string, unknown>;
     try {
       v = JSON.parse(await f.text());
     } catch {
-      throw Error("Нужен файл style.json из комплекта оформления.");
+      throw new AssetError(
+        tx(
+          "Нужен файл style.json из комплекта оформления.",
+          "Select style.json from the artwork package.",
+        ),
+      );
     }
     if (
       !v ||
@@ -329,7 +391,12 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
       v.variation >= 10000 ||
       typeof v.logo !== "string"
     )
-      throw Error("Нужен файл style.json из комплекта оформления.");
+      throw new AssetError(
+        tx(
+          "Нужен файл style.json из комплекта оформления.",
+          "Select style.json from the artwork package.",
+        ),
+      );
     const custom = v.logo ? await readLogo(v.logo) : null;
     patch(
       {
@@ -340,10 +407,19 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
       },
       { custom },
     );
-    tell("Стиль загружен. Название франшизы сохранено.");
+    if (mounted.current)
+      tell(
+        tx(
+          "Стиль загружен. Название франшизы не изменилось.",
+          "Style imported. Your franchise name is unchanged.",
+        ),
+      );
   }
   function uploadInput(type: "png" | "json") {
-    const text = type === "png" ? "Свой логотип · PNG" : "Импорт стиля";
+    const text =
+      type === "png"
+        ? tx("Свой логотип · PNG", "Upload logo · PNG")
+        : tx("Импорт стиля", "Import style");
     return (
       <label className={a.picker}>
         <Upload size={16} />
@@ -359,7 +435,10 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
             if (!f) return;
             void run(async () => {
               if (type === "json") return restore(f);
-              if (f.size > 8000000) throw Error("Логотип больше 8 МБ.");
+              if (f.size > 8000000)
+                throw new AssetError(
+                  tx("Логотип больше 8 МБ.", "Logo exceeds 8 MB."),
+                );
               patch({}, { custom: await readLogo(await asData(f)) });
             });
           }}
@@ -368,6 +447,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
     );
   }
   function open(key: string, name: string) {
+    if (!rendered || !art.current || lock.current) return;
     title(name);
     display(
       surface(config, draft, background(), key).toDataURL("image/jpeg", 0.92),
@@ -379,20 +459,28 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
       type="button"
       className={a.link}
       disabled={!rendered || working}
-      aria-label={"Скачать · " + name}
+      aria-label={tx("Скачать · ", "Download · ") + name}
       onClick={() => run(async () => save(key + "." + ext, await output(key)))}
     >
-      {key === "avatar" ? "Скачать аватар" : null}
+      {key === "avatar" ? tx("Скачать аватар", "Download avatar") : null}
       <Download size={16} />
     </button>
   );
-  const tg = caption === "В Telegram";
+  const tg = caption === "Telegram";
   return (
-    <div ref={root} className={a.design}>
-      <div className={s.spread}>
+    <div
+      ref={root}
+      className={a.design}
+      data-franchise-art=""
+      aria-busy={working}
+    >
+      <div className={a.mast}>
         <div>
-          <h2>Оформление бота</h2>
-          <p>Одна тема для сайта, аватара и сообщений в Telegram.</p>
+          <h2>{tx("Оформление бота", "Bot artwork")}</h2>
+          <p>
+            {tx("Тема", "Theme")} · {tx(themes[theme].name, themeNames[theme])}{" "}
+            · {tx("Вариант", "Variation")} {variation + 1}
+          </p>
         </div>
         <div className={s.row}>
           <Button
@@ -401,7 +489,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
             disabled={working}
             onClick={() => patch({ ArtVariation: (variation + 1) % 10000 })}
           >
-            Другой пейзаж
+            {tx("Другой пейзаж", "New landscape")}
           </Button>
           <Button
             variant="outline"
@@ -409,23 +497,44 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
             disabled={!rendered || working}
             onClick={() => run(download)}
           >
-            {working ? "Готовим файлы…" : "Скачать комплект"}
+            {working
+              ? tx("Готовим файлы…", "Preparing files…")
+              : tx("Скачать комплект", "Download package")}
           </Button>
         </div>
       </div>
+      {unavailable && (
+        <div role="alert" className={a.alert}>
+          <span>
+            {tx(
+              "Не удалось подготовить предпросмотр.",
+              "Could not prepare the preview.",
+            )}
+          </span>
+          <Button
+            variant="outline"
+            type="button"
+            onClick={() => retry((n) => n + 1)}
+          >
+            {tx("Повторить", "Retry")}
+          </Button>
+        </div>
+      )}
       {ready && count === 0 && (
         <div className={s.note}>
           <div className={s.spread}>
             <span>
-              Баннеры в боте сохранятся. Выберите экраны ниже или обновите все
-              шесть.
+              {tx(
+                "Выберите экраны, на которых нужно обновить баннеры.",
+                "Select which screens should get new banners.",
+              )}
             </span>
             <Button
               variant="outline"
               size="sm"
               onClick={() => patch({}, { selected: { ...defaults } })}
             >
-              Выбрать все экраны
+              {tx("Выбрать все экраны", "Select all screens")}
             </Button>
           </div>
         </div>
@@ -435,24 +544,24 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
           {message}
         </div>
       )}
-      <div className={a.layout}>
+      <div className={a.layout} inert={working}>
         <section className={s.card}>
           <div className={a.identity}>
             <canvas
               width="420"
               height="420"
               data-art="avatar"
-              aria-label="Аватар бота"
+              aria-label={tx("Аватар бота", "Bot avatar")}
             />
             <div>
-              <h3>{config.Name || "Мой сервис"}</h3>
-              <small>бот</small>
-              {link("avatar", "Аватар", "jpeg")}
+              <h3>{config.Name || tx("Мой сервис", "My service")}</h3>
+              <small>Telegram</small>
+              {link("avatar", tx("Аватар", "Avatar"), "jpeg")}
             </div>
           </div>
           <div className={a.inputs}>
             <label>
-              Название
+              {tx("Название", "Name")}
               <Input
                 value={config.Name}
                 maxLength={48}
@@ -460,7 +569,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               />
             </label>
             <label>
-              Буква
+              {tx("Буква", "Initial")}
               <Input
                 value={initial}
                 disabled={!!custom}
@@ -479,12 +588,14 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               variant="outline"
               onClick={() => patch({}, { custom: null })}
             >
-              Убрать логотип
+              {tx("Убрать логотип", "Remove logo")}
             </Button>
           ) : (
             uploadInput("png")
           )}
-          <h3 className={a.divider}>Тема подписки</h3>
+          <h3 className={a.divider}>
+            {tx("Тема подписки", "Subscription theme")}
+          </h3>
           <div className={a.variants}>
             {Object.entries(themes).map(([id, t]) => (
               <button
@@ -496,22 +607,22 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
                 <canvas data-theme={id} width={236} height={106} />
                 <span>
                   <i style={{ background: t.color }} />
-                  {t.name}
+                  {tx(t.name, themeNames[id])}
                 </span>
               </button>
             ))}
           </div>
           <div>
-            <small>Цвет значка</small>
+            <small>{tx("Цвет значка", "Icon color")}</small>
             <div className={a.color}>
               <input
                 type="color"
-                aria-label="Цвет значка"
+                aria-label={tx("Цвет значка", "Icon color")}
                 value={color}
                 onChange={(e) => patch({ Accent: e.target.value })}
               />
               <input
-                aria-label="Код цвета"
+                aria-label={tx("Код цвета", "Hex color code")}
                 maxLength={7}
                 value={hex}
                 onBlur={() => setHex(color)}
@@ -523,7 +634,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               />
               <button
                 type="button"
-                aria-label="Цвет темы"
+                aria-label={tx("Цвет темы", "Restore theme color")}
                 onClick={() => patch({ Accent: themes[theme].color })}
               >
                 <RotateCcw size={16} />
@@ -537,34 +648,49 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               disabled={!ready}
               onChange={(e) => patch({}, { avatar: e.target.checked })}
             />
-            Обновлять аватар в Telegram и в кабинете
+            {tx(
+              "Обновлять аватар в Telegram и в кабинете",
+              "Update avatar in Telegram and the customer dashboard",
+            )}
           </label>
           <div className={a.divider}>{uploadInput("json")}</div>
           <small>
-            Значок вкладки обновляется при публикации. Баннеры появятся при
-            следующем открытии меню. Черновик виден только в панели.
+            {ready
+              ? tx(
+                  "Значок сайта обновится после публикации. Новые баннеры появятся при следующем открытии меню.",
+                  "The site icon updates on publication. Customers see the banners the next time they open the menu.",
+                )
+              : tx(
+                  "Сейчас можно сохранить только тему, цвет и букву. Для загрузки изображений подтвердите привязку домена.",
+                  "For now you can save the theme, color and initial. Verify the domain to upload images.",
+                )}
           </small>
         </section>
         <div className={s.stack}>
           <section className={s.card}>
             <div className={s.spread}>
-              <h3>Баннеры меню</h3>
-              <small>9 изображений · 1920 × 1080</small>
+              <h3>{tx("Баннеры меню", "Menu banners")}</h3>
+              <small>
+                {scenes.length} {tx("изображений", "images")} · 1920 × 1080
+              </small>
             </div>
             <div className={a.gallery}>
               {scenes.map(([key, name]) => (
                 <div key={key}>
                   <button
                     type="button"
-                    aria-label={"Увеличить · " + name}
-                    onClick={() => open(key, name)}
+                    aria-label={
+                      tx("Увеличить · ", "Enlarge · ") +
+                      tx(name, sceneNames[key])
+                    }
+                    onClick={() => open(key, tx(name, sceneNames[key]))}
                     disabled={!rendered}
                   >
                     <canvas width={640} height={360} data-art={key} />
                   </button>
                   <div className={a.legend}>
-                    {name}
-                    {link(key, name, "jpeg")}
+                    {tx(name, sceneNames[key])}
+                    {link(key, tx(name, sceneNames[key]), "jpeg")}
                   </div>
                 </div>
               ))}
@@ -573,31 +699,33 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               <div>
                 <canvas data-art="logo" width={128} height={128} />
                 <div>
-                  Логотип сайта<small>PNG · прозрачный фон</small>
+                  {tx("Логотип сайта", "Site logo")}
+                  <small>PNG · {tx("прозрачный фон", "transparent")}</small>
                 </div>
-                {link("logo", "Логотип", "png")}
+                {link("logo", tx("Логотип", "Logo"), "png")}
               </div>
               <div>
                 <canvas data-art="icon" width={128} height={128} />
                 <div>
-                  Значок вкладки<small>ICO · 16, 32, 48, 256 px</small>
+                  {tx("Значок вкладки", "Site icon")}
+                  <small>ICO · 16, 32, 48, 256 px</small>
                 </div>
-                {link("icon", "Значок", "ico")}
+                {link("icon", tx("Значок", "Icon"), "ico")}
               </div>
               <Button
                 variant="outline"
                 size="sm"
                 leftIcon={<Eye size={16} />}
                 disabled={!rendered}
-                onClick={() => open(selected.active || "start", "В Telegram")}
+                onClick={() => open(selected.active || "start", "Telegram")}
               >
-                В Telegram
+                {tx("В Telegram", "Preview in Telegram")}
               </Button>
             </div>
           </section>
           <section className={s.card}>
             <div className={s.spread}>
-              <h3>Экраны бота</h3>
+              <h3>{tx("Экраны бота", "Bot screens")}</h3>
               {ready && (
                 <div className={s.row}>
                   <Button
@@ -605,14 +733,14 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
                     variant="ghost"
                     onClick={() => patch({}, { selected: { ...defaults } })}
                   >
-                    Выбрать все
+                    {tx("Выбрать все", "Select all")}
                   </Button>
                   <Button
                     size="sm"
                     variant="ghost"
                     onClick={() => patch({}, { selected: {} })}
                   >
-                    Снять выбор
+                    {tx("Снять выбор", "Clear selection")}
                   </Button>
                 </div>
               )}
@@ -621,21 +749,39 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               <>
                 <small>
                   {count
-                    ? "При изменении оформления обновятся выбранные баннеры (" +
+                    ? tx(
+                        "Экраны с новым баннером",
+                        "Screens with new banners",
+                      ) +
+                      " · " +
                       count +
-                      ")."
-                    : "Текущие баннеры останутся без изменений."}{" "}
-                  Тексты и кнопки сохранятся.
+                      " / " +
+                      Object.keys(defaults).length
+                    : tx(
+                        "Текущие баннеры останутся без изменений.",
+                        "Existing banners stay in place.",
+                      )}
+                  {" · "}
+                  {tx(
+                    "Тексты и кнопки сохранятся.",
+                    "Text and buttons stay the same.",
+                  )}
                 </small>
                 <div className={a.assign}>
                   {Object.keys(defaults).map((k) => (
                     <label key={k}>
-                      {screenNames[k]}
+                      {tx(screenNames[k], screenLabels[k])}
                       <Select
                         value={selected[k] || ""}
                         options={[
-                          { value: "", label: "Оставить как есть" },
-                          ...scenes.map(([value, label]) => ({ value, label })),
+                          {
+                            value: "",
+                            label: tx("Оставить как есть", "Keep current"),
+                          },
+                          ...scenes.map(([value, label]) => ({
+                            value,
+                            label: tx(label, sceneNames[value]),
+                          })),
                         ]}
                         onChange={(v) =>
                           patch({}, { selected: { ...selected, [k]: v } })
@@ -647,20 +793,27 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               </>
             ) : (
               <small>
-                Для загрузки баннеров сохраните домен франшизы и подтвердите
-                привязку. Тему и цвет можно выбрать сейчас.
+                {tx(
+                  "Для выбора баннеров сохраните домен франшизы и подтвердите привязку.",
+                  "Save and verify your domain before assigning banners.",
+                )}
               </small>
             )}
           </section>
         </div>
       </div>
-      <dialog ref={dialog} className={a.preview} onClose={() => display("")}>
+      <dialog
+        ref={dialog}
+        aria-label={caption}
+        className={a.preview}
+        onClose={() => display("")}
+      >
         <div className={s.spread}>
           <h3>{caption}</h3>
           <button
             type="button"
             onClick={() => dialog.current?.close()}
-            aria-label="Закрыть"
+            aria-label={tx("Закрыть", "Close")}
           >
             <X size={20} />
           </button>
@@ -670,8 +823,11 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
             <div className={a.telegram}>
               <strong>{config.Name}</strong>
               <img alt="" src={preview} />
-              <p>{config.Screens.active?.Text || "Подписка активна"}</p>
-              {config.Screens.active?.Buttons.map((b, i) => (
+              <p>
+                {config.Screens.active?.Text ||
+                  tx("Подписка активна", "Subscription active")}
+              </p>
+              {config.Screens.active?.Buttons?.map((b, i) => (
                 <div key={i}>{b.Label}</div>
               ))}
             </div>

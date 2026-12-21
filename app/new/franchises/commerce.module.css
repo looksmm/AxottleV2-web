@@ -1,0 +1,344 @@
+.stack,
+.panel,
+.section,
+.subpanel,
+.stat,
+.payment,
+.confirm,
+.empty,
+.estimate,
+.notice,
+.meta,
+.grid,
+.stats,
+.registers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.panel {
+  container: trade / inline-size;
+  border: 1px solid var(--axo-border);
+  background: var(--axo-surface);
+  border-radius: var(--axo-radius-lg);
+  padding: var(--axo-section-gap);
+  box-shadow: var(--axo-shadow-sm);
+}
+.panel
+  :where(
+    input,
+    textarea,
+    select,
+    button,
+    div,
+    p,
+    label,
+    details,
+    summary,
+    span,
+    h2,
+    h3,
+    b,
+    strong,
+    a,
+    form,
+    article,
+    small
+  ) {
+  min-width: 0;
+}
+.panel :where(button, select),
+.section button {
+  max-width: 100%;
+  min-height: 40px;
+  white-space: normal;
+  line-height: 1.35;
+  height: auto;
+  padding-block: 8px;
+  overflow-wrap: normal;
+}
+.panel :where(svg) {
+  flex: none;
+}
+.panel select {
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border-strong);
+  border-radius: var(--axo-radius-sm);
+  padding: 8px 10px;
+  width: 100%;
+  color: var(--axo-text);
+}
+.panel label input:not([type="checkbox"]),
+.panel textarea {
+  width: 100%;
+  max-width: 100%;
+}
+.panel .check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--axo-text);
+  font-size: 14px;
+  cursor: pointer;
+  min-height: 40px;
+}
+.panel .check input {
+  flex: none;
+  width: 19px;
+  height: 19px;
+  accent-color: var(--axo-accent);
+}
+.panel .check:has(input:disabled) {
+  opacity: 0.7;
+  cursor: default;
+}
+.panel details {
+  border-radius: var(--axo-radius-sm);
+  border: 1px solid var(--axo-border);
+  padding: 12px 14px;
+}
+.panel summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.5;
+}
+.panel summary:hover,
+.panel .link:hover {
+  color: var(--axo-accent);
+  text-decoration: underline;
+}
+.meta {
+  gap: 5px;
+  justify-items: start;
+}
+.section {
+  border-top: 1px solid var(--axo-border);
+  padding-top: 16px;
+}
+.panel details > .section {
+  margin-top: 14px;
+}
+.subpanel,
+.stat,
+.notice,
+.alert,
+.success,
+.confirm,
+.empty,
+.estimate {
+  padding: 14px 16px;
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+  background: var(--axo-surface-2);
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.alert,
+.panel .invalid {
+  color: var(--axo-status-crit);
+}
+.alert {
+  background: var(--axo-status-crit-soft);
+  font-size: 14px;
+}
+.success {
+  background: var(--axo-status-ok-soft);
+  color: var(--axo-status-ok);
+}
+.empty {
+  justify-items: center;
+  text-align: center;
+  padding: 24px 16px;
+}
+.stat {
+  gap: 5px;
+}
+.stat b,
+.amount {
+  font-size: 21px;
+  font-weight: 610;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.panel .amount {
+  font-size: 20px;
+}
+.registers {
+  grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
+  align-items: start;
+}
+.grid,
+.stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(162px, 100%), 1fr));
+}
+.line,
+.actions,
+.heading,
+.link,
+.tabs,
+.estimate > div,
+.order summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+}
+.line,
+.estimate > div {
+  justify-content: space-between;
+}
+.heading {
+  flex-wrap: nowrap;
+}
+.symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--axo-accent);
+  width: 40px;
+  height: 40px;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-accent-soft);
+}
+.link {
+  gap: 5px;
+  color: var(--axo-accent);
+  font-weight: 550;
+  flex-wrap: nowrap;
+}
+.link bdi {
+  min-width: 0;
+}
+.tabs button {
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border-strong);
+  border-radius: var(--axo-radius-sm);
+  font-weight: 550;
+  color: var(--axo-text);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 9px 16px;
+}
+.tabs button[aria-pressed="true"] {
+  border-color: var(--axo-accent);
+  color: var(--axo-accent);
+  background: var(--axo-accent-soft);
+}
+.tabs button:disabled {
+  cursor: default;
+}
+.payment {
+  border-top: 1px solid var(--axo-border);
+  padding-top: 16px;
+}
+.paymentRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.8fr) auto;
+  gap: 18px;
+  align-items: center;
+}
+.paymentRow .actions {
+  justify-content: flex-end;
+}
+.confirm {
+  gap: 12px;
+  border-color: color-mix(in srgb, var(--axo-accent) 48%, var(--axo-border));
+}
+.confirm strong {
+  font-size: 15px;
+}
+.estimate > div {
+  font-variant-numeric: tabular-nums;
+}
+.estimate > div:nth-child(3) {
+  border-top: 1px solid var(--axo-border);
+  padding-top: 12px;
+}
+.estimate [data-share="platform"] b {
+  color: var(--axo-accent);
+}
+.order > summary::before {
+  content: "›";
+  font-size: 18px;
+}
+.order[open] > summary::before {
+  transform: rotate(90deg);
+}
+.order > summary span:first-of-type {
+  flex: 1 1 200px;
+}
+.order > summary span:last-of-type {
+  font-size: 13px;
+  color: var(--axo-text-muted);
+}
+@container trade (max-width:800px) {
+  .paymentRow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 14px;
+  }
+  .paymentRow .actions {
+    grid-column: 1/-1;
+    justify-content: flex-start;
+  }
+}
+@container trade (max-width:470px) {
+  .paymentRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .actions,
+  .tabs {
+    width: 100%;
+  }
+  .panel .actions button,
+  .panel .tabs button {
+    flex: 1 1 auto;
+    padding-inline: 12px;
+  }
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+  }
+  .panel .tabs button {
+    padding-inline: 6px;
+    font-size: 13px;
+  }
+}
+@container trade (max-width:342px) {
+  .grid,
+  .stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tabs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .notice,
+  .subpanel,
+  .confirm,
+  .estimate,
+  .stat {
+    padding: 12px;
+  }
+  .panel .confirm .actions button {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 599px) {
+  .panel {
+    padding: 14px;
+  }
+  .stat b {
+    font-size: 19px;
+  }
+}

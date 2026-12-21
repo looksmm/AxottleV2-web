@@ -1,19 +1,36 @@
 .design {
   container-type: inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 20px;
   align-items: start;
 }
-.design h2 {
-  font-size: clamp(21px, 2.1vw, 27px);
-  letter-spacing: -0.7px;
-  font-weight: 700;
+.mast,
+.alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: var(--axo-section-gap);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  background: var(--axo-surface);
+  gap: 16px;
+  min-width: 0;
 }
-.design h3 {
-  font-size: 18px;
-  letter-spacing: -0.35px;
-  font-weight: 650;
+.alert {
+  background: var(--axo-status-crit-soft);
+  color: var(--axo-status-crit);
+}
+.mast p {
+  color: var(--axo-text-muted);
+  line-height: 1.55;
+}
+.mast > div:first-child {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
 }
 .design :is(input, button, select) {
   font-family: inherit;
@@ -72,7 +89,7 @@
 .assign {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 60px;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 .inputs label:last-child input {
@@ -147,12 +164,12 @@
 .color {
   margin-top: 5px;
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) 30px;
+  grid-template-columns: 36px minmax(0, 1fr) 36px;
   align-items: center;
   border: 1px solid var(--axo-border);
   border-radius: 12px;
   padding: 3px 6px;
-  gap: 7px;
+  gap: 12px;
 }
 .color input,
 .color button,
@@ -192,8 +209,8 @@
 .preview button {
   display: grid;
   place-items: center;
-  min-height: 30px;
-  min-width: 30px;
+  min-height: 36px;
+  min-width: 36px;
   color: var(--axo-text-muted);
   border-radius: 9px;
 }
@@ -327,7 +344,59 @@
   .files .link {
     margin-left: auto;
   }
-  .design h3 {
-    font-size: 17px;
+  .mast > div,
+  .mast button,
+  .alert button,
+  .files > button {
+    width: 100%;
+  }
+}
+
+.gallery > div {
+  padding: 8px;
+  border-radius: var(--axo-radius-md);
+  border: 1px solid var(--axo-border);
+  min-width: 0;
+  background: var(--axo-surface-2);
+}
+.identity > div,
+.files > div,
+.files > div > div,
+.layout > div,
+.layout > section {
+  min-width: 0;
+}
+.files canvas,
+.identity canvas,
+.variants i {
+  flex-shrink: 0;
+}
+.design :is(button:disabled, .picker:has(input:disabled)) {
+  cursor: default;
+  opacity: 0.65;
+}
+.design .picker {
+  padding: 8px 12px;
+  text-align: center;
+}
+.preview {
+  max-height: 90dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.preview > img {
+  max-height: 70dvh;
+  object-fit: contain;
+}
+@container (max-width: 268px) {
+  .variants {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inputs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .color {
+    grid-template-columns: 32px minmax(0, 1fr) 36px;
+    gap: 8px;
   }
 }

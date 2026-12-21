@@ -1,6 +1,6 @@
 "use client";
-import { SectionIntro, Facts } from "@/components/new/section-intro";
-import { useEffect, useRef, useState } from "react";
+import { SectionIntro } from "@/components/new/section-intro";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Palette,
@@ -9,6 +9,8 @@ import {
   Globe,
   History,
   Plus,
+  CircleCheck,
+  CircleDashed,
   RefreshCw,
   Send,
   Server,
@@ -40,13 +42,41 @@ import {
   actions,
 } from "./model";
 import { Payouts } from "./payouts";
-import { Finance, Registers, Rules, Stat, Tariff } from "./business";
+import {
+  CalculatorCard,
+  Finance,
+  Registers,
+  Rules,
+  Stat,
+  Tariff,
+} from "./business";
 import s from "./panel.module.css";
 import { Artwork, artDraft, materializeArt } from "./artwork";
 import { CabinetSettings, CatalogPreset, ArtTools } from "./cabinet";
 
+import { Directory, State } from "./directory";
+import {
+  mergeStatus,
+  type ServiceStatus,
+  checkReply,
+  deletionPlan,
+  message,
+  readCatalog,
+  readList,
+  readReport,
+  readSummary,
+  readySteps,
+  sectionNames,
+  sections,
+  selection,
+  useClock,
+  useReading,
+  workspaceURL,
+} from "./workspace";
+import { FranchiseError, lostAccess } from "./model";
+
 export default function Page() {
-  const { project, can, me } = useSession(),
+  const { project, can, scope } = useSession(),
     t = useText();
   if (
     !project ||
@@ -55,31 +85,53 @@ export default function Page() {
       "nodes.operate",
       "subscribers.manage",
       "remnawave.manage",
-    ].every((p) => can(p))
+    ].every(can)
   )
     return (
-      <p>
-        {t(
-          "Выберите проект с правами управления франшизами",
-          "Select a project with franchise permissions",
-        )}
-      </p>
+      <SectionIntro
+        art="shop"
+        title={t("Франшизы", "Franchises")}
+        context={project?.name}
+        description={
+          project
+            ? t(
+                "Для доступа нужны права управления настройками, подписчиками, Remnawave и нодами.",
+                "Access requires permission to manage settings, subscribers, Remnawave and nodes.",
+              )
+            : t(
+                "Выберите проект для работы с франшизами.",
+                "Choose a project to view franchises.",
+              )
+        }
+        actions={
+          !project && (
+            <a className={s.highlight} href="/new/projects">
+              {t("Выбрать проект", "Choose project")}
+            </a>
+          )
+        }
+      />
     );
-  return <Workspace key={project.id + me?.id} pid={project.id} />;
+  return (
+    <Workspace
+      key={scope}
+      pid={project.id}
+      project={project.name}
+      canNodes={can("nodes.view")}
+    />
+  );
 }
-const tabs = [
-  "Обзор",
-  "Тарифы",
-  "Кассы",
-  "Выплаты",
-  "Домен и сайт",
-  "Telegram",
-  "Ноды",
-  "История",
-  "Оформление",
-];
-const tabArt = ["shop", "wallet", "key", "wallet", "globe", "mail", "server", "book", "paint"] as const;
-const sectionKeys = ["overview", "plans", "merchants", "payouts", "domain", "telegram", "nodes", "history", "design"];
+const tabArt = [
+  "shop",
+  "wallet",
+  "key",
+  "wallet",
+  "globe",
+  "mail",
+  "server",
+  "book",
+  "paint",
+] as const;
 const glyphs = [
   ChartColumn,
   TicketPercent,
@@ -92,350 +144,588 @@ const glyphs = [
   Palette,
 ];
 const empty: Catalog = { Internal: [], External: [] };
-const errMsg = (e: unknown) =>
-  e instanceof Error ? e.message : "Ошибка запроса";
-function State({ item: x }: { item: Item }) {
-  const online = x.Last && Date.now() - Date.parse(x.Last) < 75000;
-  return (
-    <StatusLabel tone={x.Fault ? "warn" : x.Running && online ? "ok" : "muted"}>
-      {x.Deleting
-        ? "Удаление"
-        : x.Fault
-          ? "Ошибка"
-          : x.Running
-            ? online
-              ? "На связи"
-              : "Ждём агента"
-            : x.Published
-              ? "Приостановлен"
-              : "Черновик"}
-    </StatusLabel>
-  );
-}
 
-function Workspace({ pid }: { pid: string }) {
-  const [list, setList] = useState<List>(),
-    [items, setItems] = useState<Record<string, Summary>>({}),
+function Workspace({
+  pid,
+  project,
+  canNodes,
+}: {
+  pid: string;
+  project: string;
+  canNodes: boolean;
+}) {
+  const t = useText(),
+    tabs = sectionNames(t),
+    locale = t("ru-RU", "en-GB");
+  const [source, setList] = useState<List>(),
+    [status, updateStatus] = useState<ReturnType<typeof mergeStatus>>(),
+    [stamp, bump] = useState(0),
     [selected, select] = useState(""),
     [config, set] = useState<Config>(() => fresh()),
-    [tab, show] = useState(0),
+    [base, remember] = useState(""),
+    [tab, setTab] = useState(0),
     [busy, lock] = useState(false),
     [error, fail] = useState(""),
     [notice, tell] = useState(""),
-    [report, stats] = useState<Report>(),
-    [catalog, options] = useState<Catalog>(empty),
-    [dirty, mark] = useState(false),
-    [query, search] = useState(""),
     [screen, pick] = useState("new"),
     [preview, remove] = useState<Preview>(),
     [name, confirmName] = useState(""),
     [disconnect, ack] = useState(false),
-    [botToken, secret] = useState(""),
+    [hasInput, hasTokenInput] = useState(false),
     [role, roleView] = useState(false),
-    [metric, setMetric] = useState("New");
-  const bannerScope = useRef(0);
-  const [art, setArt] = useState(() => artDraft(config));
-  const [pendingAction, setAction] = useState("");
-  const [generating, generate] = useState(false);
+    [metric, setMetric] = useState("New"),
+    [art, setArt] = useState(() => artDraft(config)),
+    [pendingAction, setAction] = useState(""),
+    [generating, generate] = useState(false),
+    [cashDraft, setCashDraft] = useState(false),
+    [denied, revoke] = useState(false),
+    [blocked, block] = useState(false);
   const active = useRef(false),
-    epoch = useRef(0);
+    life = useRef(new AbortController()),
+    bannerScope = useRef(0);
+  const botSecret = useRef(""),
+    botField = useRef<HTMLInputElement | null>(null);
+  function secret(value: string) {
+    botSecret.current = value;
+    hasTokenInput(!!value.trim());
+    if (!value && botField.current) botField.current.value = "";
+  }
+  const formRef = useRef<HTMLFieldSetElement>(null);
+  const latest = status?.source === source ? status : undefined;
+  const list = latest?.list || source;
   const item = list?.items.find((i) => i.ID === selected),
-    b = config.Business,
-    summary = items[selected],
     id = item?.ID,
-    editable = !!list?.canBill && !item?.Deleting;
-  useEffect(() => {
-    // Publishing clears Last until the next successful poll. Refresh only
-    // the heartbeat for this exact revision, preserving local form edits.
-    if (!item?.Running || item.Last) return;
-    const c = new AbortController();
-    let tries = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const result = await api<List>(pid, "", undefined, c.signal);
-        const x = result.items.find((x) => x.ID === item.ID);
-        if (c.signal.aborted || !x || x.Revision !== item.Revision) return;
-        if (x.Last) {
-          setList((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  items: prev.items.map((old) =>
-                    old.ID === x.ID && old.Revision === x.Revision
-                      ? { ...old, Last: x.Last, Fault: x.Fault }
-                      : old,
-                  ),
-                }
-              : prev,
-          );
-          return;
-        }
-      } catch {}
-      if (!c.signal.aborted && ++tries < 12) timer = setTimeout(poll, 5000);
-    };
-    timer = setTimeout(poll, 3000);
-    return () => {
-      clearTimeout(timer);
-      c.abort();
-    };
-  }, [pid, item?.ID, item?.Revision, item?.Last, item?.Running]);
-  const update = (patch: Partial<Config>) => {
-    mark(true);
-    set((old) => ({ ...old, ...patch }));
-    tell("");
-  };
-  function open(x?: Item, k = 0) {
-    if (dirty && !confirm("Выйти без сохранения изменений?")) return;
-    bannerScope.current++;
-    select(x?.ID ?? "new");
-    const c = x ? normalize(x.Draft) : fresh(list?.defaults);
-    set(c);
-    setArt(artDraft(c));
-    mark(false);
-    secret("");
-    stats(undefined);
+    b = config.Business;
+  const dirty =
+    !!selected && (hasInput || art.changed || JSON.stringify(config) !== base);
+  const waiting = busy || generating;
+  const editable = !!list?.canBill && !item?.Deleting && !blocked;
+  const now = useClock(list?.now);
+  const resetPreview = () => {
     remove(undefined);
     confirmName("");
     ack(false);
-    pick("new");
-    show(k);
+  };
+  const onDenied = useCallback(() => {
+    life.current.abort();
+    bannerScope.current++;
+    revoke(true);
+    updateStatus(undefined);
+    setList(undefined);
+    select("");
+    secret("");
+    remember("");
+    set(fresh());
+    setArt(artDraft(fresh()));
+    setCashDraft(false);
+    remove(undefined);
     fail("");
     tell("");
-  }
-  async function refresh(next?: string) {
-    const stamp = ++epoch.current;
-    const data = await api<List>(pid, "");
-    if (stamp !== epoch.current) return;
-    setList(data);
-    if (!data.canBill) show((current) => [2, 3].includes(current) ? 0 : current);
-    if (next) {
-      const current = data.items.find((i) => i.ID === next);
-      if (current) {
-        select(next);
-        set(normalize(current.Draft));
-        setArt(artDraft(current.Draft));
-      } else select("");
-      mark(false);
-      secret("");
-      remove(undefined);
-    }
-    if (!data.canBill) return;
-    const summaries: Record<string, Summary> = {};
-    let missed = 0;
-    const pending = data.items.slice();
-    await Promise.all(
-      Array.from({ length: Math.min(pending.length, 3) }, async () => {
-        while (pending.length && stamp === epoch.current) {
-          const target = pending.shift()!;
-          try {
-            summaries[target.ID] = (
-              await api<{ summary: Summary }>(
-                pid,
-                "business?id=" + encodeURIComponent(target.ID),
-              )
-            ).summary;
-          } catch {
-            missed++;
-          }
-        }
-      }),
+    block(false);
+  }, []);
+  const version = stamp + "-" + (item?.Revision || 0);
+  const business = useReading(
+    pid,
+    "business?id=" + encodeURIComponent(id || ""),
+    !waiting && !!id && !!list?.canBill && [0, 2, 3].includes(tab),
+    version,
+    (v: { summary: Summary }) => readSummary(v, id!),
+    onDenied,
+  );
+  const reportRead = useReading(
+    pid,
+    "report?id=" + encodeURIComponent(id || ""),
+    !waiting && !!id && [0, 3, 7].includes(tab),
+    version,
+    readReport,
+    onDenied,
+  );
+  const catalogs = useReading(
+    pid,
+    "catalog?connection=" + encodeURIComponent(config.Connection),
+    !waiting && !!selected && !!config.Connection && [0, 1].includes(tab),
+    stamp,
+    readCatalog,
+    onDenied,
+  );
+  const summary = business.data,
+    report = reportRead.data,
+    catalog = catalogs.data || empty;
+  const abandon = () =>
+    confirm(
+      t(
+        "Выйти без сохранения изменений?",
+        "Discard unsaved changes and leave?",
+      ),
     );
-    if (stamp === epoch.current) {
-      setItems(summaries);
-      if (missed) fail("Не все финансовые данные загружены. Обновите сводку.");
+  function validateFields() {
+    const bad = Array.from(
+      formRef.current?.querySelectorAll<HTMLElement>(
+        "[aria-invalid=true],input:invalid,textarea:invalid",
+      ) || [],
+    ).find((el) => !el.closest("[data-promo-example],form"));
+    if (!bad) return true;
+    const details = bad.closest("details");
+    if (details) details.open = true;
+    bad.focus();
+    fail(
+      t(
+        "Исправьте отмеченное поле перед продолжением.",
+        "Correct the highlighted field before continuing.",
+      ),
+    );
+    return false;
+  }
+  function show(k: number) {
+    if (
+      waiting ||
+      k === tab ||
+      (cashDraft && !abandon()) ||
+      (tab === 1 && !blocked && !validateFields())
+    )
+      return;
+    setCashDraft(false);
+    resetPreview();
+    setTab(k);
+    if (!blocked) {
+      fail("");
+      tell("");
     }
   }
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const saved = params.get("franchise") || "";
-    const key = sectionKeys.indexOf(params.get("section") || "");
-    show(Math.max(0, key));
-    void refresh(saved).catch((e) => fail(errMsg(e)));
-    return () => {
-      epoch.current++;
-    };
-  }, [pid]);
-  useEffect(() => {
-    if (!list) return;
-    const url = new URL(location.href);
-    if (id) {
-      url.searchParams.set("franchise", id);
-      url.searchParams.set("section", sectionKeys[tab]);
-    } else {
-      url.searchParams.delete("franchise");
-      url.searchParams.delete("section");
+  function update(patch: Partial<Config>) {
+    if (!editable) return;
+    set((old) => ({ ...old, ...patch }));
+    tell("");
+    fail("");
+    resetPreview();
+  }
+  function loadDraft(x?: Item, defaults = list?.defaults) {
+    const c = x ? normalize(x.Draft) : fresh(defaults);
+    set(c);
+    remember(JSON.stringify(c));
+    setArt(artDraft(c));
+    secret("");
+    setCashDraft(false);
+    resetPreview();
+    block(false);
+  }
+  function open(x?: Item, k = 0) {
+    if (active.current || (dirty && !abandon())) return;
+    bannerScope.current++;
+    select(x?.ID ?? "new");
+    loadDraft(x);
+    pick("new");
+    setTab(k);
+    roleView(false);
+    fail("");
+    tell("");
+    window.scrollTo(0, 0);
+  }
+  function back() {
+    if (waiting || ((dirty || cashDraft) && !abandon())) return;
+    bannerScope.current++;
+    select("");
+    loadDraft();
+    setTab(0);
+    fail("");
+    tell("");
+    window.scrollTo(0, 0);
+  }
+  async function fetchList(signal = life.current.signal) {
+    const data = readList(await api<List>(pid, "", undefined, signal), pid);
+    signal.throwIfAborted();
+    if (list?.canBill && !data.canBill) throw new FranchiseError(403);
+    return data;
+  }
+  async function refresh(initial = false) {
+    const data = await fetchList();
+    const restored = selection(data, location.search);
+    const current = data.items.find((x) => x.ID === id);
+    if (initial && restored.x) {
+      select(restored.x.ID);
+      setTab(restored.tab);
+      loadDraft(restored.x);
+    } else if (!initial && selected) {
+      if (
+        dirty &&
+        (!current || current.Revision !== item?.Revision || current.Deleting)
+      ) {
+        if (
+          !confirm(
+            t(
+              "На сервере другая версия. Отбросить местные правки и загрузить список заново?",
+              "The server version changed. Discard local edits and reload?",
+            ),
+          )
+        )
+          return false;
+        loadDraft(current);
+      } else if (!dirty) loadDraft(current);
+      if (!current) select("");
+      block(false);
     }
-    if (url.href !== location.href) history.replaceState(history.state, "", url);
-  }, [id, tab, list]);
-  useEffect(() => {
-    if (!id) return;
-    const ctrl = new AbortController();
-    void api<{ report: Report }>(
-      pid,
-      "report?id=" + encodeURIComponent(id),
-      undefined,
-      ctrl.signal,
-    )
-      .then((v) => stats(v.report))
-      .catch((e) => {
-        if (!ctrl.signal.aborted) fail(errMsg(e));
-      });
-    return () => ctrl.abort();
-  }, [pid, id, list]);
-  useEffect(() => {
-    options(empty);
-    if (!selected || !config.Connection) return;
-    const ctrl = new AbortController();
-    void api<{ catalog: Catalog }>(
-      pid,
-      "catalog?connection=" + encodeURIComponent(config.Connection),
-      undefined,
-      ctrl.signal,
-    )
-      .then((x) => options(x.catalog))
-      .catch((e) => {
-        if (!ctrl.signal.aborted) fail(errMsg(e));
-      });
-    return () => ctrl.abort();
-  }, [selected, pid, config.Connection, item?.Revision]);
-  async function run(action: string, data: Payload = {}) {
+    setList(data);
+    bump((n) => n + 1);
+    return true;
+  }
+  async function refreshDirectory() {
     if (active.current) return;
-    if (dirty && action !== "save" && action !== "publish") {
-      fail("Сначала сохраните черновик.");
-      return;
-    }
-    if (
-      action === "publish" &&
-      !confirm(
-        dirty
-          ? "Сохранить изменения и опубликовать бота? Клиенты увидят обновлённое оформление и настройки."
-          : "Опубликовать сохранённый черновик? Изменения затронут новые заказы.",
-      )
-    )
-      return;
-    if (action === "pause" && !confirm("Остановить бота и новые продажи?"))
-      return;
-    if (
-      action === "restore" &&
-      !confirm("Заменить черновик выбранной версией?")
-    )
-      return;
     active.current = true;
-    setAction(action);
     lock(true);
-    let persisted = false;
     fail("");
     tell("");
     try {
-      if (action === "refresh") {
-        await refresh(id);
-        return;
-      }
-      if (action === "save" || action === "publish") {
-        let current = item;
-        const accept = (v: Item) => {
-          setList((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  items: prev.items.some((x) => x.ID === v.ID)
-                    ? prev.items.map((x) => (x.ID === v.ID ? v : x))
-                    : [v, ...prev.items],
-                }
-              : prev,
-          );
-          select(v.ID);
-          set(normalize(v.Draft));
-          setArt({ ...artDraft(v.Draft), custom: art.custom });
-          mark(false);
-          secret("");
-          remove(undefined);
-        };
-        if (dirty || !current) {
-          const Draft = await materializeArt(config, art, uploadBanner);
-          const { item: saved } = await api<{ item: Item }>(pid, "save", {
-            ID: id || "",
-            Revision: current?.Revision || 0,
-            Token: botToken,
-            Draft,
-          });
-          if (
-            !saved?.ID ||
-            (id && saved.ID !== id) ||
-            saved.Revision !== (current?.Revision || 0) + 1 ||
-            !saved.Draft
-          )
-            throw Error(
-              "Панель не подтвердила редакцию. Обновите список перед повтором.",
-            );
-          current = saved;
-          accept(saved);
-          persisted = true;
-        }
-        if (action === "publish" && current) {
-          const { item: live } = await api<{ item: Item }>(pid, action, {
-            ID: current.ID,
-            Revision: current.Revision,
-          });
-          if (
-            !live ||
-            live.ID !== current.ID ||
-            !live.Running ||
-            live.Published !== live.Revision ||
-            live.Revision !== current.Revision + 1
-          )
-            throw Error(
-              "Публикация не подтверждена. Проверьте состояние бота.",
-            );
-          accept(live);
-          tell("Бот опубликован. Версия " + live.Published + ".");
-        } else
-          tell(
-            "Черновик сохранён. Чтобы клиенты увидели изменения, опубликуйте бота.",
-          );
-        return;
-      }
-      const res = await api<{ item?: Item; preview?: Preview }>(pid, action, {
-        ID: id || "",
-        Revision: item?.Revision ?? 0,
-        ...data,
-      });
-      if (action === "merchant-check") {
-        tell("Касса подтвердила доступ к API. Платёж не создавался.");
-        return;
-      }
-      if (action === "delete-preview") {
-        remove(res.preview);
-        return;
-      }
-      mark(false);
-      secret("");
-      const next = action === "delete" ? "" : res.item?.ID || id;
-      if (!next) select("");
-      await refresh(next);
-      tell(
-        (
-          {
-            merchant: "Настройки кассы сохранены.",
-            reserve:
-              "Сумма зарезервирована. Подтвердите выплату после перевода.",
-            settle: "Выплата учтена.",
-            delete: "Запущено удаление. Обновите список для проверки.",
-          } as Record<string, string>
-        )[action] || "Изменения сохранены.",
-      );
+      await refresh();
     } catch (e) {
-      fail(
-        (persisted ? "Черновик сохранён. Публикация не подтверждена. " : "") +
-          errMsg(e),
-      );
+      if (lostAccess(e)) onDenied();
+      else if (!life.current.signal.aborted) fail(message(e, t));
+      throw e;
     } finally {
-      setAction("");
       active.current = false;
       lock(false);
     }
   }
+  useEffect(() => {
+    const c = new AbortController();
+    life.current = c;
+    void refresh(true).catch((e) => {
+      if (!c.signal.aborted) {
+        if (lostAccess(e)) onDenied();
+        else fail(message(e, t));
+      }
+    });
+    return () => {
+      c.abort();
+      bannerScope.current++;
+    };
+  }, [pid]);
+  useEffect(() => {
+    if (!list) return;
+    const url = workspaceURL(location.href, id, tab);
+    if (url !== location.href) history.replaceState(history.state, "", url);
+  }, [id, tab, !!list]);
+  useEffect(() => {
+    if (!source || blocked || waiting || !source.items.some((x) => x.Running))
+      return;
+    const baseline = source;
+    const c = new AbortController();
+    const awaiting = !!item?.Running && !item.Last;
+    let timer: ReturnType<typeof setTimeout>,
+      polling = false,
+      attempts = 0,
+      lastAt = Date.parse(list?.now || "");
+    async function poll() {
+      if (document.hidden || polling || c.signal.aborted || active.current)
+        return;
+      clearTimeout(timer);
+      polling = true;
+      try {
+        const reply = await api<ServiceStatus>(
+          pid,
+          "status",
+          undefined,
+          c.signal,
+        );
+        if (c.signal.aborted || active.current) return;
+        const next = mergeStatus(baseline, reply);
+        if (Date.parse(reply.now!) < lastAt) return;
+        lastAt = Date.parse(reply.now!);
+        updateStatus(next);
+        if (id && next.stale.has(id)) {
+          block(true);
+          fail(
+            t(
+              "Франшиза изменилась на сервере. Обновите данные.",
+              "Server settings changed. Refresh this franchise.",
+            ),
+          );
+        }
+      } catch (e) {
+        if (!c.signal.aborted && lostAccess(e)) onDenied();
+      } finally {
+        polling = false;
+        if (!c.signal.aborted)
+          timer = setTimeout(poll, awaiting && ++attempts < 6 ? 5000 : 30000);
+      }
+    }
+    const resume = () => {
+      if (!document.hidden) void poll();
+    };
+    timer = setTimeout(poll, awaiting ? 3000 : 30000);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      clearTimeout(timer);
+      c.abort();
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [pid, source, id, !!item?.Last, blocked, waiting, onDenied]);
+
+  function accept(x: Item) {
+    setList(
+      (old) =>
+        old && {
+          ...old,
+          items: old.items.some((v) => v.ID === x.ID)
+            ? old.items.map((v) => (v.ID === x.ID ? x : v))
+            : [x, ...old.items],
+        },
+    );
+    select(x.ID);
+    loadDraft(x);
+  }
+  async function run(action: string, payload: Payload = {}): Promise<boolean> {
+    const write = action !== "refresh";
+    if (
+      active.current ||
+      generating ||
+      (write &&
+        (blocked ||
+          !list?.canBill ||
+          (item?.Deleting && !action.startsWith("delete"))))
+    )
+      return false;
+    if (write && dirty && !["save", "publish"].includes(action)) {
+      fail(t("Сначала сохраните черновик.", "Save the draft first."));
+      return false;
+    }
+    if (!write && cashDraft && !abandon()) return false;
+    if (action === "delete-preview") resetPreview();
+    if (["save", "publish"].includes(action) && !validateFields()) return false;
+    if (
+      action === "publish" &&
+      !confirm(
+        dirty
+          ? t(
+              "Сохранить правки и опубликовать бота для клиентов?",
+              "Save edits and publish the bot for clients?",
+            )
+          : t(
+              "Опубликовать сохранённый черновик для клиентов?",
+              "Publish the saved draft to clients?",
+            ),
+      )
+    )
+      return false;
+    if (
+      action === "pause" &&
+      !confirm(
+        t(
+          "Приостановить бота и новые продажи?",
+          "Pause the bot and new sales?",
+        ),
+      )
+    )
+      return false;
+    if (
+      action === "restore" &&
+      !confirm(
+        t(
+          "Заменить черновик выбранной версией?",
+          "Replace the draft with this version?",
+        ),
+      )
+    )
+      return false;
+    const signal = life.current.signal;
+    let persisted = false,
+      sent = false;
+    const post = async (path: string, data: Payload) => {
+      signal.throwIfAborted();
+      sent = true;
+      const reply = await api<{
+        item: Item;
+        preview: Preview;
+        accepted: boolean;
+      }>(pid, path, data, signal);
+      signal.throwIfAborted();
+      return reply;
+    };
+    active.current = true;
+    setAction(action);
+    lock(true);
+    fail("");
+    tell("");
+    try {
+      if (!write) return await refresh(!list);
+      if (action === "save" || action === "publish") {
+        let current = item;
+        if (dirty || !current) {
+          const Draft = await materializeArt(config, art, uploadBanner);
+          const reply = await post("save", {
+            ID: id || "",
+            Revision: current?.Revision || 0,
+            Token: botSecret.current.trim(),
+            Draft,
+          });
+          const saved = checkReply("save", reply.item, pid, current);
+          if (!current && list?.items.some((x) => x.ID === saved.ID))
+            throw new FranchiseError(0);
+          current = saved;
+          accept(saved);
+          persisted = true;
+          if (
+            saved.Draft.PartnerDomain &&
+            saved.Draft.Domain !== item?.Draft.Domain
+          ) {
+            setList(
+              (old) =>
+                old && { ...old, edge: old.edge && { ...old.edge, TXT: {} } },
+            );
+          }
+        }
+        if (action === "publish" && current) {
+          const reply = await post(action, {
+            ID: current.ID,
+            Revision: current.Revision,
+          });
+          const live = checkReply(action, reply.item, pid, current);
+          accept(live);
+          tell(
+            t("Бот опубликован. Версия ", "Bot published. Version ") +
+              live.Published,
+          );
+        } else
+          tell(
+            t(
+              "Черновик сохранён. Опубликуйте бота, чтобы применить изменения.",
+              "Draft saved. Publish the bot to apply changes.",
+            ),
+          );
+        if (
+          current?.Draft.PartnerDomain &&
+          (!item?.Draft.PartnerDomain ||
+            current.Draft.Domain !== item.Draft.Domain)
+        ) {
+          try {
+            const data = await fetchList();
+            setList((old) => old && { ...old, edge: data.edge });
+          } catch (e) {
+            if (lostAccess(e)) throw e;
+            fail(
+              t(
+                "Черновик сохранён. Обновите записи DNS.",
+                "Draft saved. Refresh the DNS records.",
+              ),
+            );
+          }
+        }
+        return true;
+      }
+      if (!item) return false;
+      const res = await post(action, {
+        ...payload,
+        ID: item.ID,
+        Revision: item.Revision,
+      });
+      if (action === "delete-preview") {
+        resetPreview();
+        remove(deletionPlan(res.preview, item));
+        return true;
+      }
+      if (["pause", "provision", "bind", "restore"].includes(action)) {
+        accept(checkReply(action, res.item, pid, item));
+        if (action === "provision") bump((n) => n + 1);
+        tell(
+          (
+            {
+              pause: t("Бот приостановлен.", "Bot paused."),
+              provision: t(
+                "Созданы сквад и страница.",
+                "Squad and page created.",
+              ),
+              bind: t("Домен привязан.", "Domain bound."),
+              restore: t("Версия восстановлена в черновик.", "Draft restored."),
+            } as Record<string, string>
+          )[action],
+        );
+        return true;
+      }
+      if (res.accepted !== true) throw new FranchiseError(0);
+      if (action === "merchant-check") {
+        tell(
+          t(
+            "Касса подтвердила доступ к API. Платёж не создавался.",
+            "Payment provider verified. No charge was made.",
+          ),
+        );
+        return true;
+      }
+      if (action === "delete" || action === "merchant") {
+        const data = await fetchList();
+        const latest = data.items.find((x) => x.ID === item.ID);
+        if (
+          action === "merchant" &&
+          (!latest || latest.Revision <= item.Revision)
+        )
+          throw new FranchiseError(0);
+        setList(data);
+        loadDraft(latest);
+        if (action === "delete") {
+          select("");
+          setTab(0);
+        }
+      }
+      bump((n) => n + 1);
+      tell(
+        (
+          {
+            merchant: t(
+              "Настройки кассы сохранены.",
+              "Provider settings saved.",
+            ),
+            reserve: t(
+              "Сумма зарезервирована. Подтвердите выплату после перевода.",
+              "Amount reserved. Confirm the payout after transferring funds.",
+            ),
+            settle: t("Выплата учтена.", "Payout recorded."),
+            delete: t(
+              "Запущено удаление. Обновите список для проверки.",
+              "Deletion started. Refresh to check progress.",
+            ),
+          } as Record<string, string>
+        )[action] || t("Изменения сохранены.", "Changes saved."),
+      );
+      return true;
+    } catch (e) {
+      if (signal.aborted) return false;
+      if (lostAccess(e)) {
+        onDenied();
+        return false;
+      }
+      const status = e instanceof FranchiseError ? e.status : 0;
+      const unknown =
+        sent &&
+        !["delete-preview", "merchant-check"].includes(action) &&
+        (!status || status === 408 || status >= 500);
+      if (unknown || status === 409) {
+        block(true);
+        resetPreview();
+        secret("");
+      }
+      fail(
+        (persisted
+          ? t(
+              "Черновик сохранён. Публикация не подтверждена. ",
+              "Draft saved. Publication unconfirmed. ",
+            )
+          : "") +
+          (unknown
+            ? t(
+                "Результат не подтверждён. Сверьте данные с сервером перед повтором.",
+                "Result unconfirmed. Refresh the server state before retrying.",
+              )
+            : message(e, t)),
+      );
+      return false;
+    } finally {
+      if (!signal.aborted) {
+        active.current = false;
+        lock(false);
+        setAction("");
+      }
+    }
+  }
+
   const msg = error ? (
     <div className={s.warn} role="alert">
       {error}
@@ -448,143 +738,66 @@ function Workspace({ pid }: { pid: string }) {
   const reload = (
     <Button
       variant="outline"
-      loading={busy}
+      loading={pendingAction === "refresh"}
+      disabled={waiting}
       leftIcon={<RefreshCw size={16} />}
       onClick={() => run("refresh")}
     >
-      Обновить
+      {t("Обновить", "Refresh")}
     </Button>
   );
-  if (!list)
+  if (!source || !list || denied)
     return (
-      <div className={s.stack}>
-        {msg || "Загружаем франшизы…"}
-        {error && reload}
-      </div>
-    );
-  if (!selected) {
-    const rows = list.items.filter((x) =>
-      [x.Username, x.Draft.Name, x.Draft.Business?.Partner, x.Draft.Domain]
-        .join(" ")
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-    );
-    const values = Object.values(items),
-      complete = values.length === list.items.length;
-    const due = (c: string) =>
-      values
-        .flatMap((x) => x.Balances ?? [])
-        .reduce(
-          (a, v) => a + (v.Currency === c ? Math.max(0, v.Available) : 0),
-          0,
-        );
-    return (
-      <div className={s.root} data-franchises>
-        <link rel="stylesheet" href="/assets/franchise/typography.css" />
-        <SectionIntro art="shop" title="Франшизы"
-          context={list.items.length ? "Запущено ботов · " + list.items.filter(i => i.Running).length + " из " + list.items.length : undefined}
-          description={!list.canBill ? "Просмотр проекта. Для изменений войдите под главным администратором панели." :
-            !list.items.length ? "Создайте первую франшизу и свяжите её с ботом Telegram." : undefined}
-          actions={<>{reload}{list.canBill && (
-              <Button leftIcon={<Plus size={17} />} onClick={() => open(undefined, 0)}>
-                Новая франшиза
+      <div
+        data-franchises
+        data-franchise-section={denied ? "denied" : error ? "error" : "loading"}
+      >
+        <SectionIntro
+          art="shop"
+          title={t("Франшизы", "Franchises")}
+          context={project}
+          description={
+            denied ? (
+              <span role="alert">
+                {t(
+                  "Нет доступа к франшизам проекта.",
+                  "Franchise access denied.",
+                )}
+              </span>
+            ) : (
+              msg || t("Загружаем франшизы…", "Loading franchises…")
+            )
+          }
+          actions={
+            denied ? (
+              <Button variant="outline" onClick={() => location.reload()}>
+                {t("Повторить", "Retry")}
               </Button>
-          )}</>}
-          footer={list.canBill && <Facts items={[
-            ["Новых клиентов за 30 дней", complete ? values.reduce((n,x) => n+x.NewClients,0) : "—"],
-            ["Продажи сайта за всё время", complete ? money(values.reduce((n,x) => n+x.RUB,0)) : "—"],
-            ["К выплате · сайт", complete ? money(due("RUB")) : "—"],
-            ["Активных подписок", complete ? values.reduce((n,x) => n+x.Active,0) : "—"],
-          ]} />}
+            ) : (
+              error && reload
+            )
+          }
         />
-        {msg}
-        {list.canBill && <Payouts pid={pid} list={list} refresh={() => refresh()} />}
-        <Input
-          placeholder="Поиск по франшизам"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-        />
-        <div className={s.table}>
-          <table>
-            <thead>
-              <tr>
-                {[
-                  "Франшиза",
-                  "Владелец",
-                  "Клиенты",
-                  "К выплате",
-                  "Бот",
-                  "",
-                ].map((h) => (
-                  <th key={h}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((x) => {
-                const v = items[x.ID];
-                return (
-                  <tr key={x.ID}>
-                    <td data-label="Франшиза">
-                      <button className={s.name} onClick={() => open(x)}>
-                        {x.Draft.Name}
-                      </button>
-                      <small>{x.Draft.Domain || "Домен не задан"}</small>
-                    </td>
-                    <td data-label="Владелец">
-                      {x.Draft.Business?.Partner || "Не задан"}
-                      <small>
-                        {(x.Draft.Business?.Rate || 0) / 100}% · черновик
-                      </small>
-                    </td>
-                    <td data-label="Клиенты">
-                      {v?.Clients ?? "—"}
-                      {v && <small>+{v.NewClients} за месяц</small>}
-                    </td>
-                    <td data-label="К выплате">
-                      {v
-                        ? (v.Balances?.map((y) => (
-                            <div
-                              key={y.Beneficiary + y.Currency}
-                              className={s.highlight}
-                            >
-                              {money(y.Available, y.Currency)} · {y.Beneficiary}
-                            </div>
-                          )) ?? "Нет начислений")
-                        : "—"}
-                    </td>
-                    <td data-label="Бот">
-                      <State item={x} />
-                      <small>{x.Username && "@" + x.Username}</small>
-                    </td>
-                    <td data-label="Действия">
-                      {v?.Payouts?.some((p) => p.Contact && p.State === "reserved") && (
-                        <Button size="sm" onClick={() => open(x, 3)}>Заявки на вывод</Button>
-                      )}
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => open(x)}
-                      >
-                        Открыть
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        {!rows.length && (
-          <p>
-            {query
-              ? "Ничего не найдено"
-              : "Создайте первую франшизу и сохраните черновик для настройки касс."}
-          </p>
-        )}
       </div>
     );
-  }
+  if (!selected)
+    return (
+      <Directory
+        {...{ pid, project, list, source, stamp, now, onDenied, open, busy }}
+        stale={latest?.stale}
+        refresh={refreshDirectory}
+      >
+        {msg}
+        {latest?.changed && (
+          <div role="status" className={s.note}>
+            {t(
+              "Состав или версии франшиз изменились. Обновите список для работы с актуальными данными.",
+              "Franchises changed. Refresh the list to use the current versions.",
+            )}
+          </div>
+        )}
+      </Directory>
+    );
   const view = config.Screens[screen] || {
     Text: "",
     Image: "",
@@ -605,8 +818,14 @@ function Workspace({ pid }: { pid: string }) {
   );
   async function uploadBanner(file: Blob) {
     if (!id || !item || !canUpload)
-      throw Error("Сначала подтвердите домен для загрузки баннеров.");
-    if (file.size > 2 * 1024 * 1024) throw Error("Баннер больше 2 МБ.");
+      throw Error(
+        t(
+          "Сначала подтвердите домен для загрузки баннеров.",
+          "Verify the domain before uploading banners.",
+        ),
+      );
+    if (file.size > 2 * 1024 * 1024)
+      throw Error(t("Баннер больше 2 МБ.", "Banner exceeds 2 MB."));
     const res = await fetch(
       "/api/v1/franchises/banner?id=" +
         encodeURIComponent(id) +
@@ -620,27 +839,42 @@ function Workspace({ pid }: { pid: string }) {
             file.type === "image/x-icon" ? file.type : "image/jpeg",
         },
         body: file,
-        signal: AbortSignal.timeout(32000),
+        signal: AbortSignal.any([
+          life.current.signal,
+          AbortSignal.timeout(32000),
+        ]),
       },
     );
-    const result = await res.json();
+    if (res.status === 401 || res.status === 403) {
+      onDenied();
+      throw new FranchiseError(res.status);
+    }
+    const result = await res.json().catch(() => null);
+    life.current.signal.throwIfAborted();
     if (
       !res.ok ||
-      result.project !== pid ||
+      result?.project !== pid ||
       !result.url ||
+      !result.url.startsWith("https://") ||
       new URL(result.url).hostname !== config.Domain
     )
-      throw Error(result.error || "Проверьте домен и версию франшизы.");
+      throw Error(
+        t(
+          "Проверьте домен и версию франшизы.",
+          "Check the domain and franchise revision.",
+        ),
+      );
     return result.url as string;
   }
   async function manualBanner(file: File) {
-    if (active.current) return;
+    if (active.current) throw new FranchiseError(0);
     const scope = ++bannerScope.current;
     active.current = true;
     lock(true);
     try {
       const Image = await uploadBanner(file);
-      if (scope !== bannerScope.current) throw Error("Сменился черновик");
+      if (scope !== bannerScope.current)
+        throw Error(t("Сменился черновик", "The draft changed"));
       setScreen({
         Image,
         ImageVersion: String(Date.now()),
@@ -656,125 +890,253 @@ function Workspace({ pid }: { pid: string }) {
     }
   }
   const published = !!item?.Running && item.Published === item.Revision;
-  const waiting = busy || generating;
+  const placeCalculator = config.Plans.length === 1 && !config.Trial;
+  const labels: Record<string, string> = {
+    new: "New client",
+    account: "My subscription",
+    active: "Subscriber",
+    expired: "Expired",
+    about: "About",
+    help: "Help",
+    privacy: "Privacy",
+    agreement: "Agreement",
+    contact: "Contact support",
+    renew: "Renew",
+    trial: "Trial",
+    buy: "Buy subscription",
+    invite: "Invite friends",
+    support: "Support",
+    home: "Main menu",
+  };
+  const promoLimit = b.Partner
+    ? Math.min(b.MaxDiscount, Math.floor(b.Rate / 100))
+    : 0;
+  const steps = readySteps(list, item, config, summary, t);
+  const resources = [
+    {
+      view: business,
+      needed: list.canBill && !!id && [0, 2, 3].includes(tab),
+      name: t("Финансы", "Financial summary"),
+    },
+    {
+      view: reportRead,
+      needed: !!id && [0, 3, 7].includes(tab),
+      name: t("Отчёт", "Report"),
+    },
+    {
+      view: catalogs,
+      needed: !!config.Connection && [0, 1].includes(tab),
+      name: t("Сквады Remnawave", "Remnawave squads"),
+    },
+  ];
+  const publishLabel =
+    item?.Published && !item.Running
+      ? t("Запустить бота", "Start bot")
+      : t("Опубликовать бота", "Publish bot");
   return (
-    <PanelEditor project={pid} tag="div" hasChanges={dirty || waiting}>
-      <div className={s.root} data-franchises>
+    <PanelEditor
+      project={pid}
+      tag="div"
+      hasChanges={dirty || cashDraft}
+      saving={waiting && pendingAction !== "refresh"}
+    >
+      <div
+        className={s.root}
+        data-franchises
+        data-franchise-section={sections[tab]}
+        data-franchise-dirty={dirty || cashDraft}
+      >
         <link rel="stylesheet" href="/assets/franchise/typography.css" />
         <div className={s.editorBar}>
           <Button
             variant="ghost"
             leftIcon={<ArrowLeft size={17} />}
             disabled={waiting}
-            onClick={() => {
-              if (!dirty || confirm("Выйти без сохранения?")) {
-                mark(false);
-                select("");
-                secret("");
-                fail("");
-                tell("");
-              }
-            }}
+            onClick={back}
           >
-            Все франшизы
+            {t("Все франшизы", "All franchises")}
           </Button>
-          {item && !dirty && tab !== 8 && <div className={s.readAgain}>{reload}</div>}
-          {editable && (
-            <div className={s.editorActions}>
+          {(blocked || (!!item && !dirty && !cashDraft && tab !== 8)) && reload}
+        </div>
+        <SectionIntro
+          compact
+          art={tabArt[tab]}
+          title={config.Name || t("Новая франшиза", "New franchise")}
+          context={
+            <>
+              <span>{project}</span>
+              {item && <State item={item} now={now} />}{" "}
+              {item?.Username && <span>@{item.Username}</span>}
+            </>
+          }
+          description={
+            <div className={s.revision}>
+              <span>
+                {item
+                  ? t("Редакция ", "Revision ") + item.Revision
+                  : t("Новый черновик", "New draft")}
+              </span>
+              {item && (
+                <span>
+                  {item.Running
+                    ? t("У клиентов версия ", "Live version ") + item.Published
+                    : item.Published
+                      ? t("Последняя публикация ", "Last publication ") +
+                        item.Published
+                      : t("Не опубликовано", "Not published")}
+                </span>
+              )}
+              {(dirty || cashDraft || pendingAction) && (
+                <b role="status">
+                  {pendingAction === "save"
+                    ? t("Сохраняем…", "Saving…")
+                    : pendingAction === "publish"
+                      ? t("Публикуем…", "Publishing…")
+                      : dirty || cashDraft
+                        ? t("Есть несохранённые правки", "Unsaved edits")
+                        : ""}
+                </b>
+              )}
+            </div>
+          }
+          actions={
+            editable && (
+              <>
                 <Button
                   variant="outline"
-                  aria-label="Сохранить черновик"
+                  aria-label={t("Сохранить черновик", "Save draft")}
                   loading={pendingAction === "save"}
                   disabled={
-                    waiting || (!dirty && !!item) || !config.Name.trim()
+                    waiting ||
+                    cashDraft ||
+                    (!dirty && !!item) ||
+                    !config.Name.trim()
                   }
                   onClick={() => run("save")}
                 >
-                  <span>Сохранить<span className={s.detail}> черновик</span></span>
+                  <span>
+                    {t("Сохранить", "Save")}
+                    <span className={s.detail}>{t(" черновик", " draft")}</span>
+                  </span>
                 </Button>
                 {item && (
                   <Button
-                    aria-label="Опубликовать бота"
+                    aria-label={publishLabel}
                     loading={pendingAction === "publish"}
                     disabled={
-                      waiting || (!dirty && published) || !config.Name.trim()
+                      waiting ||
+                      cashDraft ||
+                      (!dirty && published) ||
+                      !config.Name.trim()
                     }
                     onClick={() => run("publish")}
                   >
-                    <span>Опубликовать<span className={s.detail}> бота</span></span>
+                    <span>
+                      {item.Published && !item.Running
+                        ? t("Запустить", "Start")
+                        : t("Опубликовать", "Publish")}
+                      <span className={s.detail}>{t(" бота", " bot")}</span>
+                    </span>
                   </Button>
                 )}
-            </div>
-          )}
-        </div>
-        <SectionIntro compact art={tabArt[tab]} title={config.Name || "Новая франшиза"}
-          context={<>{tabs[tab]}{item && <State item={item} />}</>}
-          description={<>
-              {item?.Username ? "@" + item.Username + " · " : ""}
-              {pendingAction === "save"
-                ? "Сохраняем черновик…"
-                : pendingAction === "publish"
-                  ? "Публикуем бота…"
-                  : dirty
-                    ? "Изменения не сохранены"
-                    : published
-                      ? "Все изменения опубликованы · версия " + item?.Published
-                      : item
-                        ? "Черновик сохранён · " +
-                          (item.Running
-                            ? "у клиентов версия " + item.Published
-                            : "бот не запущен")
-                        : "Новый черновик"}
-          </>}
+              </>
+            )
+          }
         />
-        {item?.Fault && <div className={s.warn}>{item.Fault}</div>}
-        <SectionNav>
-          {[0, 1, 2, 3, 4, 5, 8, 6, 7].map((i) => {
-            const t = tabs[i];
-            const Icon = glyphs[i];
-            return (
-              <button
-                key={i}
-                aria-pressed={tab === i}
-                disabled={waiting || (!list.canBill && [2, 3].includes(i))}
-                onClick={() => show(i)}
-              >
-                <Icon size={16} />
-                {t}
-              </button>
-            );
-          })}
+        <SectionNav
+          className={s.tabs}
+          aria-label={t("Разделы франшизы", "Franchise sections")}
+        >
+          {[0, 1, 2, 3, 4, 5, 8, 6, 7]
+            .filter((i) => list.canBill || ![2, 3].includes(i))
+            .map((i) => {
+              const Icon = glyphs[i];
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  aria-pressed={tab === i}
+                  disabled={waiting}
+                  onClick={() => show(i)}
+                >
+                  <Icon size={16} aria-hidden />
+                  {tabs[i]}
+                </button>
+              );
+            })}
         </SectionNav>
         {msg}
-        {!list.canBill && (
-          <div className={s.note}>
-            Режим просмотра. Изменять настройки и управлять расчётами может
-            главный администратор.
+        {blocked && !error && (
+          <div role="alert" className={s.warn}>
+            {t(
+              "Обновите данные для продолжения.",
+              "Refresh before continuing.",
+            )}
           </div>
         )}
+        {item?.Fault && (
+          <div className={s.warn} role="alert">
+            {t(
+              "Бот сообщил об ошибке. Проверьте ноду и настройки Telegram.",
+              "The bot reported an error. Check its node and Telegram settings.",
+            )}
+          </div>
+        )}
+        {!list.canBill && (
+          <div className={s.note}>
+            {t(
+              "Только просмотр. Настройки и расчёты доступны владельцу панели.",
+              "Read only. Only the panel owner can change settings and manage billing.",
+            )}
+          </div>
+        )}
+        {resources
+          .filter((r) => r.needed && r.view.failed)
+          .map(({ view, name }) => (
+            <div className={s.warn + " " + s.spread} role="alert" key={name}>
+              <span>
+                {name} ·{" "}
+                {t("Не удалось загрузить данные", "Could not load data")}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={waiting}
+                onClick={view.retry}
+              >
+                {t("Повторить", "Retry")}
+              </Button>
+            </div>
+          ))}
         <fieldset
-          disabled={!list.canBill || (!!item?.Deleting && tab !== 7)}
+          ref={formRef}
+          disabled={!list.canBill || (!!item?.Deleting && tab !== 7) || blocked}
           inert={waiting}
           className={s.stack}
-          style={{ padding: 0, margin: 0, border: 0, minInlineSize: 0 }}
         >
           {tab === 0 && (
             <>
               {summary && (
                 <div className={s.stats}>
                   <Stat
-                    name="Клиентов"
+                    name={t("Клиентов", "Clients")}
                     value={summary.Clients}
-                    detail={"Активных · " + summary.Active}
+                    detail={t("Активных · ", "Active · ") + summary.Active}
                   />
                   <Stat
-                    name="Новых за 30 дней"
+                    name={t("Новых за 30 дней", "New in 30 days")}
                     value={summary.NewClients}
-                    detail={"Первых оплат · " + summary.FirstOrders}
+                    detail={
+                      t("Первых оплат · ", "First payments · ") +
+                      summary.FirstOrders
+                    }
                   />
-                  <Stat name="Продажи сайта" value={money(summary.RUB)} />
                   <Stat
-                    name="Касс включено"
+                    name={t("Продажи сайта", "Site sales")}
+                    value={money(summary.RUB, "RUB", locale)}
+                  />
+                  <Stat
+                    name={t("Касс включено", "Active providers")}
                     value={
                       summary.Merchants?.filter((m) => m.Enabled).length || 0
                     }
@@ -783,9 +1145,9 @@ function Workspace({ pid }: { pid: string }) {
               )}
               <div className={s.grid}>
                 <div className={s.card}>
-                  <h2>Параметры сервиса</h2>
+                  <h2>{t("Параметры сервиса", "Service settings")}</h2>
                   <label>
-                    Название
+                    {t("Название", "Name")}
                     <Input
                       name="franchiseName"
                       value={config.Name}
@@ -794,7 +1156,7 @@ function Workspace({ pid }: { pid: string }) {
                     />
                   </label>
                   <label>
-                    Поддержка · HTTPS
+                    {t("Поддержка · HTTPS", "Support · HTTPS")}
                     <Input
                       type="url"
                       value={config.Support}
@@ -805,32 +1167,63 @@ function Workspace({ pid }: { pid: string }) {
                     />
                   </label>
                   <label>
-                    Подключение Remnawave
+                    {t("Подключение Remnawave", "Remnawave connection")}
                     <Select
-                      disabled={!!item?.Published}
+                      ariaLabel={t(
+                        "Подключение Remnawave",
+                        "Remnawave connection",
+                      )}
+                      disabled={!!item?.Published || !!item?.Bound}
                       value={config.Connection}
                       options={(list.connections || []).map((x) => ({
                         value: x.id,
                         label: x.name,
                       }))}
                       onChange={(Connection) => {
+                        if (Connection === config.Connection) return;
                         if (
                           !config.Connection ||
                           confirm(
-                            "При смене подключения выбор сквадов нужно будет проверить заново.",
+                            t(
+                              "При смене подключения сбросится выбор сквадов. Продолжить?",
+                              "Changing connections clears squad selections. Continue?",
+                            ),
                           )
                         )
-                          update({ Connection, External: "" });
+                          update({
+                            Connection,
+                            External: "",
+                            Plans: config.Plans.map((p) => ({
+                              ...p,
+                              Squads: [],
+                              Extra: [],
+                            })),
+                            Trial: config.Trial
+                              ? { ...config.Trial, Squads: [], Extra: [] }
+                              : null,
+                            Cabinet: config.Cabinet
+                              ? { ...config.Cabinet, TrafficSquads: [] }
+                              : undefined,
+                          });
                       }}
                     />
                   </label>
                   <label>
-                    Внешний сквад
+                    {t("Внешний сквад", "External squad")}
                     <Select
-                      disabled={!!item?.Published}
+                      ariaLabel={t("Внешний сквад", "External squad")}
+                      disabled={
+                        !!item?.Published || !!item?.Bound || !catalogs.data
+                      }
                       value={config.External}
                       options={[
-                        { value: "", label: "Создать автоматически" },
+                        {
+                          value: "",
+                          label: t(
+                            "Создать автоматически",
+                            "Create automatically",
+                          ),
+                        },
                         ...(catalog.External || []).map((x) => ({
                           value: x.uuid,
                           label: x.name,
@@ -845,30 +1238,62 @@ function Workspace({ pid }: { pid: string }) {
                       disabled={!editable || !id || dirty || !config.Connection}
                       onClick={() => run("provision")}
                     >
-                      Создать сквад и страницу
+                      {t("Создать сквад и страницу", "Create squad and page")}
                     </Button>
                   )}
-                  <p>
-                    Сохраните подключение, создайте сквад и страницу. Затем
-                    выберите ноду, тарифы, домен и бота.
-                  </p>
+                  {!config.External && (
+                    <p>
+                      {t(
+                        "Сохраните подключение, чтобы создать сквад и страницу.",
+                        "Save your connection to create a squad and page.",
+                      )}
+                    </p>
+                  )}
+                  {(item?.Bound || !!item?.Published) && (
+                    <small>
+                      {t(
+                        "Для смены панели или сквада потребуется перенос подписок.",
+                        "Changing the panel or squad requires migrating subscriptions.",
+                      )}
+                    </small>
+                  )}
                 </div>
                 <div className={s.stack}>
                   <div className={s.card}>
                     <div className={s.spread}>
-                      <h2>За 30 дней</h2>
+                      <h2>{t("За 30 дней", "Last 30 days")}</h2>
                       <Select
+                        ariaLabel={t("Показатель графика", "Chart metric")}
                         value={metric}
                         onChange={setMetric}
                         options={[
-                          { value: "New", label: "Новые клиенты" },
-                          { value: "RUB", label: "Продажи на сайте, ₽" },
+                          {
+                            value: "New",
+                            label: t("Новые клиенты", "New clients"),
+                          },
+                          {
+                            value: "RUB",
+                            label: t("Продажи на сайте, ₽", "Site sales, ₽"),
+                          },
                         ]}
                       />
                     </div>
                     {days.length ? (
                       <>
-                        <div className={s.chart}>
+                        <b className={s.metric}>
+                          {metric === "RUB"
+                            ? money(
+                                values.reduce((n, x) => n + x, 0),
+                                "RUB",
+                                locale,
+                              )
+                            : values.reduce((n, x) => n + x, 0)}
+                        </b>
+                        <div
+                          className={s.chart}
+                          role="img"
+                          aria-label={t("Динамика за 30 дней", "Last 30 days")}
+                        >
                           {days.map((d, i) => (
                             <span
                               key={d.Day}
@@ -876,8 +1301,8 @@ function Workspace({ pid }: { pid: string }) {
                                 d.Day +
                                 " · " +
                                 d.New +
-                                " клиентов · " +
-                                money(d.RUB || 0, "RUB")
+                                t(" клиентов · ", " clients · ") +
+                                money(d.RUB || 0, "RUB", locale)
                               }
                               style={{
                                 height:
@@ -894,73 +1319,60 @@ function Workspace({ pid }: { pid: string }) {
                       </>
                     ) : (
                       <p>
-                        {id && !report
-                          ? "Загрузка статистики…"
-                          : "Данные появятся после регистрации клиентов."}
+                        {reportRead.failed
+                          ? t("Нет данных для графика.", "Chart unavailable.")
+                          : id && !report
+                            ? t("Загрузка статистики…", "Loading statistics…")
+                            : t(
+                                "Данные появятся после регистрации клиентов.",
+                                "Data will appear after the first clients sign up.",
+                              )}
                       </p>
                     )}
                   </div>
                   <div className={s.card}>
-                    <h2>Готовность к запуску</h2>
-                    {[
-                      [
-                        !!list.nodes?.some(
-                          (n) => n.ID === config.Node && n.Ready,
-                        ),
-                        config.Node ? "Агент выбранной ноды" : "Выбрать ноду",
-                        6,
-                      ],
-                      [
-                        !!item?.HasToken,
-                        item?.HasToken
-                          ? "Токен бота сохранён"
-                          : "Подключить бота",
-                        5,
-                      ],
-                      [
-                        !!config.External,
-                        config.External ? "Внешний сквад" : "Назначить сквад",
-                        0,
-                      ],
-                      [
-                        !!item?.Bound &&
-                          item.Draft.Domain === config.Domain &&
-                          item.Draft.External === config.External,
-                        config.Domain
-                          ? "Привязка домена"
-                          : config.Plans.length
-                            ? "Укажите домен для оплаты"
-                            : "Свой домен по желанию",
-                        4,
-                      ],
-                      [
-                        (!!config.Plans.length || !!config.Trial) &&
-                          config.Plans.every((p) => !!p.Kopecks),
-                        "Тарифы",
-                        1,
-                      ],
-                      ...(list.canBill && config.Plans.some((p) => !!p.Kopecks)
-                        ? [
-                            [
-                              !!summary?.Merchants?.some((m) => m.Enabled),
-                              "Приём оплаты на сайте",
-                              2,
-                            ],
-                          ]
-                        : []),
-                    ].map(([ok, text, k]) => (
-                      <button
-                        type="button"
-                        className={s.spread}
-                        key={String(text)}
-                        onClick={() => show(Number(k))}
-                      >
-                        <StatusLabel tone={ok ? "ok" : "muted"}>
-                          {text}
-                        </StatusLabel>
-                        <span className={s.highlight}>Открыть →</span>
-                      </button>
-                    ))}
+                    <div className={s.spread}>
+                      <h2>{t("Подготовка к запуску", "Launch checklist")}</h2>
+                      <b className={s.highlight}>
+                        {steps.filter((x) => x.ok).length} / {steps.length}
+                      </b>
+                    </div>
+                    <div className={s.steps}>
+                      {steps.map((step, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          data-step-state={step.ok ? "done" : "todo"}
+                          onClick={() => {
+                            if (step.tab !== 0) show(step.tab);
+                            else
+                              formRef.current
+                                ?.querySelector<HTMLElement>(
+                                  "[name=franchiseName]",
+                                )
+                                ?.focus();
+                          }}
+                        >
+                          {step.ok ? (
+                            <CircleCheck size={18} />
+                          ) : (
+                            <CircleDashed size={18} />
+                          )}
+                          <span>{step.label}</span>
+                          <span>
+                            {step.ok
+                              ? t("Готово", "Ready")
+                              : t("Проверить", "Check")}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    <small>
+                      {t(
+                        "Список относится к черновику. Готовность бота подтверждается после публикации.",
+                        "These checks cover the draft. The bot reports its status after publication.",
+                      )}
+                    </small>
                   </div>
                 </div>
               </div>
@@ -997,7 +1409,7 @@ function Workspace({ pid }: { pid: string }) {
                   disabled={config.Plans.length >= 25}
                   onClick={() => update({ Plans: [...config.Plans, plan()] })}
                 >
-                  Тариф
+                  {t("Тариф", "Add plan")}
                 </Button>
                 {config.Trial ? (
                   <Tariff
@@ -1014,8 +1426,11 @@ function Workspace({ pid }: { pid: string }) {
                     variant="outline"
                     onClick={() => update({ Trial: plan(true) })}
                   >
-                    Добавить пробный период
+                    {t("Добавить пробный период", "Add a free trial")}
                   </Button>
+                )}
+                {placeCalculator && (
+                  <CalculatorCard b={b} plans={config.Plans} />
                 )}
               </div>
               <div className={s.stack}>
@@ -1026,6 +1441,8 @@ function Workspace({ pid }: { pid: string }) {
                   update={update}
                 />
                 <Rules
+                  published={published && !dirty}
+                  hideCalculator={placeCalculator}
                   b={b}
                   plans={config.Plans}
                   set={(v) => update({ Business: { ...b, ...v } })}
@@ -1034,16 +1451,29 @@ function Workspace({ pid }: { pid: string }) {
             </div>
           )}
           {[2, 3].includes(tab) &&
-            (!summary ? (
-              <p>
+            (business.failed ||
+            (tab === 3 && reportRead.failed) ? null : !summary ? (
+              <p className={s.note}>
                 {!id
-                  ? "Сначала сохраните франшизу."
-                  : "Ожидание финансовой сводки. При ошибке обновите данные."}
+                  ? t(
+                      "Сначала сохраните франшизу.",
+                      "Save the franchise first.",
+                    )
+                  : t(
+                      "Загружаем финансовую сводку…",
+                      "Loading financial summary…",
+                    )}
               </p>
             ) : dirty ? (
-              <p>Сохраните черновик перед работой с кассами и выплатами.</p>
+              <p className={s.note}>
+                {t(
+                  "Сохраните черновик перед работой с кассами и выплатами.",
+                  "Save the draft before managing payments and payouts.",
+                )}
+              </p>
             ) : tab === 2 ? (
               <Registers
+                onDirty={setCashDraft}
                 key={item?.Revision}
                 summary={summary}
                 run={run}
@@ -1052,15 +1482,32 @@ function Workspace({ pid }: { pid: string }) {
             ) : report ? (
               <Finance summary={summary} report={report} run={run} />
             ) : (
-              <p>Загрузка заказов…</p>
+              <p className={s.note}>
+                {t("Загрузка заказов…", "Loading orders…")}
+              </p>
             ))}
           {tab === 4 && (
             <div className={s.split}>
               <div className={s.stack}>
                 <div className={s.card}>
-                  <h2>Домен выдачи</h2>
+                  <div className={s.spread}>
+                    <h2>{t("Домен выдачи", "Subscription domain")}</h2>
+                    {config.Domain && (
+                      <StatusLabel
+                        tone={
+                          item?.Bound && item.Draft.Domain === config.Domain
+                            ? "ok"
+                            : "muted"
+                        }
+                      >
+                        {item?.Bound && item.Draft.Domain === config.Domain
+                          ? t("Привязан", "Bound")
+                          : t("Нужна привязка", "Binding needed")}
+                      </StatusLabel>
+                    )}
+                  </div>
                   <label>
-                    Свой домен
+                    {t("Свой домен", "Custom domain")}
                     <Input
                       value={config.Domain}
                       placeholder="sub.example.org"
@@ -1070,7 +1517,7 @@ function Workspace({ pid }: { pid: string }) {
                     />
                   </label>
                   {(list.edge?.IP || config.PartnerDomain) && (
-                    <label>
+                    <label className={s.check}>
                       <input
                         type="checkbox"
                         checked={!!config.PartnerDomain}
@@ -1078,23 +1525,31 @@ function Workspace({ pid }: { pid: string }) {
                           update({ PartnerDomain: e.target.checked })
                         }
                       />{" "}
-                      Домен партнёра
+                      {t("Домен партнёра", "Partner domain")}
                     </label>
                   )}
                   {config.PartnerDomain ? (
                     !list.edge?.IP ? (
-                      <p>Подключите сервер выдачи для доменов партнёров.</p>
+                      <p>
+                        {t(
+                          "Подключите сервер выдачи для доменов партнёров.",
+                          "Connect the delivery server to enable partner domains.",
+                        )}
+                      </p>
                     ) : dirty || !id || !list.edge.TXT?.[id] ? (
                       <p>
-                        Введите домен и сохраните черновик, чтобы получить две
-                        записи для DNS.
+                        {t(
+                          "Введите домен и сохраните черновик, чтобы получить две записи для DNS.",
+                          "Enter a domain and save your draft to get two DNS records.",
+                        )}
                       </p>
                     ) : (
                       <>
                         <p>
-                          Передайте владельцу домена обе записи. Укажите полные
-                          имена без проксирования. Удалите лишние A и AAAA.
-                          Сохраните TXT для повторных проверок.
+                          {t(
+                            "Передайте владельцу домена обе записи. Укажите полные имена без проксирования. Удалите лишние A и AAAA. Сохраните TXT для повторных проверок.",
+                            "Send both records to the domain owner. Use full names without proxying. Remove other A and AAAA records and keep the TXT record for future checks.",
+                          )}
                         </p>
                         <label>
                           A · {config.Domain}
@@ -1113,17 +1568,22 @@ function Workspace({ pid }: { pid: string }) {
                           />
                         </label>
                         <p>
-                          После обновления DNS запустите проверку HTTPS.
-                          Сертификат выпустится автоматически. Опубликуйте
-                          настройки, чтобы открыть кабинет.
+                          {t(
+                            "После обновления DNS запустите проверку HTTPS. Сертификат выпустится автоматически. Опубликуйте настройки, чтобы открыть кабинет.",
+                            "Once DNS updates, verify HTTPS. The certificate will be issued automatically. Publish to open the client portal.",
+                          )}
                         </p>
                       </>
                     )
                   ) : (
                     <p>
-                      Управляемые зоны ·{" "}
-                      {list.zones?.[config.Connection]?.join(", ") || "нет"}.
-                      Для поддомена запись создаётся при привязке.
+                      {t("Управляемые зоны ·", "Managed zones ·")}{" "}
+                      {list.zones?.[config.Connection]?.join(", ") ||
+                        t("нет", "none")}
+                      {t(
+                        ". Для поддомена запись создаётся при привязке.",
+                        ". The subdomain record is created on binding.",
+                      )}
                     </p>
                   )}
                   <Button
@@ -1137,28 +1597,44 @@ function Workspace({ pid }: { pid: string }) {
                     }
                     onClick={() => run("bind")}
                   >
-                    Привязать и проверить HTTPS
+                    {t("Привязать и проверить HTTPS", "Bind and verify HTTPS")}
                   </Button>
                 </div>
                 <div className={s.card}>
-                  <h2>Оформление</h2>
+                  <h2>{t("Оформление", "Design")}</h2>
                   <Button
                     variant="outline"
                     leftIcon={<Palette size={16} />}
                     onClick={() => show(8)}
                   >
-                    Генератор оформления
+                    {t("Генератор оформления", "Artwork generator")}
                   </Button>
                   <label>
-                    Страница
+                    {t("Страница", "Page")}
                     <Select
+                      ariaLabel={t("Страница", "Page")}
                       value={b.Theme}
                       options={[
-                        { value: "", label: "Стандартная Remnawave" },
-                        { value: "horizon", label: "Горизонт" },
-                        { value: "north", label: "Горизонт · Север" },
-                        { value: "orbit", label: "Горизонт · Орбита" },
-                        { value: "forma", label: "Горизонт · Янтарь" },
+                        {
+                          value: "",
+                          label: t(
+                            "Стандартная Remnawave",
+                            "Remnawave default",
+                          ),
+                        },
+                        { value: "horizon", label: t("Горизонт", "Horizon") },
+                        {
+                          value: "north",
+                          label: t("Горизонт · Север", "Horizon · North"),
+                        },
+                        {
+                          value: "orbit",
+                          label: t("Горизонт · Орбита", "Horizon · Orbit"),
+                        },
+                        {
+                          value: "forma",
+                          label: t("Горизонт · Янтарь", "Horizon · Amber"),
+                        },
                       ]}
                       onChange={(Theme) =>
                         update({ Business: { ...b, Theme } })
@@ -1167,11 +1643,11 @@ function Workspace({ pid }: { pid: string }) {
                   </label>
                   {b.Theme && (
                     <label>
-                      Заголовок страницы
+                      {t("Заголовок страницы", "Page title")}
                       <Input
                         value={b.PageTitle || ""}
                         maxLength={60}
-                        placeholder="Моя подписка"
+                        placeholder={t("Моя подписка", "My subscription")}
                         onChange={(e) =>
                           update({
                             Business: { ...b, PageTitle: e.target.value },
@@ -1181,7 +1657,7 @@ function Workspace({ pid }: { pid: string }) {
                     </label>
                   )}
                   <label>
-                    Адрес логотипа · HTTPS
+                    {t("Адрес логотипа · HTTPS", "Logo URL · HTTPS")}
                     <Input
                       value={config.Logo}
                       onChange={(e) => {
@@ -1194,7 +1670,7 @@ function Workspace({ pid }: { pid: string }) {
                     />
                   </label>
                   <label>
-                    Цвет оформления
+                    {t("Цвет оформления", "Accent colour")}
                     <Input
                       value={b.Accent}
                       maxLength={7}
@@ -1205,13 +1681,15 @@ function Workspace({ pid }: { pid: string }) {
                     />
                   </label>
                   <p>
-                    Название берётся из настроек сервиса. В «Горизонте» видны
-                    только ваша подписка, инструкции и поддержка.
+                    {t(
+                      "Название берётся из настроек сервиса. В «Горизонте» видны только ваша подписка, инструкции и поддержка.",
+                      "The service name comes from your settings. Horizon shows subscription details, instructions and support.",
+                    )}
                   </p>
                 </div>
               </div>
               <div className={s.card}>
-                <h2>Предпросмотр</h2>
+                <h2>{t("Предпросмотр", "Preview")}</h2>
                 {b.Theme ? (
                   <iframe
                     key={JSON.stringify([
@@ -1221,7 +1699,10 @@ function Workspace({ pid }: { pid: string }) {
                       b.Accent,
                       b.PageTitle,
                     ])}
-                    title="Предпросмотр страницы подписки"
+                    title={t(
+                      "Предпросмотр страницы подписки",
+                      "Subscription page preview",
+                    )}
                     sandbox="allow-scripts"
                     className={s.horizon}
                     src={
@@ -1237,8 +1718,10 @@ function Workspace({ pid }: { pid: string }) {
                   />
                 ) : (
                   <p>
-                    Используется страница, назначенная внешнему скваду в
-                    Remnawave.
+                    {t(
+                      "Используется страница, назначенная внешнему скваду в Remnawave.",
+                      "Uses the page assigned to the external squad in Remnawave.",
+                    )}
                   </p>
                 )}
               </div>
@@ -1262,15 +1745,49 @@ function Workspace({ pid }: { pid: string }) {
             <div className={s.split}>
               <div className={s.stack}>
                 <div className={s.card}>
-                  <h2>Подключение Telegram</h2>
+                  <div className={s.spread}>
+                    <h2>{t("Подключение Telegram", "Telegram connection")}</h2>
+                    <StatusLabel tone={item?.HasToken ? "ok" : "muted"}>
+                      {item?.HasToken
+                        ? t("Токен сохранён", "Token saved")
+                        : t("Нужен токен", "Token needed")}
+                    </StatusLabel>
+                  </div>
+                  {item?.Running && (
+                    <div className={s.box}>
+                      <div className={s.spread}>
+                        <div>
+                          <b>@{item.Username}</b>
+                          <small>
+                            {item.Last
+                              ? t("Последний ответ · ", "Last response · ") +
+                                date(item.Last, locale)
+                              : t("Ждём ответ ноды", "Waiting for the node")}
+                          </small>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={dirty}
+                          onClick={() => run("pause")}
+                        >
+                          {t("Приостановить", "Pause")}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                   <details>
-                    <summary>О сервисе и документы</summary>
+                    <summary>
+                      {t("О сервисе и документы", "About and legal documents")}
+                    </summary>
                     <p>
-                      Проверьте документы HideNet, условия и часы работы перед
-                      публикацией. Их можно заменить у этой франшизы.
+                      {t(
+                        "Проверьте документы, условия и часы работы перед публикацией. Ссылки можно изменить для этой франшизы.",
+                        "Review the documents, terms and opening hours before publication. Replace the links for this franchise if needed.",
+                      )}
                     </p>
                     <label>
-                      Конфиденциальность
+                      {t("Конфиденциальность", "Privacy policy")}
                       <Input
                         type="url"
                         value={config.Privacy || ""}
@@ -1280,7 +1797,7 @@ function Workspace({ pid }: { pid: string }) {
                       />
                     </label>
                     <label>
-                      Соглашение
+                      {t("Соглашение", "Agreement")}
                       <Input
                         type="url"
                         value={config.Agreement || ""}
@@ -1294,7 +1811,10 @@ function Workspace({ pid }: { pid: string }) {
                       onClick={() => {
                         if (
                           confirm(
-                            "Заменить тексты и кнопки «О сервисе», помощи и ссылки документов в черновике?",
+                            t(
+                              "Заменить тексты и кнопки «О сервисе», помощи и ссылки документов в черновике?",
+                              "Replace the About and Help text, buttons and document links in this draft?",
+                            ),
                           )
                         ) {
                           update({
@@ -1318,41 +1838,56 @@ function Workspace({ pid }: { pid: string }) {
                         }
                       }}
                     >
-                      Вернуть исходные тексты и ссылки
+                      {t(
+                        "Вернуть исходные тексты и ссылки",
+                        "Restore default text and links",
+                      )}
                     </Button>
                   </details>
                   <label>
-                    Токен BotFather
+                    {t("Токен BotFather", "BotFather token")}
                     <Input
+                      aria-label={t("Токен BotFather", "BotFather token")}
                       type="password"
                       autoComplete="new-password"
-                      value={botToken}
+                      ref={(el) => {
+                        botField.current = el;
+                        if (el && el.value !== botSecret.current)
+                          el.value = botSecret.current;
+                      }}
                       disabled={!editable || item?.Running}
                       placeholder={
-                        item?.HasToken ? "Сохранён" : "Введите токен"
+                        item?.HasToken
+                          ? t("Сохранён", "Saved")
+                          : t("Введите токен", "Enter token")
                       }
                       onChange={(e) => {
                         secret(e.target.value);
-                        mark(true);
                       }}
                     />
                   </label>
                   <small>
-                    Для смены токена приостановите бота. Сменить его ID в
-                    существующей франшизе нельзя.
+                    {t(
+                      "Для смены токена приостановите бота. Сменить его ID в существующей франшизе нельзя.",
+                      "Pause the bot to replace its token. The bot ID for this franchise cannot change.",
+                    )}
                   </small>
                 </div>
                 <div className={s.card}>
-                  <h2>Меню и сообщения</h2>
+                  <h2>{t("Меню и сообщения", "Menu and messages")}</h2>
                   <Button
                     variant="outline"
                     leftIcon={<Palette size={16} />}
                     onClick={() => show(8)}
                   >
-                    Генератор оформления
+                    {t("Генератор оформления", "Artwork generator")}
                   </Button>
-                  <ArtTools upload={canUpload ? manualBanner : undefined} />
+                  <ArtTools
+                    key={screen + ":" + item?.Revision}
+                    upload={canUpload ? manualBanner : undefined}
+                  />
                   <Select
+                    ariaLabel={t("Экран бота", "Bot screen")}
                     value={screen}
                     onChange={(v) => {
                       bannerScope.current++;
@@ -1363,10 +1898,13 @@ function Workspace({ pid }: { pid: string }) {
                         ...Object.keys(screenNames),
                         ...Object.keys(config.Screens),
                       ]),
-                    ].map((k) => ({ value: k, label: screenNames[k] || k }))}
+                    ].map((k) => ({
+                      value: k,
+                      label: t(screenNames[k] || k, labels[k] || k),
+                    }))}
                   />
                   <label>
-                    Текст ·{" "}
+                    {t("Текст ·", "Text ·")}{" "}
                     {"{name}, {date}, {service}, {max_devices}, {extra}"}
                     <textarea
                       value={view.Text}
@@ -1375,7 +1913,7 @@ function Workspace({ pid }: { pid: string }) {
                     />
                   </label>
                   <label>
-                    Баннер · HTTPS
+                    {t("Баннер · HTTPS", "Banner · HTTPS")}
                     <Input
                       value={view.Image}
                       onChange={(e) => {
@@ -1397,7 +1935,10 @@ function Workspace({ pid }: { pid: string }) {
                       setScreen({ ImageVersion: "refresh_" + Date.now() })
                     }
                   >
-                    Обновить кэш фото при публикации
+                    {t(
+                      "Обновить кэш фото при публикации",
+                      "Refresh image cache on publication",
+                    )}
                   </Button>
                   {view.Buttons.map((v, i) => {
                     const change = (val: Partial<typeof v>) =>
@@ -1415,7 +1956,7 @@ function Workspace({ pid }: { pid: string }) {
                       <div key={i} className={s.card}>
                         <div className={s.grid}>
                           <label>
-                            Кнопка
+                            {t("Кнопка", "Button")}
                             <Input
                               maxLength={44}
                               value={v.Label}
@@ -1425,8 +1966,9 @@ function Workspace({ pid }: { pid: string }) {
                             />
                           </label>
                           <label>
-                            Действие
+                            {t("Действие", "Action")}
                             <Select
+                              ariaLabel={t("Действие", "Action")}
                               value={v.Action}
                               options={[
                                 ...new Set([
@@ -1435,7 +1977,7 @@ function Workspace({ pid }: { pid: string }) {
                                 ]),
                               ].map((k) => ({
                                 value: k,
-                                label: actions[k] || k,
+                                label: t(actions[k] || k, labels[k] || k),
                               }))}
                               onChange={(Action) => {
                                 change({ Action });
@@ -1462,13 +2004,16 @@ function Workspace({ pid }: { pid: string }) {
                           </label>
                         </div>
                         <label>
-                          Значок · эмодзи, ID или «-» для скрытия
+                          {t(
+                            "Значок · эмодзи, ID или «-» для скрытия",
+                            "Emoji, custom ID or “-” to hide",
+                          )}
                           <Input
                             value={v.Icon || ""}
                             placeholder={
                               config.Icons[v.Action] ||
                               list.icons[v.Action]?.Glyph ||
-                              "По умолчанию"
+                              t("По умолчанию", "Default")
                             }
                             onChange={(e) => change({ Icon: e.target.value })}
                           />
@@ -1479,7 +2024,7 @@ function Workspace({ pid }: { pid: string }) {
                             checked={v.Pair}
                             onChange={(e) => change({ Pair: e.target.checked })}
                           />
-                          Рядом с предыдущей
+                          {t("Рядом с предыдущей", "Pair with previous")}
                         </label>
                         <div className={s.row}>
                           <Button
@@ -1488,7 +2033,7 @@ function Workspace({ pid }: { pid: string }) {
                             disabled={!i}
                             onClick={() => swap(i - 1)}
                           >
-                            Выше
+                            {t("Выше", "Up")}
                           </Button>
                           <Button
                             variant="outline"
@@ -1496,7 +2041,7 @@ function Workspace({ pid }: { pid: string }) {
                             disabled={i === view.Buttons.length - 1}
                             onClick={() => swap(i + 1)}
                           >
-                            Ниже
+                            {t("Ниже", "Down")}
                           </Button>
                           <Button
                             size="sm"
@@ -1507,7 +2052,7 @@ function Workspace({ pid }: { pid: string }) {
                               })
                             }
                           >
-                            Убрать
+                            {t("Убрать", "Remove")}
                           </Button>
                         </div>
                       </div>
@@ -1521,7 +2066,7 @@ function Workspace({ pid }: { pid: string }) {
                         Buttons: [
                           ...view.Buttons,
                           {
-                            Label: "Главное меню",
+                            Label: t("Главное меню", "Main menu"),
                             Action: "home",
                             Icon: "",
                             Pair: false,
@@ -1530,7 +2075,7 @@ function Workspace({ pid }: { pid: string }) {
                       })
                     }
                   >
-                    Добавить кнопку
+                    {t("Добавить кнопку", "Add button")}
                   </Button>
                   {["messages", "buttons"].map((group) => {
                     const textIcons = group === "messages";
@@ -1538,19 +2083,21 @@ function Workspace({ pid }: { pid: string }) {
                       <details key={group}>
                         <summary>
                           {textIcons
-                            ? "Эмодзи в сообщениях"
-                            : "Значки на кнопках"}
+                            ? t("Эмодзи в сообщениях", "Message emoji")
+                            : t("Значки на кнопках", "Button icons")}
                         </summary>
                         <p>
-                          Укажите ID кастомного эмодзи или обычный значок.
-                          Пустое поле возвращает исходный значок, минус
-                          отключает его.
+                          {t(
+                            "Укажите ID кастомного эмодзи или обычный значок. Пустое поле возвращает исходный значок, минус отключает его.",
+                            "Enter a custom emoji ID or an emoji. Leave blank for the default icon or use a minus sign to hide it.",
+                          )}
                         </p>
                         {textIcons && (
                           <p>
-                            В «О сервисе» и «Помощи» строки со ⭐️ в начале
-                            используют значки из шаблона по порядку. В Telegram
-                            оформление зависит от прав бота.
+                            {t(
+                              "В «О сервисе» и «Помощи» строки со ⭐️ в начале используют значки из шаблона по порядку. В Telegram оформление зависит от прав бота.",
+                              "Lines starting with ⭐️ in About and Help use the template icons in sequence. Telegram appearance depends on bot permissions.",
+                            )}
                           </p>
                         )}
                         <div className={s.grid}>
@@ -1587,22 +2134,38 @@ function Workspace({ pid }: { pid: string }) {
                 </div>
               </div>
               <div className={s.card}>
-                <SectionNav>
+                <SectionNav
+                  className={s.audience}
+                  aria-label={t("Предпросмотр для", "Preview audience")}
+                >
                   <button aria-pressed={!role} onClick={() => roleView(false)}>
-                    Клиент
+                    {t("Клиент", "Client")}
                   </button>
                   <button aria-pressed={role} onClick={() => roleView(true)}>
-                    Партнёр
+                    {t("Партнёр", "Partner")}
                   </button>
                 </SectionNav>
                 <div className={s.preview + " " + s.chat}>
                   <article>
                     <b>{config.Name}</b>
                     {role
-                      ? "Кабинет партнёра\nКлиенты · Новые за 30 дней\nДоля · " +
+                      ? t(
+                          "Кабинет партнёра\nКлиенты · Новые за 30 дней\nДоля · ",
+                          "Partner dashboard\nClients · New in 30 days\nShare · ",
+                        ) +
                         b.Rate / 100 +
-                        "%\nНачислено · Ожидает · В резерве\nВыплачено · Баланс"
-                      : view.Text.replaceAll("{name}", "Алексей")
+                        t(
+                          "%\nНачислено · Ожидает · В резерве\nВыплачено · Баланс",
+                          "%\nEarned · Waiting · Reserved\nPaid · Balance",
+                        )
+                      : (
+                          view.Text ||
+                          t(
+                            "На этом экране пока нет сообщения.",
+                            "This screen has no message yet.",
+                          )
+                        )
+                          .replaceAll("{name}", t("Алексей", "Alex"))
                           .replaceAll("{service}", config.Name)
                           .replaceAll("{date}", "18.01.2027")
                           .replaceAll(
@@ -1611,23 +2174,33 @@ function Workspace({ pid }: { pid: string }) {
                           )
                           .replaceAll(
                             "{extra}",
-                            config.Cabinet?.ExtraName || "Белые списки",
+                            config.Cabinet?.ExtraName ||
+                              t("Белые списки", "Allowlists"),
                           )}
                     {!role && view.Image.startsWith("https://") && (
                       <img
                         src={view.Image}
-                        alt="Баннер"
+                        alt={t("Баннер", "Banner")}
                         referrerPolicy="no-referrer"
                       />
                     )}
                   </article>
                   {role ? (
                     <>
+                      {promoLimit > 0 && (
+                        <div className={s.row}>
+                          <span>
+                            {t("Создать промокод", "Create promo code")}
+                          </span>
+                        </div>
+                      )}
                       <div className={s.row}>
-                        <span>Обновить</span>
+                        <span>{t("Промокоды", "Promo codes")}</span>
+                        <span>{t("Выплаты", "Payouts")}</span>
                       </div>
                       <div className={s.row}>
-                        <span>Назад</span>
+                        <span>{t("Обновить", "Refresh")}</span>
+                        <span>{t("Главное меню", "Main menu")}</span>
                       </div>
                     </>
                   ) : (
@@ -1663,10 +2236,33 @@ function Workspace({ pid }: { pid: string }) {
                       ))
                   )}
                 </div>
+                {role && (
+                  <div className={s.box}>
+                    <b>
+                      {promoLimit
+                        ? t(
+                            "Скидка за счёт партнёра · до ",
+                            "Discount paid by the partner · up to ",
+                          ) +
+                          promoLimit +
+                          "%"
+                        : t(
+                            "Промокоды партнёра отключены",
+                            "Partner promo codes disabled",
+                          )}
+                    </b>
+                    <span>
+                      {t("Ожидание до вывода · ", "Payout hold · ") +
+                        b.Hold +
+                        t(" дн.", " days")}
+                    </span>
+                  </div>
+                )}
                 <p>
-                  Укажите Telegram ID партнёра в тарифах. Откройте /partner в личном чате с ботом.
-                  После публикации партнёр сможет создавать промокоды в ваших
-                  пределах и запрашивать вывод. Только вы отмечаете перевод оплаченным.
+                  {t(
+                    "Укажите Telegram ID партнёра в тарифах. После публикации партнёр сможет открыть /partner в личном чате с ботом, создавать промокоды в ваших пределах и запрашивать вывод. Только вы отмечаете перевод оплаченным.",
+                    "Set the partner’s Telegram ID in Plans. After publication the partner can open /partner in a private chat with the bot to create promo codes within your limits and request payouts. Only you can mark a transfer as paid.",
+                  )}
                 </p>
               </div>
             </div>
@@ -1674,35 +2270,44 @@ function Workspace({ pid }: { pid: string }) {
           {tab === 6 && (
             <section className={s.card}>
               <div className={s.spread}>
-                <h2>Размещение бота</h2>
-                <a href="/new/nodes" className={s.highlight}>
-                  Управление нодами →
-                </a>
+                <h2>{t("Размещение бота", "Bot hosting")}</h2>
+                {canNodes && (
+                  <a href="/new/nodes" className={s.highlight}>
+                    {t("Управление нодами →", "Manage nodes →")}
+                  </a>
+                )}
               </div>
               <p>
-                Для нового сервера в мастере установки выберите «Только боты».
-                Одна нода может обслуживать несколько ботов. У каждого свои
-                настройки, кассы и очередь. Действующие привязки к обычным нодам
-                поддерживаются.
+                {t(
+                  "Для нового сервера выберите «Только боты». Нода может обслуживать несколько ботов с отдельными настройками, кассами и очередями. Поддерживаются и общие ноды.",
+                  "Select “Bots only” when installing a new server. Several bots can share one node with separate settings, payments and queues. Existing shared nodes are supported.",
+                )}
               </p>
               {list.nodes?.map((v) => (
-                <div key={v.ID} className={s.spread}>
+                <div
+                  key={v.ID}
+                  className={s.nodeRow}
+                  data-selected={config.Node === v.ID}
+                >
                   <div>
                     <h3>
-                      {v.Name} · {v.Bots ? "Только боты" : "Общая нода"}
+                      {v.Name} ·{" "}
+                      {v.Bots
+                        ? t("Только боты", "Bots only")
+                        : t("Общая нода", "Shared node")}
                     </h3>
                     <StatusLabel tone={v.Ready ? "ok" : "muted"}>
-                      {v.Ready ? "Агент на связи" : "Агент недоступен"}
+                      {v.Ready
+                        ? t("Агент на связи", "Agent online")
+                        : t("Агент недоступен", "Agent unavailable")}
                     </StatusLabel>
                     {list.items
                       .filter((x) => (x.LiveNode || x.Draft.Node) === v.ID)
                       .map((x) => (
                         <div key={x.ID}>
-                          <strong>{x.Draft.Name}</strong> · <State item={x} />
-                          <small>
-                            {" "}
-                            {x.Fault || (x.Last ? date(x.Last) : "")}
-                          </small>
+                          <strong>{x.Draft.Name}</strong> ·{" "}
+                          <State item={x} now={now} />
+                          <small> {x.Last ? date(x.Last, locale) : ""}</small>
                         </div>
                       ))}
                   </div>
@@ -1711,35 +2316,76 @@ function Workspace({ pid }: { pid: string }) {
                     disabled={!v.Ready || config.Node === v.ID}
                     onClick={() => update({ Node: v.ID })}
                   >
-                    {config.Node === v.ID ? "Выбрана" : "Выбрать"}
+                    {config.Node === v.ID
+                      ? t("Выбрана", "Selected")
+                      : t("Выбрать", "Select")}
                   </Button>
                 </div>
               ))}
-              {!list.nodes?.length && <p>В проекте ещё нет управляемых нод.</p>}
+              {!list.nodes?.length && (
+                <p>
+                  {t(
+                    "В проекте ещё нет управляемых нод.",
+                    "This project has no managed nodes yet.",
+                  )}
+                </p>
+              )}
             </section>
           )}
           {tab === 7 && (
             <div className={s.stack}>
               <div className={s.card}>
-                <h2>Версии</h2>
+                <h2>{t("Версии", "Versions")}</h2>
+                {!report?.History.length && (
+                  <div className={s.box}>
+                    {reportRead.loading
+                      ? t("Загружаем историю…", "Loading history…")
+                      : reportRead.failed
+                        ? t("История недоступна.", "History unavailable.")
+                        : t(
+                            "Записей пока нет. После сохранения здесь появятся версии черновика.",
+                            "Draft versions will appear here after you save.",
+                          )}
+                  </div>
+                )}
                 {report?.History?.map((h) => (
-                  <div key={h.Revision} className={s.spread}>
+                  <div key={h.Revision} className={s.timeline}>
                     <span>
-                      № {h.Revision} · {h.Action} · {date(h.At)}
+                      <b>
+                        № {h.Revision} ·{" "}
+                        {(
+                          {
+                            save: t("Черновик", "Draft"),
+                            publish: t("Публикация", "Published"),
+                            pause: t("Приостановка", "Paused"),
+                            restore: t("Восстановление", "Restored"),
+                            provision: t("Создание сквада", "Squad created"),
+                          } as Record<string, string>
+                        )[h.Action] || h.Action}
+                      </b>
+                      <small>{date(h.At, locale)}</small>
                     </span>
                     <Button
-                      disabled={!editable || dirty}
+                      disabled={
+                        !editable || dirty || h.Revision === item?.Revision
+                      }
                       variant="outline"
                       onClick={() => run("restore", { Restore: h.Revision })}
                     >
-                      В черновик
+                      {t("В черновик", "Restore to draft")}
                     </Button>
                   </div>
                 ))}
               </div>
               {id && list.canBill && (
                 <div className={s.card}>
-                  <h2>Управление сервисом</h2>
+                  <h2>{t("Управление сервисом", "Service management")}</h2>
+                  <small>
+                    {t(
+                      "Приостановка закрывает вход в кабинет и останавливает новые продажи. Перед удалением проверьте список связанных ресурсов.",
+                      "Pausing ends portal sessions and stops new sales. Review linked resources before deleting the franchise.",
+                    )}
+                  </small>
                   <div className={s.row}>
                     {item?.Running && (
                       <Button
@@ -1747,7 +2393,7 @@ function Workspace({ pid }: { pid: string }) {
                         disabled={dirty}
                         onClick={() => run("pause")}
                       >
-                        Приостановить
+                        {t("Приостановить", "Pause")}
                       </Button>
                     )}
                     <Button
@@ -1755,17 +2401,27 @@ function Workspace({ pid }: { pid: string }) {
                       disabled={dirty}
                       onClick={() => run("delete-preview")}
                     >
-                      Проверить удаление
+                      {t("Проверить удаление", "Review deletion")}
                     </Button>
                   </div>
                   {preview && (
                     <>
-                      <p>
-                        Клиентов · {preview.Clients}. Заказов · {preview.Orders}
-                        . Подписок · {preview.Access}, активных ·{" "}
-                        {preview.Active}. Файлов в кэше · {preview.Photos}.
-                        Сквадов · {preview.Squads}, страниц · {preview.Pages}.
-                      </p>
+                      <dl className={s.reviewGrid}>
+                        {[
+                          [t("Клиенты", "Clients"), preview.Clients],
+                          [t("Заказы", "Orders"), preview.Orders],
+                          [t("Подписки", "Subscriptions"), preview.Access],
+                          [t("Активные", "Active"), preview.Active],
+                          [t("Файлы", "Files"), preview.Photos],
+                          [t("Сквады", "Squads"), preview.Squads],
+                          [t("Страницы", "Pages"), preview.Pages],
+                        ].map(([label, value]) => (
+                          <div key={label}>
+                            <dt>{label}</dt>
+                            <dd>{value}</dd>
+                          </div>
+                        ))}
+                      </dl>
                       <p>
                         {[
                           ...(preview.Resources || []),
@@ -1774,11 +2430,15 @@ function Workspace({ pid }: { pid: string }) {
                         ].join(" · ")}
                       </p>
                       <p>
-                        Будут удалены настройки, ключи, история и указанные
-                        ресурсы. Операция необратима.
+                        {t(
+                          "Будут удалены настройки, ключи, история и указанные ресурсы. Операция необратима.",
+                          "This permanently removes the settings, keys, history and listed resources.",
+                        )}
                       </p>
                       <label>
-                        Введите «{preview.Name}»
+                        {t("Введите «", "Enter “")}
+                        {preview.Name}
+                        {t("»", "”")}
                         <Input
                           value={name}
                           onChange={(e) => confirmName(e.target.value)}
@@ -1790,7 +2450,10 @@ function Workspace({ pid }: { pid: string }) {
                           checked={disconnect}
                           onChange={(e) => ack(e.target.checked)}
                         />
-                        Подтверждаю отключение подписок
+                        {t(
+                          "Подтверждаю отключение подписок",
+                          "Confirm subscription disconnection",
+                        )}
                       </label>
                       <Button
                         variant="danger"
@@ -1803,7 +2466,7 @@ function Workspace({ pid }: { pid: string }) {
                           })
                         }
                       >
-                        Удалить франшизу
+                        {t("Удалить франшизу", "Delete franchise")}
                       </Button>
                     </>
                   )}
