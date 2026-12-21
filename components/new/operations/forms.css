@@ -130,7 +130,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 .sc-between {
   justify-content: space-between;
@@ -153,9 +153,6 @@
 @media (max-width: 600px) {
   .sc-stats {
     grid-template-columns: 1fr 1fr;
-  }
-  .sc-stack .sc-row {
-    gap: 7px;
   }
   .sc-stats .sc-note {
     font-size: 12px;

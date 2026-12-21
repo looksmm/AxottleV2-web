@@ -162,7 +162,7 @@ export function createListActions({
     return (
       <>
         <div
-          className="flex items-center gap-2"
+          className="flex flex-wrap items-center gap-3"
           style={point ? undefined : { position: 'relative', zIndex: 2, marginLeft: 'auto' }}
         >
           {children}
@@ -198,7 +198,7 @@ export function createListActions({
             onClose={close}
             title={title}
             footer={
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-3">
                 <Button variant="ghost" disabled={busy} onClick={close}>
                   {t('Отмена', 'Cancel')}
                 </Button>

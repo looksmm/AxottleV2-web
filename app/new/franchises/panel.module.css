@@ -280,7 +280,7 @@
   font-variant-numeric: tabular-nums;
 }
 .steps {
-  gap: 10px;
+  gap: 12px;
 }
 .steps button {
   display: flex;
@@ -339,7 +339,7 @@
 }
 .serviceRow .row {
   justify-content: flex-end;
-  gap: 9px;
+  gap: 12px;
 }
 .serviceRow small {
   margin-top: 3px;

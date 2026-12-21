@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useText } from '@/lib/state';
 import { Button } from '../button';
 import { Select } from '../select';
 import { Input, FormField as Field } from '../input';
@@ -9,7 +10,7 @@ import { createFlowPanels, flowTransport, sameTransport } from './settings';
 
 const client = () => import(/* webpackIgnore: true */ '/axottle-assets/flow-tools.js');
 const option = (value) => ({ value, label: value });
-function Single({ unit, project, busy, api, run, updated, locked, transport }) {
+function Single({ unit, busy, api, run, updated, locked, transport, t }) {
   const [squads, set] = useState([]),
     [error, fail] = useState('');
   const [squad, choose] = useState(unit.internal_squad_id || ''),
@@ -18,38 +19,55 @@ function Single({ unit, project, busy, api, run, updated, locked, transport }) {
   const [invalid, setInvalid] = useState(null);
   const strategy = override ?? unit.balancer_settings?.strategy?.type ?? 'leastPing';
   useEffect(() => {
-    if (!locked)
-      api('/remnawave/internal-squads')
-        .then((x) => set(x.squads))
-        .catch((e) => fail(e.message));
-  }, [api]);
+    if (locked) return;
+    let active = true;
+    api('/remnawave/internal-squads')
+      .then((result) => {
+        if (!active) return;
+        if (
+          !Array.isArray(result?.squads) ||
+          result.squads.some((s) => !(s?.uuid || s?.id) || typeof s.name !== 'string')
+        ) {
+          fail(t('Не удалось прочитать список сквадов.', 'Could not load the list of squads.'));
+          return;
+        }
+        set(result.squads);
+        fail('');
+      })
+      .catch(() => {
+        if (active) fail(t('Не удалось загрузить список сквадов.', 'Could not load the list of squads.'));
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, locked, t]);
   return (
     <Card className="space-y-3">
-      <strong>Выдача и балансировка</strong>
+      <strong>{t('Выдача и балансировка', 'Delivery and load balancing')}</strong>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Входные ноды">
+        <Field label={t('Входные ноды', 'Entry nodes')}>
           <Select
             disabled={locked}
             options={[
-              { value: 'standalone', label: 'Один вход' },
-              { value: 'balanced', label: 'Несколько входов' },
+              { value: 'standalone', label: t('Один вход', 'Single entry') },
+              { value: 'balanced', label: t('Несколько входов', 'Multiple entries') },
             ]}
             value={mode}
             onChange={change}
           />
         </Field>
-        <Field label="Сквад">
+        <Field label={t('Сквад', 'Squad')}>
           <Select
             disabled={locked || !!error}
             value={squad}
             options={[
-              { value: '', label: 'Без сквада' },
+              { value: '', label: t('Без сквада', 'No squad') },
               ...squads.map((s) => ({ value: s.uuid || s.id, label: s.name })),
             ]}
             onChange={choose}
           />
         </Field>
-        <Field label="Балансировка">
+        <Field label={t('Балансировка', 'Load balancing')}>
           <Select
             disabled={locked}
             value={strategy}
@@ -76,7 +94,7 @@ function Single({ unit, project, busy, api, run, updated, locked, transport }) {
               };
               if (transport.draft) {
                 try {
-                  body.xhttp = flowTransport(transport.draft);
+                  body.xhttp = flowTransport(transport.draft, t);
                 } catch (e) {
                   setInvalid({ draft: transport.draft, message: e.message });
                   return;
@@ -84,26 +102,52 @@ function Single({ unit, project, busy, api, run, updated, locked, transport }) {
               }
               const result = await api('/connection-units/' + unit.id, body, 'PATCH');
               if (body.xhttp && !sameTransport(body.xhttp, result?.xhttp))
-                throw Error('Панель не подтвердила параметры XHTTP. Проверьте их перед закрытием.');
+                throw Error(
+                  t(
+                    'Панель не подтвердила параметры XHTTP. Проверьте их перед закрытием.',
+                    'The panel did not confirm the XHTTP settings. Check them before closing.',
+                  ),
+                );
               await updated();
             })
           }
         >
-          Сохранить параметры Flow
+          {t('Сохранить параметры Flow', 'Save flow settings')}
         </Button>
       )}
     </Card>
   );
 }
-function CDNCascades({ bridges, locked, run, save }) {
+function CDNCascades({ bridges, locked, run, save, t }) {
   const [changes, setChanges] = useState({});
-  if (!bridges?.length) return <p>Свяжите вход с транзитным пулом и сохраните черновик.</p>;
-  if (bridges.some((b) => !b.cdn)) return <p role="alert">Проверьте привязку CDN-входа и обновите схему.</p>;
+  const families = cascadeFamilies.map((f) =>
+    f.value === 'pool' ? { ...f, label: t(f.label, 'Use pool settings') } : f,
+  );
+  if (!bridges?.length)
+    return (
+      <p>
+        {t(
+          'Свяжите вход с транзитным пулом и сохраните черновик.',
+          'Connect the entry to a transit pool and save the draft.',
+        )}
+      </p>
+    );
+  if (bridges.some((b) => !b.cdn))
+    return (
+      <p role="alert">
+        {t(
+          'Проверьте привязку CDN-входа и обновите схему.',
+          'Check the CDN entry mapping and refresh the diagram.',
+        )}
+      </p>
+    );
   return (
     <>
       <p className="text-sm">
-        Выберите адрес для каждого перехода. Изменения попадут только в черновик этого Flow. Настройки общих
-        пулов сохранятся.
+        {t(
+          'Выберите адрес для каждого перехода. Изменения попадут только в черновик этого Flow. Настройки общих пулов сохранятся.',
+          'Choose an address for each hop. Changes only affect this flow draft. Shared pool settings stay the same.',
+        )}
       </p>
       {bridges.map((b) => {
         const c = b.cdn;
@@ -115,8 +159,9 @@ function CDNCascades({ bridges, locked, run, save }) {
           ? b.selected_ipv6
           : effective === 'ipv4'
             ? c.ipv4
-            : c.pool_address || 'По домену выхода';
-        const title = (b.sources.map((s) => s.name).join(', ') || 'Вход') + ' → ' + b.node_name;
+            : c.pool_address || t('По домену выхода', 'Use the exit domain');
+        const title =
+          ((b.sources || []).map((s) => s.name).join(', ') || t('Вход', 'Entry')) + ' → ' + b.node_name;
         return (
           <Card key={b.key} className="space-y-2">
             <strong>{title}</strong>
@@ -126,9 +171,11 @@ function CDNCascades({ bridges, locked, run, save }) {
               options={[
                 {
                   value: 'entry',
-                  label: 'Как у входа · ' + cascadeFamilies.find((f) => f.value === c.default)?.label,
+                  label:
+                    t('Как у входа · ', 'Use entry settings · ') +
+                    (families.find((f) => f.value === c.default)?.label ?? c.default ?? '—'),
                 },
-                ...cascadeFamilies,
+                ...families,
               ]}
               value={value}
               disabled={locked}
@@ -140,7 +187,7 @@ function CDNCascades({ bridges, locked, run, save }) {
       })}
       {!locked && (
         <Button disabled={!Object.keys(changes).length} onClick={() => run(() => save(changes))}>
-          Сохранить в черновик
+          {t('Сохранить в черновик', 'Save to draft')}
         </Button>
       )}
     </>
@@ -148,6 +195,7 @@ function CDNCascades({ bridges, locked, run, save }) {
 }
 
 export function StudioPanels(props) {
+  const t = useText();
   const { unit, api, tab, project, pool, can, busy, run, updated, locked } = props;
   const [state, set] = useState(null),
     [issue, fail] = useState(''),
@@ -164,6 +212,7 @@ export function StudioPanels(props) {
       Input,
       Field,
       Modal: Dialog,
+      useText,
       Tabs: () => null,
       client,
       current: () => ({ id: project, signal: c.signal }),
@@ -173,20 +222,35 @@ export function StudioPanels(props) {
   const path = '/' + (pool ? 'node-groups/' : 'connection-units/') + unit.id + '/';
   useEffect(() => {
     alive.current = true;
-    if (endpoint)
+    let active = true;
+    if (endpoint) {
+      const field = { versions: 'items', 'ipv6-cascades': 'bridges', rollout: 'flows' }[endpoint];
       api(path + endpoint)
-        .then(set)
-        .catch((e) => fail(e.message));
+        .then((data) => {
+          if (!active) return;
+          const rows = data?.[field];
+          if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== 'object')) {
+            fail(t('Неполный ответ. Откройте раздел ещё раз.', 'Incomplete response. Reopen this panel.'));
+            return;
+          }
+          fail('');
+          set(data);
+        })
+        .catch((e) => {
+          if (active) fail(e.message || t('Не удалось получить данные.', 'Could not load data.'));
+        });
+    }
     return () => {
+      active = false;
       alive.current = false;
     };
-  }, [path, endpoint, api]);
+  }, [path, endpoint, api, t]);
   if (issue) return <p role="alert">{issue}</p>;
-  if (endpoint && !state) return <p>Загружаем…</p>;
+  if (endpoint && !state) return <p>{t('Загружаем…', 'Loading…')}</p>;
   if (tab === 'Настройки')
     return (
       <>
-        <Single {...props} />
+        <Single {...props} t={t} />
         <panels.Settings unit={unit} active onSaved={props.onConfigured} transport={props.transport} />
       </>
     );
@@ -196,7 +260,7 @@ export function StudioPanels(props) {
   if (tab === 'Балансировка')
     return (
       <div className="space-y-3">
-        <Field label="Стратегия">
+        <Field label={t('Стратегия', 'Strategy')}>
           <Select
             value={policy.strategy}
             options={['leastPing', 'leastLoad', 'roundRobin', 'random'].map(option)}
@@ -205,10 +269,10 @@ export function StudioPanels(props) {
           />
         </Field>
         {Object.entries({
-          minimum_healthy: 'Минимум доступных серверов',
-          probe_url: 'Адрес проверки',
-          probe_interval_seconds: 'Интервал, с',
-          probe_timeout_seconds: 'Тайм-аут, с',
+          minimum_healthy: t('Минимум доступных серверов', 'Minimum healthy servers'),
+          probe_url: t('Адрес проверки', 'Probe URL'),
+          probe_interval_seconds: t('Интервал, с', 'Interval, seconds'),
+          probe_timeout_seconds: t('Тайм-аут, с', 'Timeout, seconds'),
         }).map(([k, v]) => (
           <Field key={k} label={v}>
             <Input
@@ -231,14 +295,21 @@ export function StudioPanels(props) {
               })
             }
           >
-            Сохранить
+            {t('Сохранить', 'Save')}
           </Button>
         )}
       </div>
     );
   if (tab === 'Версии') {
     function restore(op, body) {
-      if (confirm('Заменить текущий черновик? Активная версия сохранится.'))
+      if (
+        confirm(
+          t(
+            'Заменить текущий черновик? Активная версия сохранится.',
+            'Replace the current draft? The published version will stay active.',
+          ),
+        )
+      )
         run(async () => {
           await api(path + op, body);
           await updated();
@@ -248,21 +319,30 @@ export function StudioPanels(props) {
       <>
         {!locked && unit.active_version_id && (
           <Button variant="outline" onClick={() => restore('discard-draft', {})}>
-            Сбросить черновик
+            {t('Сбросить черновик', 'Discard draft')}
           </Button>
         )}
+        {!state.items.length && <p>{t('Нет сохранённых версий.', 'No saved versions.')}</p>}
         {state.items.map((r) => (
           <Card key={r.id} className="flex items-center gap-3 flex-wrap">
-            <strong>№ {r.version_number}</strong>
-            {new Date(r.created_at).toLocaleString()} ·{' '}
+            <strong>
+              {t('№ ', '#')}
+              {r.version_number}
+            </strong>
+            {new Date(r.created_at).toLocaleString(t('ru-RU', 'en-GB'))} ·{' '}
             {r.id === unit.active_version_id
-              ? 'Опубликована'
+              ? t('Опубликована', 'Published')
               : r.id === unit.draft_version_id
-                ? 'Черновик'
-                : r.status}
+                ? t('Черновик', 'Draft')
+                : {
+                    archived: t('Архив', 'Archived'),
+                    applied: t('Применена', 'Applied'),
+                    draft: t('Черновик', 'Draft'),
+                    superseded: t('Заменена', 'Replaced'),
+                  }[r.status] || r.status}
             {!locked && r.id !== unit.draft_version_id && (
               <Button variant="outline" onClick={() => restore('rollback', { version_id: r.id })}>
-                Восстановить в черновик
+                {t('Восстановить в черновик', 'Restore as draft')}
               </Button>
             )}
           </Card>
@@ -271,11 +351,11 @@ export function StudioPanels(props) {
     );
   }
   if (tab === 'IPv6' && props.saveCDN)
-    return <CDNCascades bridges={state.bridges} locked={locked} run={run} save={props.saveCDN} />;
+    return <CDNCascades t={t} bridges={state.bridges} locked={locked} run={run} save={props.saveCDN} />;
   if (tab === 'IPv6')
     return (
       <>
-        {!state.bridges?.length && 'Нет каскадов в текущей схеме.'}
+        {!state.bridges?.length && t('Нет каскадов в текущей схеме.', 'This diagram has no cascades.')}
         {state.bridges?.map((b) => (
           <Card key={b.key} className="space-y-2">
             <strong>
@@ -285,6 +365,7 @@ export function StudioPanels(props) {
             <p>{b.issue}</p>
             {b.available_ipv6?.length > 0 && (
               <Select
+                ariaLabel={t('IPv6 для ', 'IPv6 for ') + b.node_name}
                 options={b.available_ipv6.map(option)}
                 value={choice[b.key] || b.selected_ipv6 || b.available_ipv6[0]}
                 onChange={(v) => choose({ ...choice, [b.key]: v })}
@@ -304,7 +385,7 @@ export function StudioPanels(props) {
                   })
                 }
               >
-                {b.ipv6_enabled ? 'Выключить IPv6' : 'Включить IPv6'}
+                {b.ipv6_enabled ? t('Выключить IPv6', 'Disable IPv6') : t('Включить IPv6', 'Enable IPv6')}
               </Button>
             )}
           </Card>
@@ -320,55 +401,71 @@ export function StudioPanels(props) {
         if (!alive.current) break;
         const url = '/connection-units/' + row.id;
         const step = (message) => mark((p) => ({ ...p, [row.id]: message }));
-        step('Проверка…');
+        step('checking');
         const p = await api(url + '/compile', {});
         if (!alive.current) return;
         if (p.bundle_id !== row.id || p.pool_versions?.[unit.id] !== row.update.digest)
-          throw Error('Пул изменился. Откройте список заново.');
+          throw Error(t('Пул изменился. Откройте список заново.', 'The pool has changed. Reopen this list.'));
         if (p.status !== 'compiled' || !p.id || !p.revision || p.issues?.length) {
-          step('Пропущен. Проверьте план отдельно.');
+          step('skipped');
           continue;
         }
-        step('Применяем…');
+        step('applying');
         const r = await api(url + '/apply', {
           expected_compile_plan_id: p.id,
           expected_compile_revision: p.revision,
           pool_update: row.update,
         });
         if (r.status !== 'applied' || !r.apply_version_id)
-          throw Error('Результат не подтверждён. Проверьте состояние Flow.');
-        step('Опубликован');
+          throw Error(
+            t(
+              'Результат не подтверждён. Проверьте состояние Flow.',
+              'The update was not confirmed. Check the flow status.',
+            ),
+          );
+        step('published');
       }
       if (alive.current) set(await api(path + endpoint));
     }
     const states = {
-      current: 'Обновлён',
-      ready: 'Готов к применению',
-      draft: 'Есть отдельный черновик',
-      pending: 'Операция не завершена',
-      other_pool: 'Изменён другой пул',
-      invalid: 'Ошибка плана',
-      unpublished: 'Не опубликован',
-      review: 'Нужна проверка',
+      checking: t('Проверка…', 'Checking…'),
+      skipped: t('Пропущен. Проверьте план отдельно.', 'Skipped. Review this plan separately.'),
+      applying: t('Применяем…', 'Applying…'),
+      published: t('Опубликован', 'Published'),
+      current: t('Обновлён', 'Up to date'),
+      ready: t('Готов к применению', 'Ready to apply'),
+      draft: t('Есть отдельный черновик', 'Separate draft exists'),
+      pending: t('Операция не завершена', 'Operation pending'),
+      other_pool: t('Изменён другой пул', 'Another pool has changed'),
+      invalid: t('Ошибка плана', 'Plan error'),
+      unpublished: t('Не опубликован', 'Unpublished'),
+      review: t('Нужна проверка', 'Needs review'),
     };
     return (
       <>
         {state.flows?.length
           ? state.flows.map((r) => (
               <Card key={r.id}>
-                <strong>{r.name || r.id}</strong> · {progress[r.id] || states[r.state] || r.state}
+                <strong>{r.name || r.id}</strong> · {states[progress[r.id]] || states[r.state] || r.state}
               </Card>
             ))
-          : 'Нет связанных Flow'}
+          : t('Нет связанных Flow', 'No linked flows')}
         {ready.length > 0 && (
           <Button
             disabled={busy || Object.keys(progress).length > 0}
             onClick={() => {
-              if (confirm('Обновить готовые Flow (' + ready.length + ')? Возможны переподключения клиентов.'))
+              if (
+                confirm(
+                  t(
+                    'Обновить готовые Flow (' + ready.length + ')? Возможны переподключения клиентов.',
+                    'Update all ready flows (' + ready.length + ')? Clients may reconnect.',
+                  ),
+                )
+              )
                 run(rollout);
             }}
           >
-            Применить ко всем ({ready.length})
+            {t('Применить ко всем', 'Apply to all')} ({ready.length})
           </Button>
         )}
       </>

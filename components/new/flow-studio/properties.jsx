@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
+import { useText } from '@/lib/state';
 import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
-import { changeXHTTPField, checkedEntryExtra, xhttpFields, XMUXLimits } from './settings';
+import { changeXHTTPField, checkedEntryExtra, localizedXHTTPFields, XMUXLimits } from './settings';
 import { Dialog } from '../dialog';
-import { entryCaption, label, cdnEntry, cascadeFamilies } from './graph.mjs';
+import { entryCaption, blockTitle, label, cdnEntry, cascadeFamilies } from './graph.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
 function Choice({ title, items, value, onChange, disabled }) {
+  const t = useText();
   const options = items.map((i) => (typeof i === 'string' ? { label: i, value: i } : i));
   if (value && !options.some((o) => o.value === value))
-    options.push({ label: value + ' · нет в списке', value });
+    options.push({ label: value + t(' · нет в списке', ' · not listed'), value });
   return (
     <Field label={title}>
       <Select
@@ -24,6 +26,7 @@ function Choice({ title, items, value, onChange, disabled }) {
   );
 }
 function EntryExtra({ settings, onChange, locked, scope }) {
+  const t = useText();
   const extra = settings.extra;
   const local = extra != null;
   const previous = React.useRef(null);
@@ -46,20 +49,30 @@ function EntryExtra({ settings, onChange, locked, scope }) {
         disabled={locked}
         onChange={switchSource}
         items={[
-          { value: 'flow', label: 'Из настроек Flow' },
-          { value: 'local', label: 'Задать для этого входа' },
+          { value: 'flow', label: t('Из настроек Flow', 'Use Flow settings') },
+          { value: 'local', label: t('Задать для этого входа', 'Customize this entry') },
         ]}
       />
       {local && (
         <>
           <p className="text-sm text-[var(--axo-text-muted)]">
-            После «Готово» нажмите «Сохранить» на схеме. Клиенты получат параметры после применения Flow.
+            {t(
+              'После «Готово» нажмите «Сохранить» на схеме. Клиенты получат параметры после применения Flow.',
+              'Select Done, then Save on the diagram. Clients receive the new settings when you apply the Flow.',
+            )}
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
-            {xhttpFields.map(([k, label, ph], i) => k === 'maxConcurrency' ? null : k === 'maxConnections' ? (
-              <XMUXLimits key={k} {...{ React, Button, Field, Input, locked, scope }} technical
-                values={extra.xmux ?? {}} onChange={(xmux) => onChange({ ...extra, xmux })} />
-            ) : (
+            {localizedXHTTPFields(t).map(([k, label, ph], i) =>
+              k === 'maxConcurrency' ? null : k === 'maxConnections' ? (
+                <XMUXLimits
+                  t={t}
+                  key={k}
+                  {...{ React, Button, Field, Input, locked, scope }}
+                  technical
+                  values={extra.xmux ?? {}}
+                  onChange={(xmux) => onChange({ ...extra, xmux })}
+                />
+              ) : (
                 <Field key={k} label={label} hint={k}>
                   <Input
                     aria-label={k}
@@ -70,7 +83,8 @@ function EntryExtra({ settings, onChange, locked, scope }) {
                     onChange={(e) => update(k, e.target.value)}
                   />
                 </Field>
-            ))}
+              ),
+            )}
           </div>
         </>
       )}
@@ -78,6 +92,7 @@ function EntryExtra({ settings, onChange, locked, scope }) {
   );
 }
 export function Properties({ item, inventory, save, close, locked, pool, linked, xmuxScope }) {
+  const t = useText();
   const type = item.data?.blockType;
   const [payload, update] = useState(item.data?.payload || item.data?.condition || {});
   const [priority, rank] = useState(item.data?.priority ?? 100);
@@ -116,7 +131,8 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
   function apply() {
     try {
       let next = raw === null ? payload : JSON.parse(raw);
-      if (!next || Array.isArray(next) || typeof next !== 'object') throw Error('Ожидается объект JSON.');
+      if (!next || Array.isArray(next) || typeof next !== 'object')
+        throw Error(t('Ожидается объект JSON.', 'Enter a JSON object.'));
       if (
         type === 'entry_node' &&
         next.transport === 'xhttp' &&
@@ -128,27 +144,40 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
           ...next,
           transport_settings: {
             ...next.transport_settings,
-            extra: checkedEntryExtra(next.transport_settings.extra),
+            extra: checkedEntryExtra(next.transport_settings.extra, t),
           },
         };
       }
       if (type === 'external_ingress' && !next.cloudflare) next = { ...next, cloudflare_origin: undefined };
       if (type === 'transit_node' && next.pool_transport === 'ws_tls') {
         if (next.ws_listener === 'cloudflare' && !next.ws_zone?.trim())
-          throw Error('Укажите зону Cloudflare без протокола и пути.');
+          throw Error(
+            t(
+              'Укажите зону Cloudflare без протокола и пути.',
+              'Enter the Cloudflare zone without the protocol or path.',
+            ),
+          );
         if (
           !next.node_group_id ||
           !Number.isInteger(next.ws_port) ||
           next.ws_port < 1024 ||
           next.ws_port > 65535
         )
-          throw Error('Выберите пул и локальный порт от 1024 до 65535.');
+          throw Error(
+            t(
+              'Выберите пул и локальный порт от 1024 до 65535.',
+              'Select a pool and a local port from 1024 to 65535.',
+            ),
+          );
         if (
           !/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(next.ws_prefix || '') ||
           next.ws_prefix.length > 200
         )
           throw Error(
-            'Укажите префикс пути, например /pool. Допустимы латинские буквы, цифры, дефис и подчёркивание.',
+            t(
+              'Укажите префикс пути, например /pool. Допустимы латинские буквы, цифры, дефис и подчёркивание.',
+              'Enter a path prefix such as /pool. Use Latin letters, digits, hyphens and underscores.',
+            ),
           );
       }
       if (
@@ -168,12 +197,18 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
           path.split('/').some((v) => v === '.' || v === '..')
         )
           throw Error(
-            'Проверьте путь ' +
+            t('Проверьте путь ', 'Check the ') +
               (directTLS ? 'XHTTP' : 'WebSocket') +
-              '. Укажите путь от / без пробелов и параметров.',
+              t(
+                '. Укажите путь от / без пробелов и параметров.',
+                ' path. Start with / and omit spaces and query parameters.',
+              ),
           );
         if (directTLS) {
-          if (ids.length > 1) throw Error('Для XHTTP + TLS выберите одну ноду на блок.');
+          if (ids.length > 1)
+            throw Error(
+              t('Для XHTTP + TLS выберите одну ноду на блок.', 'Select one node per XHTTP + TLS block.'),
+            );
           next = {
             ...next,
             flow: '',
@@ -192,7 +227,9 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
           const host = next.transport_settings?.host?.trim() || '';
           const sni = next.tls?.serverName?.trim() || '';
           if (host && sni && sni.toLowerCase() !== host.toLowerCase())
-            throw Error('Host и SNI должны совпадать с доменом входа.');
+            throw Error(
+              t('Host и SNI должны совпадать с доменом входа.', 'Host and SNI must match the entry domain.'),
+            );
           next = {
             ...next,
             security: 'tls',
@@ -222,7 +259,8 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
           convert && raw === null && next.cloudflare && linked?.entry ? { zone } : undefined,
         );
       } else {
-        if (!Number.isSafeInteger(priority) || priority < 1) throw Error('Проверьте приоритет.');
+        if (!Number.isSafeInteger(priority) || priority < 1)
+          throw Error(t('Проверьте приоритет.', 'Check the priority.'));
         save({ ...item, data: { ...item.data, priority, condition: { ...next, priority } } });
       }
     } catch (e) {
@@ -233,14 +271,14 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
     <Dialog
       open
       size="lg"
-      title={type ? label(type) : 'Условия перехода'}
+      title={type ? blockTitle(type, t) : t('Условия перехода', 'Connection conditions')}
       onClose={close}
       footer={
         <>
           <Button variant="ghost" onClick={close}>
-            Закрыть
+            {t('Закрыть', 'Close')}
           </Button>
-          {!locked && <Button onClick={apply}>Готово</Button>}
+          {!locked && <Button onClick={apply}>{t('Готово', 'Done')}</Button>}
         </>
       }
     >
@@ -248,16 +286,16 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
         {problem && <p role="alert">{problem}</p>}
         {raw === null ? (
           <>
-            {type && text(type === 'tcp_relay' ? 'name' : 'label', 'Подпись блока')}
+            {type && text(type === 'tcp_relay' ? 'name' : 'label', t('Подпись блока', 'Block label'))}
             {['entry_node', 'transit_node'].includes(type) && (
               <>
                 {type === 'transit_node' && !pool && (
                   <Choice
-                    title="Назначение"
+                    title={t('Назначение', 'Destination')}
                     value={kind}
                     items={[
-                      { value: 'nodes', label: 'Ноды' },
-                      { value: 'pool', label: 'Внутренняя точка' },
+                      { value: 'nodes', label: t('Ноды', 'Nodes') },
+                      { value: 'pool', label: t('Внутренняя точка', 'Internal endpoint') },
                     ]}
                     onChange={(v) =>
                       set({
@@ -275,12 +313,16 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                 )}
                 {kind === 'pool' ? (
                   <>
-                    {choose('node_group_id', 'Внутренняя точка', pairs(inventory.pools))}
+                    {choose(
+                      'node_group_id',
+                      t('Внутренняя точка', 'Internal endpoint'),
+                      pairs(inventory.pools),
+                    )}
                     <Choice
-                      title="Транспорт в этом Flow"
+                      title={t('Транспорт в этом Flow', 'Transport in this Flow')}
                       value={payload.pool_transport || 'inherit'}
                       items={[
-                        { value: 'inherit', label: 'Из настроек пула' },
+                        { value: 'inherit', label: t('Из настроек пула', 'Use pool settings') },
                         { value: 'ws_tls', label: 'WebSocket + TLS' },
                       ]}
                       onChange={(v) =>
@@ -300,16 +342,21 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                     {payload.pool_transport === 'ws_tls' && (
                       <>
                         <p className="text-sm text-[var(--axo-text-muted)]">
-                          Соедините внешний вход с пулом, затем пул с интернетом. Для второго пула задайте
-                          домены на связи от входа. У каждого сервера будет свой путь в плане.
+                          {t(
+                            'Соедините внешний вход с пулом, затем пул с интернетом. Для второго пула задайте домены на связи от входа. У каждого сервера будет свой путь в плане.',
+                            'Connect the external entry to a pool and the pool to the internet. For a second pool, set domains on the link from the entry. Each server gets its own path in the plan.',
+                          )}
                         </p>
-                        {text('ws_prefix', 'Префикс пути')}
+                        {text('ws_prefix', t('Префикс пути', 'Path prefix'))}
                         <Choice
-                          title="Приём на выходной ноде"
+                          title={t('Приём на выходной ноде', 'Traffic at the exit node')}
                           value={payload.ws_listener || 'local'}
                           items={[
-                            { value: 'local', label: 'Локально за Nginx' },
-                            { value: 'cloudflare', label: 'От Cloudflare · TCP/2087' },
+                            { value: 'local', label: t('Локально за Nginx', 'Locally behind Nginx') },
+                            {
+                              value: 'cloudflare',
+                              label: t('От Cloudflare · TCP/2087', 'From Cloudflare · TCP/2087'),
+                            },
                           ]}
                           onChange={(v) =>
                             set({
@@ -321,19 +368,22 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                         />
                         {payload.ws_listener === 'cloudflare' ? (
                           <>
-                            {text('ws_zone', 'Зона Cloudflare')}
+                            {text('ws_zone', t('Зона Cloudflare', 'Cloudflare zone'))}
                             <p className="text-sm text-[var(--axo-text-muted)]">
-                              Включите проверку Cloudflare на внешнем входе. Создайте проксируемые CNAME из
-                              плана и проверьте Full (strict). Для TCP/2087 нужны правила UFW только для
-                              адресов Cloudflare. Панель проверит правила при применении.
+                              {t(
+                                'Включите проверку Cloudflare на внешнем входе. Создайте проксируемые CNAME из плана и проверьте Full (strict). Для TCP/2087 нужны правила UFW только для адресов Cloudflare. Панель проверит правила при применении.',
+                                'Enable Cloudflare checks at the external entry. Create the proxied CNAME records from the plan and verify Full (strict) mode. UFW rules for TCP/2087 must allow only Cloudflare addresses. The panel checks these rules when applying the Flow.',
+                              )}
                             </p>
                           </>
                         ) : (
                           <>
-                            {text('ws_port', 'Локальный порт Xray', 'number')}
+                            {text('ws_port', t('Локальный порт Xray', 'Local Xray port'), 'number')}
                             <p className="text-sm text-[var(--axo-text-muted)]">
-                              Xray откроет порт только на 127.0.0.1. Настройте пересылку в Nginx для каждого
-                              пути до выдачи подписки.
+                              {t(
+                                'Xray откроет порт только на 127.0.0.1. Настройте пересылку в Nginx для каждого пути до выдачи подписки.',
+                                'Xray listens only on 127.0.0.1. Configure Nginx forwarding for each path before issuing subscriptions.',
+                              )}
                             </p>
                           </>
                         )}
@@ -342,7 +392,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                   </>
                 ) : (
                   <>
-                    <div className="text-sm">Серверы</div>
+                    <div className="text-sm">{t('Серверы', 'Servers')}</div>
                     <div className="max-h-40 overflow-auto grid sm:grid-cols-2 gap-2">
                       {inventory.nodes.map((n) => (
                         <label key={n.id} className="flex items-center gap-2">
@@ -385,7 +435,9 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                           {n.domain_config?.yandex_cdn && ' · Yandex CDN'}
                         </label>
                       ))}
-                      {!inventory.nodes.length && <p>Нет доступных серверов</p>}
+                      {!inventory.nodes.length && (
+                        <p>{t('Нет доступных серверов', 'No servers available')}</p>
+                      )}
                     </div>
                     {cdn ? (
                       <div className="space-y-2 break-words">
@@ -393,30 +445,42 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                         <p className="text-sm">
                           {binding
                             ? binding.address + ' → ' + binding.origin + ' → 127.0.0.1:9003'
-                            : 'Привязка недоступна. Выберите установленную ноду CDN.'}
+                            : t(
+                                'Привязка недоступна. Выберите установленную ноду CDN.',
+                                'Binding unavailable. Select an installed CDN node.',
+                              )}
                         </p>
                         <p className="text-sm">
-                          HTTPS · HTTP/2 · packet-up. Подключите обычный пул к этому входу. Xray выберет
-                          маршрут по правилам Flow.
+                          {t(
+                            'HTTPS · HTTP/2 · packet-up. Подключите обычный пул к этому входу. Xray выберет маршрут по правилам Flow.',
+                            'HTTPS · HTTP/2 · packet-up. Connect a regular pool to this entry. Xray selects the route using Flow rules.',
+                          )}
                         </p>
                         <Choice
-                          title="От входа до выходов"
-                          items={cascadeFamilies}
+                          title={t('От входа до выходов', 'From entry to exits')}
+                          items={cascadeFamilies.map((o) =>
+                            o.value === 'pool' ? { ...o, label: t(o.label, 'Use pool settings') } : o,
+                          )}
                           value={payload.cdn_family || 'pool'}
                           onChange={(v) => set({ cdn_family: v })}
                           disabled={locked}
                         />
                         <p className="text-sm">
-                          Для каждого выхода можно выбрать другой вариант в «Каскадах IPv4/IPv6» после
-                          сохранения черновика.{' '}
+                          {t(
+                            'Для каждого выхода можно выбрать другой вариант в «Каскадах IPv4/IPv6» после сохранения черновика.',
+                            'After saving the draft, you can configure each exit separately in IPv4/IPv6 cascades.',
+                          )}{' '}
                           {Object.keys(payload.cdn_routes || {}).length > 0 &&
-                            'Индивидуальные настройки сохранят приоритет.'}
+                            t(
+                              'Индивидуальные настройки сохранят приоритет.',
+                              'Individual settings take priority.',
+                            )}
                         </p>
                       </div>
                     ) : (
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Choice
-                          title="Протокол"
+                          title={t('Протокол', 'Protocol')}
                           value={payload.protocol || 'vless'}
                           items={['vless', 'hysteria2']}
                           onChange={(v) =>
@@ -429,7 +493,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                             })
                           }
                         />
-                        <Field label="Порт">
+                        <Field label={t('Порт', 'Port')}>
                           <Input
                             type="number"
                             min={1}
@@ -448,7 +512,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                         {payload.protocol !== 'hysteria2' && (
                           <>
                             <Choice
-                              title="Транспорт"
+                              title={t('Транспорт', 'Transport')}
                               items={['tcp', 'xhttp', 'grpc', { value: 'ws', label: 'WebSocket' }]}
                               value={payload.transport}
                               onChange={(v) => {
@@ -496,15 +560,15 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                             {ws ? (
                               <>
                                 <Choice
-                                  title="Защита"
+                                  title={t('Защита', 'Security')}
                                   items={['tls']}
                                   value="tls"
                                   disabled
                                   onChange={() => {}}
                                 />
-                                <Field label="Путь WebSocket">
+                                <Field label={t('Путь WebSocket', 'WebSocket path')}>
                                   <Input
-                                    aria-label="Путь WebSocket"
+                                    aria-label={t('Путь WebSocket', 'WebSocket path')}
                                     placeholder="/"
                                     value={payload.transport_settings?.path ?? ''}
                                     onChange={(e) =>
@@ -520,7 +584,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                 <Field label="Host">
                                   <Input
                                     aria-label="Host"
-                                    placeholder="Домен входа"
+                                    placeholder={t('Домен входа', 'Entry domain')}
                                     value={payload.transport_settings?.host ?? ''}
                                     onChange={(e) =>
                                       set({
@@ -535,7 +599,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                 <Field label="SNI">
                                   <Input
                                     aria-label="SNI"
-                                    placeholder="Домен входа"
+                                    placeholder={t('Домен входа', 'Entry domain')}
                                     value={payload.tls?.serverName ?? ''}
                                     onChange={(e) =>
                                       set({
@@ -548,40 +612,52 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                   />
                                 </Field>
                                 <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
-                                  Оставьте Host и SNI пустыми для автоматического выбора публичного домена. На
-                                  принимающей ноде нужен действующий сертификат её домена. Xray помечает
-                                  WebSocket как устаревающий транспорт.
+                                  {t(
+                                    'Оставьте Host и SNI пустыми для автоматического выбора публичного домена. На принимающей ноде нужен действующий сертификат её домена. Xray помечает WebSocket как устаревающий транспорт.',
+                                    'Leave Host and SNI empty to use the public domain automatically. The receiving node needs a valid certificate for its domain. Xray marks WebSocket as a deprecated transport.',
+                                  )}
                                 </p>
                               </>
                             ) : (
-                              choose('security', 'Защита', ['reality', 'tls'])
+                              choose('security', t('Защита', 'Security'), ['reality', 'tls'])
                             )}
                             {directTLS && !cdn && (
                               <>
                                 <Choice
-                                  title="Версии TLS"
+                                  title={t('Версии TLS', 'TLS versions')}
                                   items={[
-                                    { value: '1.2', label: 'TLS 1.2–1.3 · по умолчанию' },
-                                    { value: '1.3', label: 'Только TLS 1.3' },
+                                    {
+                                      value: '1.2',
+                                      label: t('TLS 1.2–1.3 · по умолчанию', 'TLS 1.2–1.3 · default'),
+                                    },
+                                    { value: '1.3', label: t('Только TLS 1.3', 'TLS 1.3 only') },
                                   ]}
                                   value={payload.tls?.minVersion || '1.2'}
                                   onChange={(minVersion) => set({ tls: { minVersion } })}
                                 />
                                 <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
                                   {tlsDomain
-                                    ? 'Host и SNI берутся из домена ' +
+                                    ? t('Host и SNI берутся из домена ', 'Host and SNI use the domain ') +
                                       tlsDomain +
-                                      '. Проверьте срок действия сертификата.'
-                                    : 'Выберите одну ноду с доменом и действующим сертификатом TLS.'}{' '}
-                                  При выборе TLS 1.3 старые клиенты без его поддержки не подключатся. Для
-                                  прямого выхода соедините этот блок с «Интернетом».
+                                      t(
+                                        '. Проверьте срок действия сертификата.',
+                                        '. Check the certificate expiry date.',
+                                      )
+                                    : t(
+                                        'Выберите одну ноду с доменом и действующим сертификатом TLS.',
+                                        'Select a single node with a domain and a valid TLS certificate.',
+                                      )}{' '}
+                                  {t(
+                                    'При выборе TLS 1.3 старые клиенты без его поддержки не подключатся. Для прямого выхода соедините этот блок с «Интернетом».',
+                                    'Older clients without TLS 1.3 support will be unable to connect if you select TLS 1.3 only. For direct internet access, connect this block to Internet.',
+                                  )}
                                 </p>
                               </>
                             )}
                             {payload.transport === 'xhttp' && (
                               <>
                                 <Choice
-                                  title="Режим XHTTP"
+                                  title={t('Режим XHTTP', 'XHTTP mode')}
                                   items={['auto', 'packet-up', 'stream-up', 'stream-one']}
                                   value={payload.transport_settings?.mode || 'auto'}
                                   onChange={(v) =>
@@ -593,7 +669,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                     })
                                   }
                                 />
-                                <Field label="Путь">
+                                <Field label={t('Путь', 'Path')}>
                                   <Input
                                     value={payload.transport_settings?.path || ''}
                                     onChange={(e) =>
@@ -620,7 +696,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                             )}
                             {!ws && payload.security === 'reality' && (
                               <>
-                                <Field label="Цель REALITY">
+                                <Field label={t('Цель REALITY', 'REALITY target')}>
                                   <Input
                                     value={payload.reality?.dest || ''}
                                     onChange={(e) =>
@@ -672,7 +748,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
             {type === 'tcp_relay' && (
               <>
                 <Choice
-                  title="Сервер и входной порт"
+                  title={t('Сервер и входной порт', 'Server and listening port')}
                   value={payload.relay_id ? payload.relay_id + '/' + payload.target_id : ''}
                   items={listeners.map((r) => ({
                     value: r.id + '/' + r.target_id,
@@ -684,18 +760,29 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                   }}
                 />
                 {!listeners.length && (
-                  <p>Нет проверенных пар для этой службы. Настройте ретранслятор в карточке ноды.</p>
+                  <p>
+                    {t(
+                      'Нет проверенных пар для этой службы. Настройте ретранслятор в карточке ноды.',
+                      'No verified pairs for this service. Configure a relay in the node details.',
+                    )}
+                  </p>
                 )}
-                <p>Проведите связь от точки выдачи через этот блок к входной ноде выбранного моста.</p>
+                <p>
+                  {t(
+                    'Проведите связь от точки выдачи через этот блок к входной ноде выбранного моста.',
+                    'Connect the subscription endpoint through this block to the entry node of the selected bridge.',
+                  )}
+                </p>
               </>
             )}
             {type === 'l4_relay' && (
               <>
                 <Choice
-                  title="Сервер или пул HAProxy"
+                  title={t('Сервер или пул HAProxy', 'HAProxy server or pool')}
                   items={inventory.ha.map((r) => ({
                     value: r.id,
-                    label: r.name + (r.kind === 'pool' ? ' · пул' : ' · сервер'),
+                    label:
+                      r.name + (r.kind === 'pool' ? t(' · пул', ' · pool') : t(' · сервер', ' · server')),
                   }))}
                   value={payload.haproxy_resource_id}
                   onChange={(v) => set({ haproxy_resource_id: v, haproxy_listener_id: '' })}
@@ -703,7 +790,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                 {ha?.spec?.instance &&
                   choose(
                     'haproxy_listener_id',
-                    'Порт',
+                    t('Порт', 'Port'),
                     (ha.spec.instance.listeners || []).map((i) => ({
                       value: i.id,
                       label: (i.address || i.bind_address || '') + ':' + (i.port || i.listen_port),
@@ -713,12 +800,12 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
             )}
             {type === 'external_ingress' && (
               <>
-                {text('address', 'Адрес')}
-                {text('port', 'Порт', 'number')}
+                {text('address', t('Адрес', 'Address'))}
+                {text('port', t('Порт', 'Port'), 'number')}
                 <Choice
-                  title="Проверка внешнего входа"
+                  title={t('Проверка внешнего входа', 'External entry check')}
                   items={[
-                    { value: 'external', label: 'Внешний вход' },
+                    { value: 'external', label: t('Внешний вход', 'External entry') },
                     {
                       value: 'cloudflare',
                       label: 'Cloudflare · WebSocket + TLS',
@@ -734,17 +821,22 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                   }}
                 />
                 <p className="text-sm text-[var(--axo-text-muted)]">
-                  В подписку попадёт этот адрес. Службой и сертификатом внешнего входа вы управляете
-                  самостоятельно. Агент здесь не требуется.
+                  {t(
+                    'В подписку попадёт этот адрес. Службой и сертификатом внешнего входа вы управляете самостоятельно. Агент здесь не требуется.',
+                    'Subscriptions use this address. You manage the external entry service and its certificate. No agent is required.',
+                  )}
                 </p>
                 {payload.cloudflare && (
                   <>
                     {linked?.entry && (
                       <Choice
-                        title="Где выбирать выход"
+                        title={t('Где выбирать выход', 'Exit selection')}
                         items={[
-                          { value: 'server', label: 'На входной ноде' },
-                          { value: 'client', label: 'На клиенте · Xray JSON' },
+                          { value: 'server', label: t('На входной ноде', 'On the entry node') },
+                          {
+                            value: 'client',
+                            label: t('На клиенте · Xray JSON', 'On the client · Xray JSON'),
+                          },
                         ]}
                         value={convert ? 'client' : 'server'}
                         onChange={(v) => setConvert(v === 'client')}
@@ -752,59 +844,76 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                     )}
                     {convert ? (
                       <>
-                        <Field label="Зона Cloudflare">
+                        <Field label={t('Зона Cloudflare', 'Cloudflare zone')}>
                           <Input value={zone} onChange={(e) => setZone(e.target.value)} />
                         </Field>
                         <p className="text-sm">
-                          Из черновика исчезнет блок входной ноды. Связи с пулами и фильтры сохранятся.
-                          Участники получат отдельные пути WebSocket на TCP/2087. Проверьте план до
-                          публикации.
+                          {t(
+                            'Из черновика исчезнет блок входной ноды. Связи с пулами и фильтры сохранятся. Участники получат отдельные пути WebSocket на TCP/2087. Проверьте план до публикации.',
+                            'The entry node block will be removed from the draft. Pool connections and filters will stay in place. Each member gets a separate WebSocket path on TCP/2087. Review the plan before publishing.',
+                          )}
                         </p>
                       </>
                     ) : linked && !linked.entry ? (
                       <p className="text-sm">
-                        Выход выбирает клиент. Домен для каждого пути рассчитывается из настроек пула.
+                        {t(
+                          'Выход выбирает клиент. Домен для каждого пути рассчитывается из настроек пула.',
+                          'The client selects the exit. Each path uses a domain derived from its pool settings.',
+                        )}
                       </p>
                     ) : (
                       <>
-                        {text('cloudflare_origin', 'Домен за внешним входом')}
+                        {text(
+                          'cloudflare_origin',
+                          t('Домен за внешним входом', 'Domain behind the external entry'),
+                        )}
                         <p className="text-sm text-[var(--axo-text-muted)]">
-                          Если Nginx отправляет запросы дальше, укажите имя, к которому он обращается. Пустое
-                          поле означает проверку адреса из подписки.
+                          {t(
+                            'Если Nginx отправляет запросы дальше, укажите имя, к которому он обращается. Пустое поле означает проверку адреса из подписки.',
+                            'If Nginx forwards requests, enter the upstream host name. Leave this blank to check the address from the subscription.',
+                          )}
                         </p>
                       </>
                     )}
                     <p className="text-sm">
-                      Core сверит DNS и режим TLS подключённой зоны перед применением. Настройки Cloudflare не
-                      изменятся.
+                      {t(
+                        'Core сверит DNS и режим TLS подключённой зоны перед применением. Настройки Cloudflare не изменятся.',
+                        'Core checks DNS and the TLS mode of the linked zone before applying the Flow. Cloudflare settings stay unchanged.',
+                      )}
                     </p>
                   </>
                 )}
               </>
             )}
-            {type === 'external_transit_node' && text('vless_uri', 'Ссылка VLESS', 'password')}
+            {type === 'external_transit_node' &&
+              text('vless_uri', t('Ссылка VLESS', 'VLESS link'), 'password')}
             {type === 'external_proxy' &&
               choose(
                 'proxy_park_item_id',
-                'Внешний прокси',
+                t('Внешний прокси', 'External proxy'),
                 inventory.proxy.map((p) => ({
                   value: p.id,
-                  label: p.name + (p.enabled === false ? ' · отключён' : ''),
+                  label: p.name + (p.enabled === false ? t(' · отключён', ' · disabled') : ''),
                   disabled: p.enabled === false,
                 })),
               )}
             {['l4_relay', 'external_proxy'].includes(type) && inventory.missing?.[type] && (
-              <p role="alert">Справочник недоступен. Обновите схему перед изменением привязки.</p>
+              <p role="alert">
+                {t(
+                  'Справочник недоступен. Обновите схему перед изменением привязки.',
+                  'Inventory unavailable. Refresh the diagram before changing the binding.',
+                )}
+              </p>
             )}
             {type === 'warp' && (
               <>
-                {choose('backend', 'Служба', ['native_wireguard', 'psiphon'])}
-                {text('psiphon_port', 'Порт Psiphon', 'number')}
+                {choose('backend', t('Служба', 'Service'), ['native_wireguard', 'psiphon'])}
+                {text('psiphon_port', t('Порт Psiphon', 'Psiphon port'), 'number')}
               </>
             )}
-            {type === 'blackhole' && choose('response_type', 'Ответ', ['none', 'http'])}
+            {type === 'blackhole' && choose('response_type', t('Ответ', 'Response'), ['none', 'http'])}
             {type === 'internet' &&
-              choose('domainStrategy', 'Стратегия адресов', [
+              choose('domainStrategy', t('Стратегия адресов', 'Address strategy'), [
                 'AsIs',
                 'UseIP',
                 'ForceIP',
@@ -814,7 +923,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
             {(!type || type === 'route_rule') && (
               <>
                 {!type && (
-                  <Field label="Приоритет">
+                  <Field label={t('Приоритет', 'Priority')}>
                     <Input
                       type="number"
                       min={1}
@@ -823,9 +932,9 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                     />
                   </Field>
                 )}
-                {choose(type ? 'condition_type' : 'route_mode', 'Условие', [
-                  { value: 'all', label: 'Весь трафик' },
-                  { value: 'conditions', label: 'По списку' },
+                {choose(type ? 'condition_type' : 'route_mode', t('Условие', 'Condition'), [
+                  { value: 'all', label: t('Весь трафик', 'All traffic') },
+                  { value: 'conditions', label: t('По списку', 'Match list') },
                 ])}
                 {(payload.route_mode === 'conditions' || payload.condition_type === 'conditions') && (
                   <>
@@ -846,7 +955,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                             onChange={(type) => change({ type })}
                           />
                           <Input
-                            aria-label="Значения через запятую"
+                            aria-label={t('Значения через запятую', 'Comma-separated values')}
                             value={(r.values || []).join(',')}
                             onChange={(e) =>
                               change({
@@ -862,7 +971,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                               })
                             }
                           >
-                            Убрать
+                            {t('Убрать', 'Remove')}
                           </Button>
                         </div>
                       );
@@ -875,18 +984,18 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                         })
                       }
                     >
-                      Добавить условие
+                      {t('Добавить условие', 'Add condition')}
                     </Button>
                   </>
                 )}
               </>
             )}
             <Button variant="ghost" onClick={() => setRaw(JSON.stringify(payload, null, 2))}>
-              Дополнительные параметры JSON
+              {t('Дополнительные параметры JSON', 'Advanced JSON settings')}
             </Button>
           </>
         ) : (
-          <Field label="Параметры JSON">
+          <Field label={t('Параметры JSON', 'JSON settings')}>
             <textarea
               className="w-full font-mono p-3 text-xs bg-transparent border rounded-xl"
               rows={12}

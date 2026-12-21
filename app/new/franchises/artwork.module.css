@@ -242,12 +242,12 @@
   font-weight: 550;
 }
 .legend {
-  padding: 8px 0 0 2px;
+  padding: 12px 0 0 2px;
   gap: 8px;
 }
 .files {
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
 }
 .files > div {
   gap: 8px;

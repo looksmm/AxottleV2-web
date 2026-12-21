@@ -43,6 +43,7 @@ import { Palette } from './palette';
 import { blocks, blockMime, addBlock, relayLinkAllowed, freePosition, appearance } from './blocks';
 import {
   titles,
+  blockTitle,
   fixed,
   make,
   label,
@@ -79,6 +80,7 @@ const title = (key) =>
         ? 'В этом режиме доступен один вход'
         : key;
 function Block({ data, selected }) {
+  const t = useText();
   const type = data.blockType,
     d = data.payload;
   const style = blocks.find((b) => (b.type || b.key) === type && (!b.backend || b.backend === d.backend));
@@ -102,10 +104,12 @@ function Block({ data, selected }) {
       )}
       <div className="flex items-center gap-2">
         <Icon size={18} className={accent} />
-        <strong className="text-sm truncate">{data.label}</strong>
+        <strong className="text-sm truncate">
+          {data.label === label(type) && !d.name && !d.label ? blockTitle(type, t) : data.label}
+        </strong>
       </div>
       <div className="text-xs mt-1 truncate text-[var(--axo-text-muted)]">
-        {data.detail || style?.label || label(type)}
+        {data.detail || (style?.label ? t(style.label, paletteLabel(type)) : blockTitle(type, t))}
       </div>
       {!['pool_output', 'internet', 'blackhole'].includes(type) && (
         <Handle
@@ -142,6 +146,7 @@ export function Studio({ pool = false }) {
   );
 }
 function OriginCheck({ host, node, domain, check }) {
+  const t = useText();
   const match = check?.dns === 'match';
   const strict = check?.tls === 'strict';
   return (
@@ -150,10 +155,16 @@ function OriginCheck({ host, node, domain, check }) {
         Cloudflare · {host} → {node} ({domain})
       </p>
       <p className={match && strict ? 'text-emerald-500' : 'text-orange-500'}>
-        {match ? 'DNS совпадает' : check?.dns === 'mismatch' ? 'DNS расходится с планом' : 'DNS не проверен'}
-        {check?.actual && !match && ' · В DNS указана ' + check.actual}
+        {match
+          ? t('DNS совпадает', 'DNS matches the plan')
+          : check?.dns === 'mismatch'
+            ? t('DNS расходится с планом', 'DNS differs from the plan')
+            : t('DNS не проверен', 'DNS not checked')}
+        {check?.actual && !match && t(' · В DNS указана ', ' · DNS points to ') + check.actual}
         {' · '}
-        {strict ? 'Строгий TLS в зоне' : 'Строгий TLS не подтверждён'}
+        {strict
+          ? t('Строгий TLS в зоне', 'Strict TLS enabled for this zone')
+          : t('Строгий TLS не подтверждён', 'Strict TLS not confirmed')}
       </p>
     </div>
   );
@@ -174,6 +185,7 @@ function Workspace({ project, id, pool, can }) {
     [plan, review] = useState(null);
   const [xhttpDraft, setXHTTPDraft] = useState(null);
   const [configSaving, setConfigSaving] = useState(false);
+  const confirming = useRef(false);
   const view = useRef(null),
     box = useRef(null),
     writing = useRef(false),
@@ -187,7 +199,7 @@ function Workspace({ project, id, pool, can }) {
         } catch {}
         const signal = controller.current?.signal;
         if (!signal || signal.aborted || !project || (saved && saved !== project))
-          throw Error('Проект изменился');
+          throw Error(t('Проект изменился', 'The project changed.'));
         return request(route.startsWith('/') ? route.slice(1) : path + route, {
           body,
           method: method || (body ? 'POST' : 'GET'),
@@ -368,7 +380,7 @@ function Workspace({ project, id, pool, can }) {
     delete clone.data.original;
     delete clone.data.detail;
     if (clone.data.blockType === 'entry_node' && scope.standalone)
-      return fail('В этом режиме доступен один вход.');
+      return fail(t('В этом режиме доступен один вход.', 'This mode supports a single entry.'));
     change({ ...graph, nodes: [...graph.nodes.map((a) => ({ ...a, selected: false })), clone] });
   }
   function erase(n) {
@@ -447,7 +459,10 @@ function Workspace({ project, id, pool, can }) {
   }
   function navigate(issue) {
     const id = issueIds(issue).find((id) => graph.nodes.some((n) => n.id === id));
-    if (!id) return fail('Блок из проверки отсутствует в этой версии.');
+    if (!id)
+      return fail(
+        t('Блок из проверки отсутствует в этой версии.', 'This block does not exist in this version.'),
+      );
     show('');
     const node = graph.nodes.find((n) => n.id === id);
     view.current?.fitView({ nodes: [node], maxZoom: 1.15 });
@@ -466,10 +481,19 @@ function Workspace({ project, id, pool, can }) {
       expected_compile_revision: plan.revision,
     });
     if (r.status !== 'applied' || !r.apply_version_id)
-      throw Error('Применение не подтверждено. Проверьте состояние Flow.');
+      throw Error(
+        t(
+          'Применение не подтверждено. Проверьте состояние Flow.',
+          'The panel did not confirm the changes. Check the flow status.',
+        ),
+      );
     show('');
     await start();
-    report(['Опубликована версия №' + r.version_number, ...(r.cleanup_notes || [])].join(' '));
+    report(
+      [t('Опубликована версия №', 'Published version #') + r.version_number, ...(r.cleanup_notes || [])].join(
+        ' ',
+      ),
+    );
   }
   const warning = error && (
     <p role="alert" className="text-orange-500 text-sm break-words">
@@ -509,31 +533,42 @@ function Workspace({ project, id, pool, can }) {
     const d = n.data.payload;
     if (n.data.blockType === 'external_ingress') {
       const connected = linkedPools(graph, n);
-      if (connected) return connected.entry ? 'Пул выбирает сервер' : 'Пул выбирает клиент';
+      if (connected)
+        return connected.entry
+          ? t('Пул выбирает сервер', 'Server selects the pool')
+          : t('Пул выбирает клиент', 'Client selects the pool');
     }
     if (d.haproxy_resource_id) {
       const ha = inventory.ha.find((x) => x.id === d.haproxy_resource_id);
-      if (!ha) return 'HAProxy · нет данных';
-      if (ha.kind === 'pool') return 'Пул HAProxy · ' + ha.name;
+      if (!ha) return t('HAProxy · нет данных', 'HAProxy · no data');
+      if (ha.kind === 'pool') return t('Пул HAProxy · ', 'HAProxy pool · ') + ha.name;
       const port = ha.spec.instance?.listeners?.find((l) => l.id === d.haproxy_listener_id);
-      return ha.name + (port ? ' · TCP ' + (port.port || port.listen_port) : ' · проверьте порт');
+      return (
+        ha.name +
+        (port ? ' · TCP ' + (port.port || port.listen_port) : t(' · проверьте порт', ' · check the port'))
+      );
     }
     if (d.proxy_park_item_id) {
       const proxy = inventory.proxy.find((x) => x.id === d.proxy_park_item_id);
-      return proxy ? proxy.name + (proxy.enabled === false ? ' · отключён' : '') : 'Прокси · нет данных';
+      return proxy
+        ? proxy.name + (proxy.enabled === false ? t(' · отключён', ' · disabled') : '')
+        : t('Прокси · нет данных', 'Proxy · no data');
     }
     if (d.node_group_id)
-      return 'Пул · ' + (inventory.pools.find((x) => x.id === d.node_group_id)?.name || 'Недоступен');
+      return (
+        t('Пул · ', 'Pool · ') +
+        (inventory.pools.find((x) => x.id === d.node_group_id)?.name || t('Недоступен', 'Unavailable'))
+      );
     if (d.relay_id) {
       const pair = inventory.listeners.find((x) => x.id === d.relay_id && x.target_id === d.target_id);
-      return pair ? pair.name + ' → ' + pair.bridge : 'Проверьте привязку';
+      return pair ? pair.name + ' → ' + pair.bridge : t('Проверьте привязку', 'Check the mapping');
     }
     if (d.assigned_node_ids?.length)
       return inventory.nodes
         .filter((x) => d.assigned_node_ids.includes(x.id))
         .map((x) => x.name)
         .join(', ');
-    return n.data.status === 'incomplete' ? 'Заполните свойства' : '';
+    return n.data.status === 'incomplete' ? t('Заполните свойства', 'Complete the properties') : '';
   }
   const cdnEntryNode = cdnEntry();
   const options = pool
@@ -631,15 +666,26 @@ function Workspace({ project, id, pool, can }) {
         )}
       </section>
       {unknown && (
-        <p role="alert">У схемы есть неизвестный блок. Сохранение отключено во избежание потери данных.</p>
+        <p role="alert">
+          {t(
+            'У схемы есть неизвестный блок. Сохранение отключено во избежание потери данных.',
+            'This diagram contains an unknown block. Saving is disabled to prevent data loss.',
+          )}
+        </p>
       )}
       {Object.keys(inventory.missing).length > 0 && (
         <p role="alert">
-          Не удалось загрузить{' '}
+          {t('Не удалось загрузить ', 'Could not load ')}
           {Object.keys(inventory.missing)
-            .map((k) => (k === 'l4_relay' ? 'HAProxy' : 'внешние прокси'))
+            .map((k) => (k === 'l4_relay' ? 'HAProxy' : t('внешние прокси', 'external proxies')))
             .join(', ')}
-          .{unavailable && ' Проверка и применение приостановлены. Привязки сохранены.'} Обновите схему.
+          .
+          {unavailable &&
+            t(
+              ' Проверка и применение приостановлены. Привязки сохранены.',
+              ' Checks and deployment are paused. Your mappings are preserved.',
+            )}{' '}
+          {t('Обновите схему.', 'Refresh the diagram.')}
         </p>
       )}
       {warning}
@@ -688,7 +734,9 @@ function Workspace({ project, id, pool, can }) {
             edges={graph.edges.map((e) => ({
               ...e,
               label:
-                e.data?.condition?.route_mode === 'conditions' ? 'Фильтр · ' + e.data.priority : undefined,
+                e.data?.condition?.route_mode === 'conditions'
+                  ? t('Фильтр · ', 'Filter · ') + e.data.priority
+                  : undefined,
               style: { stroke: 'var(--axo-accent)', strokeWidth: e.selected ? 4 : 1.8 },
             }))}
             onInit={(instance) => {
@@ -737,7 +785,10 @@ function Workspace({ project, id, pool, can }) {
                 change({ ...graph, edges: [...graph.edges, make.edge(l.source, l.target)] });
               else
                 fail(
-                  'Проверьте направление связи, повтор или цикл. Ретранслятор соединяется с входной нодой.',
+                  t(
+                    'Проверьте направление связи, повтор или цикл. Ретранслятор соединяется с входной нодой.',
+                    'Check the connection direction, duplicates and cycles. Connect the relay to an entry node.',
+                  ),
                 );
             }}
           >
@@ -825,8 +876,17 @@ function Workspace({ project, id, pool, can }) {
           title={controls[tab] || tab}
           size="xl"
           onClose={() => {
-            if (busy || configSaving) return;
-            if (xhttpDraft && !confirm('Закрыть настройки и сбросить несохранённые изменения XHTTP?')) return;
+            if (busy || configSaving || confirming.current) return;
+            if (
+              xhttpDraft &&
+              !confirm(
+                t(
+                  'Закрыть настройки и сбросить несохранённые изменения XHTTP?',
+                  'Close settings and discard unsaved XHTTP changes?',
+                ),
+              )
+            )
+              return;
             setXHTTPDraft(null);
             show('');
           }}
@@ -835,7 +895,11 @@ function Workspace({ project, id, pool, can }) {
             {warning}
             {tab === 'План' && plan && (
               <>
-                <strong>{plan.status === 'compiled' ? 'План собран' : 'Требуется проверка'}</strong>
+                <strong>
+                  {plan.status === 'compiled'
+                    ? t('План собран', 'Plan compiled')
+                    : t('Требуется проверка', 'Review required')}
+                </strong>
                 {Object.entries(plan.palette?.yandex_cdn || {}).map(([id, y]) => (
                   <Card key={id}>
                     <div className="space-y-2 break-words">
@@ -844,21 +908,29 @@ function Workspace({ project, id, pool, can }) {
                         {y.address}:443 → {y.origin}:443 → 127.0.0.1:9003
                       </p>
                       <p className="text-sm">
-                        Клиент получит домен CDN. Пул и правила маршрутизации применяются на источнике. Порт
-                        Xray останется локальным.
+                        {t(
+                          'Клиент получит домен CDN. Пул и правила маршрутизации применяются на источнике. Порт Xray останется локальным.',
+                          'Clients receive the CDN domain. The origin server applies the pool and routing rules. The Xray port stays local.',
+                        )}
                       </p>
                       {Object.entries(plan.profiles?.find((p) => p.role === 'entry')?.cdn_routes || {}).map(
                         ([tag, l]) => (
                           <p key={tag} className="text-sm">
                             {l.node} ·{' '}
-                            {l.source ? 'IPv6' : l.family === 'ipv4' ? 'IPv4' : 'По настройкам пула'} ·{' '}
-                            {l.address || 'Нет адреса'}
+                            {l.source
+                              ? 'IPv6'
+                              : l.family === 'ipv4'
+                                ? 'IPv4'
+                                : t('По настройкам пула', 'Use pool settings')}{' '}
+                            · {l.address || t('Нет адреса', 'No address')}
                           </p>
                         ),
                       )}
                       <p className="text-sm">
-                        Проверка CDN охватывает путь до Nginx. Результат запроса через Xray появится после
-                        применения в «Конфиги → Обзор».
+                        {t(
+                          'Проверка CDN охватывает путь до Nginx. Результат запроса через Xray появится после применения в «Конфиги → Обзор».',
+                          'The CDN check covers the route to Nginx. After you apply the flow, see Configs → Overview for the Xray request result.',
+                        )}
                       </p>
                     </div>
                   </Card>
@@ -867,18 +939,28 @@ function Workspace({ project, id, pool, can }) {
                   <Card>
                     {plan.websocket_delivery.selection === 'client' ? (
                       <>
-                        <strong>Выбор выхода на клиенте · Xray JSON</strong>
+                        <strong>
+                          {t('Выбор выхода на клиенте · Xray JSON', 'Client-side exit selection · Xray JSON')}
+                        </strong>
                         <p className="text-sm">
-                          Основных путей — {plan.websocket_delivery.primary}. По доменным правилам —{' '}
-                          {plan.websocket_delivery.filtered}. При одном адресе подключения пути различаются по
-                          WebSocket. Отдельная ссылка содержит только основной путь.
+                          {t('Основных путей — ', 'Primary routes · ')}
+                          {plan.websocket_delivery.primary}
+                          {t('. По доменным правилам — ', '. Domain-based routes · ')}
+                          {plan.websocket_delivery.filtered}
+                          {t(
+                            '. При одном адресе подключения пути различаются по WebSocket. Отдельная ссылка содержит только основной путь.',
+                            '. Routes sharing the same address use different WebSocket paths. A standalone link includes only the primary route.',
+                          )}
                         </p>
                       </>
                     ) : (
                       <>
-                        <strong>Маршрутизация на сервере</strong>
+                        <strong>{t('Маршрутизация на сервере', 'Server-side routing')}</strong>
                         <p className="text-sm">
-                          Клиент подключается ко входу. Дальнейший маршрут выбирает Xray на принимающей ноде.
+                          {t(
+                            'Клиент подключается ко входу. Дальнейший маршрут выбирает Xray на принимающей ноде.',
+                            'The client connects to the entry. Xray on the receiving node chooses the rest of the route.',
+                          )}
                         </p>
                       </>
                     )}
@@ -889,31 +971,41 @@ function Workspace({ project, id, pool, can }) {
                   <Card key={[w.block_id, w.origin, w.path].join(':')}>
                     <div className="space-y-2 break-words">
                       <strong>
-                        WebSocket · TLS{w.external ? ' · Внешний вход' : ''}
+                        WebSocket · TLS{w.external ? t(' · Внешний вход', ' · External entry') : ''}
                         {plan.websocket_delivery?.selection === 'client' &&
-                          (w.filtered ? ' · По доменам' : ' · По умолчанию')}
+                          (w.filtered
+                            ? t(' · По доменам', ' · Domain rules')
+                            : t(' · По умолчанию', ' · Default'))}
                       </strong>
                       <dl className="grid gap-3 sm:grid-cols-2 text-sm">
                         <div>
-                          <dt className="text-[var(--axo-text-muted)]">Адрес в подписке</dt>
+                          <dt className="text-[var(--axo-text-muted)]">
+                            {t('Адрес в подписке', 'Subscription address')}
+                          </dt>
                           <dd>
                             {w.address}:{w.port}
                           </dd>
                         </div>
                         <div>
-                          <dt className="text-[var(--axo-text-muted)]">Принимающая нода</dt>
+                          <dt className="text-[var(--axo-text-muted)]">
+                            {t('Принимающая нода', 'Receiving node')}
+                          </dt>
                           <dd>
                             {w.node} · {w.origin}
                             {!w.local && ':' + w.origin_port}
-                            {w.local && <div>Локально · 127.0.0.1:{w.origin_port}</div>}
+                            {w.local && (
+                              <div>
+                                {t('Локально', 'Local')} · 127.0.0.1:{w.origin_port}
+                              </div>
+                            )}
                           </dd>
                         </div>
                         <div>
-                          <dt className="text-[var(--axo-text-muted)]">Host и SNI</dt>
+                          <dt className="text-[var(--axo-text-muted)]">{t('Host и SNI', 'Host and SNI')}</dt>
                           <dd>{w.address}</dd>
                         </div>
                         <div>
-                          <dt className="text-[var(--axo-text-muted)]">Путь</dt>
+                          <dt className="text-[var(--axo-text-muted)]">{t('Путь', 'Path')}</dt>
                           <dd className="break-all">{w.path}</dd>
                         </div>
                       </dl>
@@ -936,13 +1028,13 @@ function Workspace({ project, id, pool, can }) {
                     <small>{issue.code}</small>
                     {issueIds(issue).length > 0 && (
                       <Button variant="ghost" onClick={() => navigate(issue)}>
-                        Показать блок
+                        {t('Показать блок', 'Show block')}
                       </Button>
                     )}
                   </Card>
                 ))}
                 <details>
-                  <summary>Операции плана</summary>
+                  <summary>{t('Операции плана', 'Plan operations')}</summary>
                   <pre className="overflow-auto text-xs">
                     {JSON.stringify(plan.operations || plan.actions || [], null, 2)}
                   </pre>
@@ -953,19 +1045,23 @@ function Workspace({ project, id, pool, can }) {
                     onClick={() => {
                       if (
                         confirm(
-                          'Применить проверенный план «' + unit.name + '»? Могут измениться общие профили.',
+                          t(
+                            'Применить проверенный план «' + unit.name + '»? Могут измениться общие профили.',
+                            'Apply the checked plan for “' + unit.name + '”? Shared profiles may change.',
+                          ),
                         )
                       )
                         run(publish);
                     }}
                   >
-                    Применить Flow
+                    {t('Применить Flow', 'Apply flow')}
                   </Button>
                 )}
               </>
             )}
             {tab !== 'План' && (
               <StudioPanels
+                key={tab}
                 saveCDN={
                   cdnEntryNode
                     ? async (changes) => {
@@ -981,6 +1077,7 @@ function Workspace({ project, id, pool, can }) {
                   saving: setConfigSaving,
                   busy,
                   configSaving,
+                  confirming,
                 }}
                 onConfigured={(config) => {
                   review(null);

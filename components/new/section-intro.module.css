@@ -79,7 +79,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   margin-top: 18px;
   min-width: 0;
 }
@@ -235,7 +235,6 @@
   .actions {
     order: 4;
     margin: 15px 0 0;
-    gap: 8px;
     width: 100%;
   }
   .actions button {

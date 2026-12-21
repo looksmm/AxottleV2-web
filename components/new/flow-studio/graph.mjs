@@ -17,6 +17,25 @@ export const titles = {
   geo_asset: 'Гео',
 };
 export const label = (type) => titles[type] || type;
+// Keep the stored graph labels stable when the display language changes.
+const englishTitles = {
+  gateway_root: 'Subscription endpoint',
+  gateway: 'Gateway',
+  entry_node: 'Entry node',
+  transit_node: 'Transit node',
+  tcp_relay: 'TCP relay',
+  l4_relay: 'HAProxy',
+  external_ingress: 'External entry',
+  external_transit_node: 'External transit node',
+  external_proxy: 'External proxy',
+  blackhole: 'Block traffic',
+  pool_output: 'Continue Flow',
+  route_rule: 'Route rule',
+  internet: 'Internet',
+  warp: 'WARP exit',
+  geo_asset: 'Geo',
+};
+export const blockTitle = (type, t) => t(label(type), englishTitles[type] || type);
 export const make = {
   id: () => crypto.randomUUID(),
   edge: (source, target) => ({ id: crypto.randomUUID(), source, target }),

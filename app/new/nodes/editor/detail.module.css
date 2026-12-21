@@ -145,7 +145,8 @@
 .sub {
   color: var(--axo-text-muted);
   flex-wrap: wrap;
-  gap: 6px 8px;
+  padding-block-start: 4px;
+  gap: 12px;
 }
 .sub > * {
   display: flex;
@@ -202,7 +203,7 @@
 }
 .panel > .line {
   min-height: 32px;
-  margin-bottom: 8px;
+  margin-bottom: 16px;
   flex-wrap: wrap;
 }
 .panel h2,
@@ -269,11 +270,6 @@
 .measure small {
   text-align: right;
 }
-button.check + button.check,
-button.event + button.event,
-button.measure + button.measure {
-  margin-top: 6px;
-}
 .check + .check,
 .measure + .measure,
 .event + .event,
@@ -338,6 +334,7 @@ button.event:hover {
 .routeList {
   min-height: 40px;
   padding: 4px 0;
+  gap: 12px;
   flex-wrap: wrap;
 }
 .kv .routeList {
@@ -369,8 +366,8 @@ button.event:hover {
   text-align: left;
   border-radius: var(--axo-radius-sm);
 }
-.modal > .option + .option {
-  margin-top: 6px;
+.modal > .option {
+  margin-top: 12px;
 }
 .option[aria-current='page'] {
   color: var(--axo-accent);
@@ -595,7 +592,6 @@ button.event:hover {
   }
   .sub {
     font-size: 13px;
-    gap: 6px 12px;
   }
   .sub > * {
     min-height: 24px;
@@ -628,9 +624,6 @@ button.event:hover {
   }
   .panel h2 {
     font-size: 16px;
-  }
-  .panel > .line {
-    margin-bottom: 4px;
   }
   .notice p {
     font-size: 13px;
@@ -741,7 +734,7 @@ button.event:hover {
   gap: 18px;
 }
 .menu > div {
-  gap: 9px;
+  gap: 12px;
 }
 .menu h3 {
   font-size: 12px;
@@ -763,9 +756,6 @@ button.event:hover {
 .nav > .more[aria-expanded='true'] {
   background: var(--axo-accent-soft);
   color: var(--axo-accent);
-}
-.modal > .option + .option {
-  margin-top: 10px;
 }
 .nav {
   gap: 12px;
@@ -825,7 +815,6 @@ button.event:hover {
 }
 .panel:has(.stack) > .line,
 .panel:has(.taskList) > .line {
-  margin-bottom: 16px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--axo-divider);
 }
@@ -861,7 +850,7 @@ button.event:hover {
   padding-block: 8px;
 }
 .content .panel :is(.event, .check, .measure) + :is(.event, .check, .measure) {
-  margin-top: 9px;
+  margin-top: 12px;
 }
 .taskBar {
   grid-template-columns: minmax(0, 1fr) minmax(165px, 0.5fr) auto;
@@ -912,12 +901,6 @@ button.event:hover {
   }
   .nav > .more {
     padding: 9px 10px;
-  }
-  .sub {
-    gap: 10px;
-  }
-  .root .actions {
-    gap: 10px;
   }
 }
 

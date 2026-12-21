@@ -255,7 +255,7 @@ export function Dialog({
                 по половине шире и надёжнее под палец, чем прижатые к правому
                 краю по своей ширине. */}
             {footer && (
-              <div className="shrink-0 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4 border-t border-[var(--axo-border)] bg-[var(--axo-surface-2)]/40 flex flex-wrap items-center justify-end gap-2 max-sm:[&>button]:flex-1">
+              <div className="shrink-0 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4 border-t border-[var(--axo-border)] bg-[var(--axo-surface-2)]/40 flex flex-wrap items-center justify-end gap-3 max-sm:[&>button]:flex-1">
                 {footer}
               </div>
             )}

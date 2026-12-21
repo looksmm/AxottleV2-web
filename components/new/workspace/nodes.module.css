@@ -58,6 +58,7 @@
   color: var(--axo-accent);
 }
 .tools {
+  gap: 12px;
   padding: 16px 20px;
 }
 .search {
@@ -124,7 +125,7 @@
   min-height: var(--axo-row-header);
   background: var(--axo-bg-elev);
   border-top: 1px solid var(--axo-divider);
-  padding-block: 6px;
+  padding-block: 12px;
   color: var(--axo-text-muted);
 }
 .head button {
@@ -268,6 +269,9 @@
   max-width: 100%;
   text-align: left;
   overflow-wrap: anywhere;
+}
+.links {
+  gap: 12px;
 }
 .links svg {
   color: var(--axo-text-muted);
@@ -581,10 +585,12 @@
   color: var(--axo-status-crit);
   background: color-mix(in srgb, currentColor 8%, transparent);
 }
-.board .tabs,
+.board .tabs {
+  gap: 10px;
+}
 .heading,
 .heading .actions {
-  gap: 10px;
+  gap: 12px;
 }
 .board .nodeActions {
   padding-top: 16px;

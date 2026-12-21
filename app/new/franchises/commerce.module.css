@@ -134,7 +134,7 @@
   border: 1px solid var(--axo-border);
   border-radius: var(--axo-radius-md);
   background: var(--axo-surface-2);
-  gap: 10px;
+  gap: 12px;
   overflow-wrap: anywhere;
 }
 .alert,

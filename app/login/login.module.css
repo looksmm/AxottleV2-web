@@ -363,9 +363,6 @@
   .fields:not([hidden]) {
     gap: 14px;
   }
-  .tools {
-    gap: 8px;
-  }
   .brand strong {
     font-size: 20px;
   }
