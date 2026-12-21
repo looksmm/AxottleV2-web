@@ -381,6 +381,35 @@ test("session confirmation verifies the visible rows and the total before one DE
   ui.assertPrivate();
 });
 
+test("a change outside the visible page invalidates consent even when the count stays the same", async () => {
+  const before = { ...list(28), revision: "a".repeat(64) };
+  const after = { ...before, revision: "b".repeat(64) };
+  const ui = await screen({ "GET auth/sessions": before });
+  ui.handlers["GET auth/sessions"] = after;
+  assert.deepEqual(await ui.submit({ kind: "revoke", expected: before }), problem("changed"));
+  assert.equal(ui.writes().length, 0);
+  assert.deepEqual(ui.state().sessions, after);
+  for (const revision of [null, 1, "", "a".repeat(63), "x".repeat(64)]) {
+    assert.equal(sessionList({ ...before, revision }), null);
+  }
+});
+
+test("revoke submits the confirmed revision and refreshes after a conflict without retrying", async () => {
+  const before = { ...list(), revision: "a".repeat(64) };
+  const after = { ...list(3), revision: "b".repeat(64) };
+  const ui = await screen({ "GET auth/sessions": before });
+  ui.handlers["DELETE auth/sessions/others"] = () => {
+    ui.handlers["GET auth/sessions"] = after;
+    fail(409)();
+  };
+  assert.deepEqual(await ui.submit({ kind: "revoke", expected: before }), problem("changed"));
+  await tick();
+  assert.equal(ui.writes().length, 1);
+  assert.equal(ui.writes()[0].sessionRevision, before.revision);
+  assert.deepEqual(ui.state().sessions, after);
+  ui.assertPrivate();
+});
+
 test("a different session, a changed count outside page one, or an incomplete reply requires new consent", async () => {
   for (const [before, after] of [
     [list(), list(1)],

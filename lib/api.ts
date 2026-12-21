@@ -48,6 +48,7 @@ export async function request<T>(
     project?: string;
     setupToken?: string;
     graphStamp?: string;
+    sessionRevision?: string;
   } = {},
 ): Promise<T> {
   const method = (options.method || "GET").toUpperCase();
@@ -69,6 +70,7 @@ export async function request<T>(
           ? { "Content-Type": "application/json" }
           : {}),
         ...(options.graphStamp ? {"X-Axottle-Graph-Stamp": options.graphStamp} : {}),
+        ...(options.sessionRevision ? { "X-Axottle-Session-Revision": options.sessionRevision } : {}),
         ...(project ? { "X-Axottle-Project": project } : {}),
         ...(options.setupToken ? { "X-Axottle-Setup-Token": options.setupToken } : {}),
       },

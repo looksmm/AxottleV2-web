@@ -6,7 +6,7 @@ export type Identity = Pick<
 >;
 export type Factor = "enabled" | "pending" | "off";
 type SessionRow = { current: boolean; started_at: string; expires_at: string };
-export type SessionList = { total: number; items: SessionRow[] };
+export type SessionList = { total: number; items: SessionRow[]; revision?: string };
 export type Action =
   | { kind: "password"; old: string; password: string; repeat: string }
   | { kind: "setup"; password: string }
@@ -44,6 +44,7 @@ type Send = (
     signal: AbortSignal;
     body?: object;
     project: string;
+    sessionRevision?: string;
   },
 ) => Promise<unknown>;
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -92,13 +93,16 @@ export function sessionList(data: unknown): SessionList | null {
       return null;
     items.push({ current: items.length === 0, started_at: row.started_at, expires_at: row.expires_at });
   }
-  return { total: data.total, items };
+  if (!Object.hasOwn(data, "revision")) return { total: data.total, items };
+  if (typeof data.revision !== "string" || !/^[0-9a-f]{64}$/.test(data.revision)) return null;
+  return { total: data.total, items, revision: data.revision };
 }
 
-// Core returns the total and the first 20 sessions, without exposing identifiers.
+// The revision covers all active sessions. Older servers only include the first 20 and the total.
 export function sameSessions(a: SessionList, b: SessionList | null | undefined) {
   return (
     !!b &&
+    a.revision === b.revision &&
     a.total === b.total &&
     a.items.length === b.items.length &&
     a.items.every((row, index) => {
@@ -164,7 +168,7 @@ function validate(action: Action): Problem | null {
 }
 
 // Scope reads to the authenticated account, outside the shared resource cache.
-// The only published data are the display fields, status and session dates.
+// Keep session identifiers and credentials out of the published account state.
 export function accountClient(
   id: string,
   sessions: boolean,
@@ -182,7 +186,7 @@ export function accountClient(
     update({ reading: false, denied: true });
     life.abort();
   }
-  async function call(path: string, method = "GET", body?: object) {
+  async function call(path: string, method = "GET", body?: object, sessionRevision?: string) {
     let signal: AbortSignal;
     let cleanup: (() => void) | undefined;
     if (typeof AbortSignal.any === "function" && typeof AbortSignal.timeout === "function") {
@@ -200,7 +204,7 @@ export function accountClient(
       signal = controller.signal;
     }
     try {
-      const response = await send("auth/" + path, { method, project: "", signal, body });
+      const response = await send("auth/" + path, { method, project: "", signal, body, sessionRevision });
       if (signal.aborted) throw new DOMException("Account request cancelled", "AbortError");
       if (
         record(response) &&
@@ -294,6 +298,7 @@ export function accountClient(
           return error(current ? "changed" : "unavailable");
         }
       }
+      let sessionRevision: string | undefined;
       if (action.kind === "revoke") {
         const latest = sessionList(await call("sessions"));
         if (!authorized()) return null;
@@ -301,11 +306,12 @@ export function accountClient(
           update({ ...state, sessions: latest, identity: user });
           return error(latest ? "changed" : "unavailable");
         }
+        sessionRevision = latest.revision;
       }
       sent = true;
       refresh = true;
       if (action.kind === "revoke") {
-        const result = await call("sessions/others", "DELETE");
+        const result = await call("sessions/others", "DELETE", undefined, sessionRevision);
         if (!authorized()) return null;
         if (
           !record(result) ||
