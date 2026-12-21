@@ -347,3 +347,13 @@ test('service interruption during tracking stops at three misses and never resen
   }
   assert.equal(ui.installs().length, 1);
 });
+
+test('manual packages cannot be queued even when older updater flags allow it', async (t) => {
+  const ui = fixture(t);
+  const pkg = release();
+  pkg.current.install_mode = 'manual';
+  await ui.read(available, pkg);
+  assert.equal(ui.allowed(), false);
+  ui.monitor.install('1.1.0');
+  assert.equal(ui.installs().length, 0);
+});

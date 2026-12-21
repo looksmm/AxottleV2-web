@@ -3,6 +3,7 @@ import { APIError, request } from "@/lib/api";
 type Version = {
   current: {
     current_version: string;
+    install_mode?: "manual";
     latest_version?: string;
     stamped: boolean;
     update_available: boolean;
@@ -44,7 +45,7 @@ function validate(data: Version) {
 
 export function canInstall({ version, status, busy, tracking, error }: State) {
   const c = version?.current;
-  return !!(c?.stamped && c.can_apply && c.update_available && c.latest_version &&
+  return !!(c?.stamped && c.install_mode !== "manual" && c.can_apply && c.update_available && c.latest_version &&
     c.latest_version !== c.current_version && !c.blocked_reason && !status?.blocked_reason &&
     status?.status === "" && status.can_trigger === true && status.target_version === c.latest_version &&
     !busy && !tracking && !error);

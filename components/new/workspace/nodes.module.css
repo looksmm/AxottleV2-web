@@ -276,6 +276,19 @@
 .reason span {
   color: var(--axo-text);
 }
+.reason .openAvailability {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  min-height: 32px;
+  color: var(--axo-accent);
+  font-weight: 500;
+}
+.openAvailability:hover {
+  text-decoration: underline;
+}
 .reason svg {
   margin-top: 2px;
 }

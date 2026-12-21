@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { recordTime, reportTime } from '../components/new/workspace/node-clock.mjs';
-import { nodeRow, agentCounts } from '../components/new/workspace/node-model.mjs';
+import { nodeRow, agentCounts, selectNodes } from '../components/new/workspace/node-model.mjs';
 import * as workspace from '../components/new/workspace/node-workspace.mjs';
 import * as detail from '../app/new/nodes/editor/detail-model.mjs';
 import { pollVisible } from '../components/new/operations/poll.cjs';
@@ -118,7 +118,7 @@ test('a failed health request prevents a false all-clear and an outdated node ca
 
 // Exercise the actual directory and detail effects in memory. Only the JSX
 // shell is stubbed so delayed reads and visibility changes are deterministic.
-function screen({ list = false, hidden = false } = {}) {
+function screen({ list = false, hidden = false, health = false } = {}) {
   const page = Object.assign(new EventTarget(), { hidden });
   const calls = [],
     slots = [],
@@ -204,14 +204,19 @@ function screen({ list = false, hidden = false } = {}) {
   imports['./node-clock.mjs'] = imports['@/components/new/workspace/node-clock.mjs'] = load(
     'components/new/workspace/node-clock.mjs',
   );
-  const View = list
-    ? load('components/new/workspace/node-directory.jsx', 'NodeDirectory').NodeDirectory
-    : load('app/new/nodes/editor/page.jsx', 'NodePage').NodePage;
+  const View = health
+    ? load('app/new/nodes/editor/overview.jsx', 'useReport').useReport
+    : list
+      ? load('components/new/workspace/node-directory.jsx', 'NodeDirectory').NodeDirectory
+      : load('app/new/nodes/editor/page.jsx', 'NodePage').NodePage;
   function render() {
     index = 0;
     effects = [];
-    tree = View({ id: 'one', project: 'p', can: () => true });
+    tree = health
+      ? View(api, '/health/availability?node_id=one', 0, { id: 'one', project: 'p', mode: 'axottle_managed' })
+      : View({ id: 'one', project: 'p', can: () => true });
     effects.forEach((effect) => effect());
+    if (health) return tree;
     return list ? tree.children[0].listing : tree.children?.children?.[0];
   }
   render();
@@ -301,4 +306,220 @@ test('a suspended initial GET cannot advertise a live node before the first prom
   ui.visible(true);
   const fresh = await ui.answer(report(240));
   assert.equal(fresh.node.agent.tone, 'good');
+});
+
+test('optional absent services and traffic intentionally disabled do not contradict the directory', () => {
+  const reserve = report();
+  reserve.traffic_status = 'standby';
+  reserve.directory.remnanode.state = 'absent';
+  const disabled = {
+    ...report(),
+    traffic_status: 'disabled',
+    remnawave_status: 'disconnected',
+    remnawave_status_updated_at: iso(),
+  };
+  for (const row of [reserve, disabled]) {
+    const n = nodeRow(row, true);
+    const rows = detail.checkRows(n, null, iso());
+    assert.equal(
+      rows.some((r) => r.tone === 'bad'),
+      false,
+    );
+    assert.equal(detail.diagnosis(n, rows).title, n.status.label);
+  }
+  reserve.remnawave_node_id = 'rw';
+  const required = nodeRow(reserve, true);
+  assert.equal(detail.diagnosis(required, detail.checkRows(required, null, iso())).tone, 'bad');
+});
+
+test('the card distinguishes pending, expired and absent bridge observations without treating them as a failure', () => {
+  const item = { ...report(), node_type: 'relay' };
+  const display = (observation, seconds = 0) => {
+    item.directory.relay = { state: 'verified', observation, checked_at: iso(seconds), verified: false };
+    const n = nodeRow(item, true);
+    return detail.checkRows(n, null, iso())[1];
+  };
+  assert.equal(display('pending').label, 'Ожидаем ответ');
+  assert.equal(display('stale').label, 'Устарело');
+  assert.equal(display('fresh', -661).label, 'Устарело');
+  assert.equal(display('unknown').tone, 'muted');
+  assert.equal(display('fresh').tone, 'bad');
+});
+
+test('detail respects source expiry, relay transport and the last confirmed state while recovering', () => {
+  const n = nodeRow({ ...report(), node_type: 'relay' }, true);
+  const source = { at: origin / 1000 - 20, ok: 1, total: 1, code: 'ok' };
+  const row = {
+    id: n.id,
+    management_mode: 'axottle_managed',
+    relay: { port: 8443 },
+    supported: true,
+    incident_sources: [],
+    signal: { status: 'ok' },
+    updated_at: iso(),
+    sources: { core: source },
+  };
+  const view = {
+    now: iso(),
+    project: 'p',
+    scheduler: true,
+    https: true,
+    peers: true,
+    source_ttl: { core: 60, xray: 300, peers: 60 },
+    nodes: [row],
+  };
+  const core = (s = 0) => detail.checkRows(n, view, iso(s)).find((r) => r.source === 'core');
+  assert.equal(core().name, 'HTTPS через мост');
+  assert.equal(core(40).tone, 'good');
+  assert.equal(core(41).label, 'Устарело');
+  assert.equal(core(41).tone, 'muted');
+  row.relay = {};
+  row.supported = false;
+  row.sources = {};
+  assert.equal(core().label, 'Мост не подтверждён');
+  assert.equal(core().tone, 'muted');
+});
+
+test('peer confirmations affect the overview without overriding an independent check or implying an agent task', () => {
+  const n = nodeRow(report(), true);
+  const pass = { at: origin / 1000, ok: 1, total: 1, code: 'ok' };
+  const probe = { ...pass, ok: 0, failed: 3, alarm: true, code: 'tcp' };
+  const row = {
+    id: n.id,
+    management_mode: 'axottle_managed',
+    supported: true,
+    updated_at: iso(),
+    signal: { status: 'incident' },
+    incident_sources: ['other'],
+    peer_ids: ['other'],
+    sources: { core: pass, other: probe },
+  };
+  const view = { now: iso(), scheduler: true, https: true, peers: true, nodes: [row] };
+  const rows = () => detail.checkRows(n, view, iso());
+  const peer = () => rows().find((r) => r.source === 'peers');
+  assert.equal(peer().tone, 'bad');
+  assert.equal(detail.diagnosis(n, rows()).tab, 'monitoring');
+  Object.assign(probe, pass, { failed: 0, passed: 1 });
+  row.recovering_sources = ['other'];
+  assert.equal(peer().progress, 'recovering');
+  assert.equal(detail.diagnosis(n, rows()).tone, 'warn');
+  row.signal.status = 'pending';
+  row.incident_sources = [];
+  row.recovering_sources = [];
+  Object.assign(probe, { code: 'tcp', ok: 0, alarm: false, failed: 1 });
+  assert.equal(peer().progress, 'pending');
+  Object.assign(probe, { stale: true });
+  assert.equal(peer().tone, 'muted');
+  view.peers = false;
+  assert.equal(peer(), undefined);
+  view.peers = true;
+  for (const item of [
+    { ...n, agentless: true },
+    { ...n, isRelay: true },
+  ])
+    assert.equal(
+      detail.checkRows(item, view, iso()).some((r) => r.source === 'peers'),
+      false,
+    );
+});
+
+test('node history skips invalid, future and former bridge samples', () => {
+  const item = { id: 'one', management_mode: 'agentless', history: [] };
+  const pass = { source: 'core', at: origin / 1000, code: 'ok', ok: 1, total: 1 };
+  const failed = { ...pass, code: 'tcp', ok: 0 };
+  item.history = [
+    pass,
+    { ...failed, at: pass.at + 1, revision: 'relay:1' },
+    { ...failed, code: 'unknown', at: pass.at + 2 },
+    { ...pass, at: pass.at + 3 },
+    { ...failed, at: pass.at + 90 },
+  ];
+  const timeline = () => detail.timeline([], { nodes: [item], now: iso(5) }, item.id);
+  assert.deepEqual(timeline(), []);
+  item.history.push({ ...failed, at: pass.at + 4 });
+  assert.equal(timeline().length, 1);
+});
+
+test('directory issues include availability once, respect scope and expire by the first deadline', () => {
+  const availability = { status: 'incident', updated_at: iso(-10), expires_at: iso(5) };
+  const display = (row = {}, delay = 0, allowed = true) =>
+    nodeRow({ ...report(), availability, ...row }, false, 'ru', origin + delay * 1000, false, allowed);
+  const issue = display();
+  assert.equal(issue.status.label, 'Сбой доступности');
+  assert.equal(issue.problem, true);
+  assert.equal(issue.agent.tone, 'good');
+  assert.equal(display({}, 4.999).status.tone, 'bad');
+  assert.equal(display({}, 5).availability.availability, 'stale');
+  assert.equal(display({}, 6).problem, false);
+  assert.equal(display({ availability: { ...availability, expires_at: iso(999) } }, 171).problem, false);
+  for (const status of ['recovering', 'pending']) {
+    assert.equal(display({ availability: { ...availability, status } }).status.tone, 'warn');
+  }
+  for (const row of [
+    { management_mode: 'agentless' },
+    { node_type: 'bot_runner' },
+    { status: 'disabled' },
+    { availability: { ...availability, status: 'paused' } },
+  ]) {
+    assert.equal(display(row).availability, null);
+  }
+  assert.equal(display({}, 0, false).availability, null);
+  const alsoOffline = display({ agent_status: 'offline' });
+  assert.equal(alsoOffline.agent.tone, 'bad');
+  assert.equal(alsoOffline.notices.filter((r) => r.availability).length, 1);
+  const healthy = display({ availability: null });
+  const expired = display({}, 5);
+  const filtered = selectNodes([issue, healthy, expired], { filter: 'issues', query: '', order: 'issues' });
+  assert.deepEqual(filtered.display, [issue]);
+});
+
+test('wrongly shaped availability data never confirms a successful result', () => {
+  const accept = (data) =>
+    detail.validAvailability(
+      { project: 'p', now: iso(), nodes: [{ id: 'one' }], ...data },
+      'one',
+      'p',
+      'axottle_managed',
+    );
+  for (const value of [
+    { now: null },
+    { ok: false },
+    { error: 'invalid' },
+    { scheduler: 'false' },
+    { nodes: [{ id: 'one', peer_ids: 32 }] },
+    { nodes: [{ id: 'one', sources: [] }] },
+  ])
+    assert.equal(accept(value), false);
+});
+
+test('a late availability report cannot reverse time or restore a result after denial', async () => {
+  const ui = screen({ health: true });
+  const reading = (s) => ({ now: iso(s), project: 'p', nodes: [{ id: 'one', updated_at: iso(s) }] });
+  const reread = async (reply) => {
+    ui.visible(false);
+    ui.visible(true);
+    return ui.answer(reply);
+  };
+  assert.equal((await ui.answer(reading(0))).data.now, iso(0));
+  assert.equal((await reread(reading(-1))).data, undefined);
+  assert.equal((await reread(reading(1))).data.now, iso(1));
+  assert.equal((await reread({ status: 403 })).data, undefined);
+  assert.equal((await reread(reading(1))).data, undefined);
+  assert.equal((await reread(reading(2))).data.now, iso(2));
+  assert.equal(ui.calls.length, 6);
+});
+
+test('one card deadline considers each source, including the independent three-minute cap', () => {
+  const entry = {
+    id: 'one',
+    updated_at: iso(),
+    sources: { core: { at: origin / 1000 - 60 }, xray: { at: origin / 1000 - 99 } },
+  };
+  const view = { now: iso(), nodes: [entry], source_ttl: { core: 60, xray: 300 } };
+  assert.equal(detail.nextCheckExpiry(view, origin), origin + 1000);
+  assert.equal(detail.nextCheckExpiry(view, origin + 1000), origin + 180001);
+  entry.management_mode = 'agentless';
+  assert.equal(detail.nextCheckExpiry(view, origin + 1000), origin + 81001);
+  entry.stale = true;
+  assert.equal(detail.nextCheckExpiry(view, origin), Infinity);
 });

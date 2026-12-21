@@ -9,6 +9,7 @@ import {
   traceLabel,
   checks,
   coverage,
+  flowEvidence,
   memberState,
   poolMemberState,
   result,
@@ -255,6 +256,79 @@ function Tunnel({ tunnel, id }) {
     </>
   );
 }
+function count(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+export function FlowEvidence({ row }) {
+  const t = useText();
+  const evidence = flowEvidence(row);
+  if (!evidence.length) return null;
+  return (
+    <div className={s.evidence}>
+      {evidence.map(({ kind, cell, nodes }, index) => {
+        const pool = kind === 'pool';
+        const title = pool ? t('Пул', 'Pool') : t('Нагрузка', 'Load');
+        const excluded = count(pool ? cell.agentless_members : cell.agentless_nodes);
+        const metrics = pool
+          ? [
+              [t('Доступно', 'Available'), count(cell.healthy_runtime_members)],
+              [t('Минимум', 'Minimum'), count(cell.minimum_healthy)],
+              [t('Сбой', 'Failed'), count(cell.failed_runtime_members) || null],
+              [t('Нет замера', 'No reading'), count(cell.unknown_runtime_members) || null],
+            ]
+          : [
+              [t('Свежих замеров', 'Fresh readings'), count(cell.available_evidence)],
+              [t('Ожидается', 'Expected'), count(cell.expected_evidence)],
+            ];
+        return (
+          <section data-flow-evidence={kind} className={s.evidenceItem} key={kind + index}>
+            <h3>
+              <span>
+                {title}
+                {pool && typeof cell.group_name === 'string' && cell.group_name && ' · ' + cell.group_name}
+              </span>
+              <Indicator info={result(cell)} />
+            </h3>
+            <dl>
+              {metrics.map(
+                ([label, value]) =>
+                  value != null && (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ),
+              )}
+            </dl>
+            {!!excluded && (
+              <small>
+                {t('Без агента', 'Agentless')} · {excluded}.{' '}
+                {pool
+                  ? t(
+                      'Доступность этих нод не подтверждается агентом.',
+                      'Agent checks do not cover these nodes.',
+                    )
+                  : t('Метрики этих нод не ожидаются.', 'No metrics expected from these nodes.')}
+              </small>
+            )}
+            {nodes.length > 0 && (
+              <div className={s.targets}>
+                <strong>
+                  {pool ? t('Сбой на нодах', 'Failed nodes') : t('Пик нагрузки', 'Highest usage')}
+                </strong>
+                {nodes.map((member) => (
+                  <span key={member.node_id} data-flow-node={member.node_id}>
+                    <NodeName member={member} />
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
 function Analytics({ cells }) {
   const t = useText();
   return (
@@ -265,12 +339,18 @@ function Analytics({ cells }) {
           return (
             <div key={key} title={when(cell?.observed_at, t)}>
               <span>{configText(title, t)}</span>
-              {key === 'capacity' && Number.isFinite(cell?.max_utilization_percent) && (
-                <small>
-                  {configText({ memory: 'ОЗУ', cpu: 'CPU', disk: 'Диск' }[cell.max_utilization_resource], t)}{' '}
-                  {Math.round(cell.max_utilization_percent)}%
-                </small>
-              )}
+              {key === 'capacity' &&
+                cell?.status === 'ok' &&
+                cell.freshness !== 'stale' &&
+                Number.isFinite(cell.max_utilization_percent) && (
+                  <small>
+                    {configText(
+                      { memory: 'ОЗУ', cpu: 'CPU', disk: 'Диск' }[cell.max_utilization_resource],
+                      t,
+                    )}{' '}
+                    {Math.round(cell.max_utilization_percent)}%
+                  </small>
+                )}
               <Indicator info={result(cell)} />
             </div>
           );
@@ -334,6 +414,7 @@ export function FlowDetails({ row, health }) {
           )}
         </div>
       )}
+      {health && applied && <FlowEvidence row={row} />}
       {health && applied && <Tunnel id={row.id} tunnel={row.cells?.tunnel} />}
       {extra.length > 0 && <Links pool items={extra} describe />}
       {applied && (

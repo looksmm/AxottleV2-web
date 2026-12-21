@@ -278,6 +278,58 @@
 .route .links {
   flex: 1;
 }
+.evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+}
+.evidenceItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--axo-border);
+  background: var(--axo-surface);
+  border-radius: var(--axo-radius-md);
+}
+.evidenceItem h3,
+.evidenceItem dl,
+.targets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.evidenceItem h3 {
+  justify-content: space-between;
+}
+.evidenceItem dl:empty {
+  display: none;
+}
+.evidenceItem dt {
+  font-size: 12px;
+  color: var(--axo-text-muted);
+}
+.evidenceItem dd {
+  font-size: 16px;
+  font-weight: 600;
+}
+.targets {
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 12px;
+}
+.targets a {
+  display: inline-block;
+  padding: 9px 12px;
+  border-radius: var(--axo-radius-sm);
+  color: var(--axo-accent);
+  background: var(--axo-accent-soft);
+  font-weight: 500;
+}
+.targets a:hover {
+  text-decoration: underline;
+}
 .cells {
   display: grid;
   grid-template-columns: 1fr 1fr;

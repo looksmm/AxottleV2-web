@@ -46,6 +46,21 @@ export function result(cell) {
   if (!cell) return ['muted', 'Нет данных'];
   const { status, code, freshness } = cell;
   const level = { critical: 'crit', warning: 'warn', ok: 'ok' }[status] || 'muted';
+  if (freshness === 'stale' && /^(capacity_|pool_runtime_|pool_member_)/.test(code))
+    return ['muted', 'Устарело'];
+  if (status === 'unknown') {
+    if (code === 'capacity_unavailable' && cell.agentless_nodes > 0 && cell.expected_evidence === 0)
+      return ['muted', 'Без агента'];
+    if (code === 'pool_runtime_unavailable') {
+      const pools = Array.isArray(cell.pools) ? cell.pools : [cell];
+      if (
+        pools.length &&
+        pools.every((p) => p?.agentless_members > 0 && p.agentless_members === p.applied_members)
+      )
+        return ['muted', 'Без агента'];
+    }
+    if (code === 'pool_runtime_partial') return ['muted', 'Частично'];
+  }
   if (code === 'capacity_critical' || code === 'capacity_warning') {
     const name = { cpu: 'CPU', memory: 'Память', disk: 'Диск' }[cell.max_utilization_resource] || 'Ресурсы';
     return [
@@ -67,8 +82,9 @@ export function result(cell) {
   if (status !== 'ok' || freshness !== 'fresh') return ['muted', cellLabels[code] || 'Нет данных'];
   return [level, cellLabels[code] || (metric(cell) !== '—' ? metric(cell) : 'Норма')];
 }
+const agentless = (m) => m.management_mode === 'agentless' || m.agent_status === 'agentless';
 export function memberState(m) {
-  if (m.management_mode === 'agentless' || m.agent_status === 'agentless') return ['muted', 'Без агента'];
+  if (agentless(m)) return ['muted', 'Без агента'];
   if (m.online == null) return ['muted', 'Нет замера'];
   if (!m.online) return ['warn', 'Агент не в сети'];
   if (m.service === 'inactive') return ['crit', 'Служба остановлена'];
@@ -81,7 +97,7 @@ export function memberState(m) {
 export function poolMemberState(m) {
   if (!m.enabled) return ['muted', 'Выключен'];
   if (m.drained) return ['muted', 'Выведен'];
-  if (m.agent_status === 'agentless' || m.management_mode === 'agentless') return ['muted', 'Без агента'];
+  if (agentless(m)) return ['muted', 'Без агента'];
   if (!m.agent_status || m.agent_status === 'unknown') return ['muted', 'Нет замера'];
   return m.agent_status === 'online' ? ['ok', 'В сети'] : ['warn', 'Нет связи'];
 }
@@ -92,6 +108,40 @@ export function coverage(values) {
     : values.some(([, status]) => status === 'Без агента')
       ? 'Без агента'
       : '—';
+}
+
+// Only link nodes identified by the applied version's analytics. The editable
+// pool directory can already contain replacements for those nodes.
+export function flowEvidence({ cells, members }) {
+  const nodes = new Map(members.map((member) => [member.node_id, member]));
+  const targets = (ids, name) =>
+    [...new Set(ids)].flatMap((node_id) => {
+      if (typeof node_id !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(node_id)) return [];
+      const member = nodes.get(node_id);
+      if (member && agentless(member)) return [];
+      const label = member?.node_name || name;
+      return [{ node_id, node_name: typeof label === 'string' && label.trim() ? label : node_id }];
+    });
+  const evidence = [];
+  const capacity = cells?.capacity;
+  if (capacity && capacity.freshness !== 'stale') {
+    const alert = ['capacity_warning', 'capacity_critical'].includes(capacity.code);
+    if (alert || capacity.agentless_nodes > 0 || capacity.code === 'capacity_partial')
+      evidence.push({
+        kind: 'capacity',
+        cell: capacity,
+        nodes: alert ? targets([capacity.max_utilization_node_id], capacity.max_utilization_node_name) : [],
+      });
+  }
+  const eligibility = cells?.pool_eligibility;
+  if (eligibility?.freshness !== 'stale' && Array.isArray(eligibility?.pools)) {
+    for (const pool of eligibility.pools) {
+      if (!pool || pool.freshness === 'stale' || (pool.status === 'ok' && !pool.agentless_members)) continue;
+      const failed = pool.failed_runtime_members > 0 && Array.isArray(pool.failed_node_ids);
+      evidence.push({ kind: 'pool', cell: pool, nodes: failed ? targets(pool.failed_node_ids) : [] });
+    }
+  }
+  return evidence;
 }
 
 function state(flow, ready, cells, members) {
@@ -120,13 +170,28 @@ function state(flow, ready, cells, members) {
     (fresh && observed.status === 'degraded') ||
     members.some((m) => ['warn', 'crit'].includes(memberState(m)[0])) ||
     [cells?.deployment, cells?.config].some((c) => c?.status === 'critical') ||
-    [cells?.latency, cells?.tunnel, cells?.pool_eligibility].some(
+    [cells?.latency, cells?.tunnel].some(
       (c) =>
         c?.freshness !== 'stale' &&
         (c?.status === 'critical' || (c?.status === 'warning' && c?.code === 'tunnel_partial')),
     )
   )
     return ['warn', 'Есть сбой'];
+  const pool = cells?.pool_eligibility;
+  if (pool && pool.freshness !== 'stale') {
+    // Equal-ranked catalog changes can precede a runtime failure in another pool.
+    const changed = pool.code === 'pool_changes_waiting';
+    const issue =
+      changed && Array.isArray(pool.pools)
+        ? pool.pools.find((p) => p?.code === 'pool_member_degraded' && p.freshness !== 'stale')
+        : changed
+          ? null
+          : pool;
+    if (issue && ['crit', 'warn'].includes(result(issue)[0]))
+      return ['warn', checks.pool_eligibility + ' · ' + result(issue)[1]];
+  }
+  if (cells?.capacity?.code === 'capacity_warning' && result(cells.capacity)[0] === 'warn')
+    return result(cells.capacity);
   if (
     cells?.tunnel
       ? cells.tunnel.status === 'ok' && cells.tunnel.freshness === 'fresh'

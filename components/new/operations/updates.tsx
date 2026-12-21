@@ -67,6 +67,7 @@ function UpdatePanel({ admin }: { admin: boolean }) {
     : dev
       ? t("Эта версия собрана из исходного кода. Установка из панели станет доступна после перехода на подписанный выпуск.", "Built from source. In-panel installation requires a signed release.")
       : reason ? blocked : (failed ? t("Обновите сведения о канале и проверьте журнал службы.", "Refresh the channel and check the service log.") :
+        available && current.install_mode === "manual" ? t("Откройте описание выпуска и проверьте подпись архива перед ручной установкой.", "Read the release notes and verify the archive signature before installing manually.") :
         available ? (owner ? t("В стабильном канале есть новая версия.", "A new stable release is available.")
           : t("Установить обновление может владелец панели.", "Only the panel owner can install updates.")) :
         upToDate ? t("Новых выпусков в стабильном канале нет.", "No new stable releases.") :
@@ -140,7 +141,7 @@ function UpdatePanel({ admin }: { admin: boolean }) {
         <div>
           <dt><Icon size={16}/>{t("Установка", "Installation")}</dt>
           <dd>{error === "uncertain" ? t("Не подтверждена", "Unconfirmed") :
-            running ? t("В процессе", "In progress") : dev ? t("Вручную", "Manual") :
+            running ? t("В процессе", "In progress") : dev || current.install_mode === "manual" ? t("Вручную", "Manual") :
             reason ? t("Заблокирована", "Blocked") : failed ? t("Ошибка", "Failed") :
             owner ? t("Из панели", "In the panel") : t("У владельца", "Owner only")}</dd>
         </div>

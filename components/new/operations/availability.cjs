@@ -1,6 +1,7 @@
 'use strict';
 
 const { pollVisible } = require('./poll.cjs');
+const { observationTimes } = require('./settings-response.cjs');
 
 const { canReadAvailability } = require('./access.cjs');
 
@@ -12,7 +13,8 @@ const iso = (at) => new Date(at * 1000).toISOString();
 const array = (v) => (Array.isArray(v) ? v : []);
 const text = (v) => (typeof v === 'string' ? v.trim() : '');
 const relay = (n) => n.relay != null;
-const port = (n) => count(n.relay?.port) && n.relay.port > 0 && n.relay.port <= 65535;
+const port = (n) =>
+  count(n.relay?.port) && (n.relay.port === 443 || n.relay.port >= 1024) && n.relay.port <= 65535;
 const limits = { nodes: 24, history: 30, peers: 12 };
 const lifetime = 180000;
 const paused = (n, view) => n.paused || view.scheduler === false;
@@ -32,6 +34,18 @@ function agentHint(n, t) {
   return n.host;
 }
 
+// A healthy HTTPS endpoint and a recent heartbeat describe different things.
+// On older Core versions live is the only evidence, valid at response time.
+function agentState(n, view) {
+  if (independent(n)) return 'agentless';
+  if (view.aged) return 'unknown';
+  if (n.has_agent === false) return 'missing';
+  if (n.live === false) return 'offline';
+  if (n.heartbeatExpired) return 'unknown';
+  if (n.live !== true) return 'unknown';
+  return n.capable === false ? 'outdated' : 'online';
+}
+
 function status(n, view) {
   if (independent(n)) {
     const states = ['core', 'xray'].map((key) => availabilityReadingState(n, key, view));
@@ -39,37 +53,88 @@ function status(n, view) {
   }
   if (paused(n, view)) return 'paused';
   if (n.stale) return 'stale';
+  const alarms = activeAlarms(n, view);
+  if (alarms.length) {
+    const recovering = array(n.recovering_sources);
+    return alarms.every((key) =>
+      n.sources ? availabilityReadingState(n, key, view) === 'recovering' : recovering.includes(key),
+    )
+      ? 'recovering'
+      : 'incident';
+  }
+  if (n.sources) {
+    const states = Object.keys(n.sources).map((key) => availabilityReadingState(n, key, view));
+    if (states.includes('pending')) return 'pending';
+    if (states.includes('stale')) return 'stale';
+    if (!states.includes('ok') || states.includes('unknown') || n.signal?.status === 'incident')
+      return 'unknown';
+  }
+  if (
+    n.signal?.status === 'incident' &&
+    (array(n.incident_sources).length || Array.isArray(n.recovering_sources))
+  )
+    return 'unknown';
+  if (relay(n) && !port(n) && n.signal?.status === 'ok') return 'unknown';
   return ['ok', 'incident', 'pending'].includes(n.signal?.status) ? n.signal.status : 'unknown';
+}
+
+function activeAlarms(n, view) {
+  if (n.signal?.status !== 'incident' || n.stale || paused(n, view)) return [];
+  const keys = Array.isArray(n.incident_sources) ? n.incident_sources : Object.keys(n.sources || {});
+  return keys.filter((key) => {
+    if (!text(key) || key === n.id) return false;
+    if (key === 'core' && (!view.https || n.supported === false || (relay(n) && !port(n)))) return false;
+    if (sourceGroup(key) === 'peers' && (!view.peers || independent(n) || relay(n))) return false;
+    return !n.sources || ['incident', 'recovering'].includes(availabilityReadingState(n, key, view));
+  });
+}
+
+function sourceLifetime(n, key, view) {
+  const ttl = view.source_ttl?.[sourceGroup(key)];
+  // SDK ttl compares integral Unix seconds. Independent readings have an
+  // additional exact three-minute cap even when the policy permits longer.
+  const limit = count(ttl) && ttl > 0 ? (ttl + 1) * 1000 - 1 : Infinity;
+  return independent(n) ? Math.min(lifetime, limit) : limit;
 }
 
 // Shared by the availability report and the node's overview. The confirmation
 // counters belong to Core, including while a previous alarm is recovering.
-function availabilityReadingState(n, key, view) {
+function availabilityReadingState(n, key, view, now = Date.parse(view.now)) {
   const v = n.sources?.[key];
   const saved = independent(n);
   if (saved && !v) return 'missing';
   if (paused(n, view)) return 'paused';
   if (
     key !== 'xray' &&
-    ((key === 'core' ? view.https : view.peers) === false || (!saved && n.supported === false))
+    ((key === 'core' ? view.https : view.peers) === false ||
+      (!saved && n.supported === false) ||
+      (key === 'core' && relay(n) && !port(n)) ||
+      (key !== 'core' && (saved || relay(n))))
   )
     return 'off';
   if (!v) return 'missing';
-  const age = Date.parse(view.now) - v.at * 1000;
-  if (n.stale || v.stale || age < -60000 || (saved && age > lifetime)) return 'stale';
-  if (!seconds(v.at) || !ratio(v) || !v.code || ['unknown', 'unsupported'].includes(v.code)) return 'unknown';
+  if (!seconds(v.at)) return 'unknown';
+  const age = now - v.at * 1000;
+  if (n.stale || v.stale || age < -60000 || age > sourceLifetime(n, key, view)) return 'stale';
+  if (!ratio(v) || !text(v.code) || ['unknown', 'unsupported'].includes(v.code)) return 'unknown';
   const confirmed = Array.isArray(n.incident_sources)
     ? n.signal?.status === 'incident' && n.incident_sources.includes(key)
     : !saved;
-  if (v.alarm && confirmed) return v.passed > 0 && v.ok === v.total ? 'recovering' : 'incident';
+  if (v.alarm && confirmed) {
+    if (v.ok !== v.total) return 'incident';
+    return v.passed > 0 && v.code === 'ok' && !(v.http >= 500) ? 'recovering' : 'unknown';
+  }
   if (saved && !Array.isArray(n.incident_sources)) return 'recorded';
   if (v.ok !== v.total || v.failed > 0) return 'pending';
-  return v.code === 'ok' ? 'ok' : 'unknown';
+  return !v.alarm && v.code === 'ok' && !(v.http >= 500) ? 'ok' : 'unknown';
 }
 
 function validResponse(data, project, id) {
   if (
     !text(data?.project) ||
+    data.error ||
+    data.ok === false ||
+    data.success === false ||
     (project && data.project !== project) ||
     !Array.isArray(data.nodes) ||
     !(Date.parse(text(data.now)) > 0) ||
@@ -93,7 +158,7 @@ function validResponse(data, project, id) {
       ['stale', 'paused', 'has_agent', 'live', 'capable', 'supported'].some(
         (k) => n[k] != null && typeof n[k] !== 'boolean',
       ) ||
-      ['history', 'daily', 'peer_ids', 'incident_sources'].some(
+      ['history', 'daily', 'peer_ids', 'incident_sources', 'recovering_sources'].some(
         (k) => n[k] != null && !Array.isArray(n[k]),
       ) ||
       (n.sources != null && (Array.isArray(n.sources) || typeof n.sources !== 'object'))
@@ -114,40 +179,60 @@ function useReport(React, api, project, id, forget) {
     let alive = true,
       pending,
       serverTime = 0,
-      revoked = 0,
-      received,
-      tick,
+      revoked = 0;
+    const observations = { current: null };
+    let wall = Date.now(),
+      mono = performance.now(),
       elapsed = 0;
+    function localTime() {
+      const current = Date.now(),
+        tick = performance.now();
+      elapsed += Math.max(0, current - wall, tick - mono);
+      wall = current;
+      mono = tick;
+      return elapsed;
+    }
     let snapshot, expiry;
     // Keep an independent deadline while the next GET is still pending. A
     // repeated server timestamp cannot restart either the row or source clock.
     function present() {
       clearTimeout(expiry);
       if (!alive || !snapshot) return;
-      elapsed = Math.max(elapsed, performance.now() - tick, Date.now() - received);
+      const local = localTime();
       let nearest = Infinity;
-      function expired(at) {
-        const age = serverTime - at;
-        if (!Number.isFinite(age) || age < -60000) return true;
-        const remaining = lifetime - (Math.max(0, age) + elapsed);
+      function expired(key, limit = lifetime) {
+        const origin = snapshot.origins[key];
+        if (!Number.isFinite(origin)) return true;
+        const remaining = limit - (local - origin);
         if (remaining < 0) return true;
         // A large inventory may contain hundreds of stamps a millisecond
         // apart. Update their badges together, at one-second resolution.
         nearest = Math.min(nearest, Math.ceil(remaining / 1000) * 1000 + 1);
         return false;
       }
+      const aged = snapshot.outdated || expired('response');
       const nodes = snapshot.nodes.map((n) => {
+        if (n.live && n.heartbeat_at !== undefined && expired('heartbeat:' + n.id, 120000))
+          n = { ...n, heartbeatExpired: true };
         if (paused(n, snapshot) || n.stale) return n;
-        if (snapshot.outdated || expired(Date.parse(n.updated_at))) return { ...n, stale: true };
-        if (!independent(n)) return n;
+        // The list does not include readings. Core supplies the first
+        // confirmation deadline there. In detail let each source expire alone.
+        const deadline =
+          !id && n.expires_at !== undefined
+            ? Date.parse(text(n.expires_at)) - Math.min(serverTime, Date.parse(n.updated_at)) - 1
+            : lifetime;
+        if (aged || !Number.isFinite(deadline) || expired('node:' + n.id, Math.min(lifetime, deadline)))
+          return { ...n, stale: true };
+        if (!id) return n;
         const sources = { ...n.sources };
-        for (const k of ['core', 'xray']) {
-          const v = sources[k];
-          if (v && !v.stale && seconds(v.at) && expired(v.at * 1000)) sources[k] = { ...v, stale: true };
+        if (independent(n) && text(sources.core?.revision).startsWith('relay:')) delete sources.core;
+        for (const [k, v] of Object.entries(sources)) {
+          if (v && !v.stale && seconds(v.at) && expired('source:' + k, sourceLifetime(n, k, snapshot)))
+            sources[k] = { ...v, stale: true };
         }
         return { ...n, sources };
       });
-      setReport({ key, view: { ...snapshot, nodes } });
+      setReport({ key, view: { ...snapshot, nodes, aged } });
       if (!document.hidden && nearest < Infinity) expiry = setTimeout(present, nearest);
     }
     const onVisible = () => {
@@ -166,8 +251,7 @@ function useReport(React, api, project, id, forget) {
     async function read() {
       if (!alive) return;
       setBusy(true);
-      const start = Date.now(),
-        started = performance.now();
+      const start = localTime();
       try {
         const view = await api.get(path, { timeout: 15000 });
         if (!alive) return;
@@ -178,25 +262,34 @@ function useReport(React, api, project, id, forget) {
           if (!snapshot) return reject('invalid');
           snapshot = { ...snapshot, outdated: true };
         } else {
-          if (at > serverTime) {
-            // A response can spend an hour suspended after the server prepared it.
-            // Carry forward the observed delay for this GET only, so a prompt
-            // new read can correct an unrelated jump in the device clock.
-            const wall = Date.now(),
-              monotonic = performance.now();
-            const duration = Math.max(0, wall - start, monotonic - started);
-            const observed = serverTime ? Math.max(elapsed, wall - received, monotonic - tick) : 0;
-            elapsed = Math.min(duration, Math.max(0, serverTime + observed - at));
-            serverTime = at;
-            received = wall - elapsed;
-            tick = monotonic - elapsed;
+          // A new server time alone cannot renew old measurements. Only a
+          // detail response carries sources and is scoped to exactly one node.
+          const samples = { response: at };
+          for (const n of view.nodes) {
+            samples['node:' + n.id] = Date.parse(n.updated_at);
+            if (n.heartbeat_at) {
+              const heartbeat = Date.parse(text(n.heartbeat_at));
+              if (heartbeat <= at + 30000) samples['heartbeat:' + n.id] = heartbeat;
+            }
+            if (id)
+              for (const [k, v] of Object.entries(n.sources || {})) {
+                if (seconds(v?.at)) samples['source:' + k] = v.at * 1000;
+              }
           }
-          snapshot = view;
+          const { origins } = observationTimes(observations, at, start, samples);
+          serverTime = at;
+          snapshot = { ...view, origins };
         }
         present();
       } catch (e) {
         if (alive)
-          reject([401, 403].includes(e?.status) ? 'access' : e?.status === 404 && id ? 'missing' : 'load');
+          reject(
+            [401, 403].includes(e?.status ?? e?.statusCode)
+              ? 'access'
+              : (e?.status ?? e?.statusCode) === 404 && id
+                ? 'missing'
+                : 'load',
+          );
       } finally {
         if (alive) setBusy(false);
       }
@@ -226,6 +319,7 @@ function description(v, t) {
   if (v?.code === 'unsupported') return t('Проверка недоступна', 'Check unavailable');
   if (!ratio(v)) return unknown;
   if (v.http >= 500) return t('Ошибка сервера', 'Server error');
+  if (v.code === 'ok' && v.ok < v.total) return t('Сбой проверки', 'Check failed');
   if (v.code === 'ok' && v.http >= 400) return t('Есть ответ', 'Response received');
   const labels = {
     ok: t('Успешно', 'Passed'),
@@ -301,16 +395,26 @@ function reason(n, state, view, t) {
       ? t('Для этой ноды действует пауза мониторинга.', 'Monitoring is paused for this node.')
       : t('Расписание отключено для всего проекта.', 'Scheduled checks are off for this project.');
   if (state === 'stale')
-    return Date.parse(n.updated_at) > 0
+    return !n.stale
       ? t(
-          'Сводка устарела. Текущее состояние неизвестно.',
-          'The summary is stale. Current status is unknown.',
+          'Срок действия замера истёк. Нужен свежий результат.',
+          'A measurement has expired. A fresh result is needed.',
         )
-      : t('Панель ещё не получала сводку.', 'The panel has not received a summary yet.');
+      : Date.parse(n.updated_at) > 0
+        ? t(
+            'Сводка устарела. Текущее состояние неизвестно.',
+            'The summary is stale. Current status is unknown.',
+          )
+        : t('Панель ещё не получала сводку.', 'The panel has not received a summary yet.');
   if (state === 'pending')
     return t(
       'Сбой пока не подтверждён. Нужен следующий замер.',
       'The failure needs another measurement for confirmation.',
+    );
+  if (state === 'recovering')
+    return t(
+      'Есть успешный замер. Ждём подтверждения восстановления.',
+      'A check passed. Waiting for recovery confirmation.',
     );
   if (relay(n) && !port(n))
     return t('Для проверки нужен подтверждённый TCP-мост.', 'A verified TCP bridge is required.');
@@ -332,14 +436,15 @@ function orderedHistory(n, now) {
       if (v.source === 'xray') return true;
       const bridge = text(v.revision).startsWith('relay:');
       if (independent(n)) return v.source === 'core' && !bridge;
-      return !relay(n) || (v.source === 'core' && bridge);
+      return relay(n) ? v.source === 'core' && bridge : !bridge;
     })
     .sort((a, b) => b.at - a.at);
 }
 
 function outcome(v) {
   if (!ratio(v) || !text(v.code) || ['unknown', 'unsupported'].includes(v.code)) return 'unknown';
-  return v.ok === v.total ? 'passed' : 'failed';
+  if (v.ok < v.total) return 'failed';
+  return v.code === 'ok' && !(v.http >= 500) ? 'passed' : 'unknown';
 }
 
 function Availability({ React, api, SectionIntro, Button, project, lang, id = '', canViewHealth = true }) {
@@ -444,14 +549,42 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
     recovering: t('Восстановление', 'Recovering'),
     recorded: t('Сохранённый замер', 'Saved sample'),
   };
-  const label = (key) =>
+  const label = (key, node = id && view.nodes[0]) =>
     key === 'core'
-      ? t('HTTPS с панели', 'Panel HTTPS')
+      ? node && relay(node)
+        ? t('HTTPS через мост', 'HTTPS via relay')
+        : t('HTTPS с панели', 'Panel HTTPS')
       : key === 'xray'
         ? 'Xray'
         : text(view.names?.[key]) || t('Прежняя нода', 'Previous node');
   const schedule = view.scheduler ? t('По расписанию', 'Scheduled') : t('Проверки на паузе', 'Checks paused');
   const dataTime = note(t('Ответ панели · ', 'Panel response · '), stamp(view.now));
+  const agentLabels = {
+    missing: t('Не зарегистрирован', 'Not registered'),
+    offline: t('Нет связи', 'Offline'),
+    online: t('На связи', 'Online'),
+    outdated: t('На связи, проверки не поддерживаются', 'Online, checks not supported'),
+    unknown: t('Нет свежих данных', 'No fresh data'),
+  };
+  const agentStatus = (n) => {
+    if (independent(n)) return null;
+    const state = agentState(n, view);
+    const tone = { online: 'ok', outdated: 'pending', offline: 'pending' }[state] || 'unknown';
+    const measured =
+      n.heartbeat_at &&
+      Date.parse(n.heartbeat_at) > 0 &&
+      Date.parse(n.heartbeat_at) <= Date.parse(view.now) + 30000;
+    return h(
+      'div',
+      { className: 'av-agent', 'data-agent-state': state },
+      note(t('Агент', 'Agent')),
+      chip(tone, agentLabels[state]),
+      id &&
+        measured &&
+        state !== 'missing' &&
+        note(t('Последний отклик · ', 'Last heartbeat · '), stamp(n.heartbeat_at)),
+    );
+  };
   const checkLink =
     canViewHealth && h('a', { href: '/new/settings?tab=health' }, t('Настройки Health', 'Health settings'));
   const outdated =
@@ -464,28 +597,31 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
         'The panel returned an older response. The summary is stale.',
       ),
     );
-  const incidentKeys = (n) =>
-    array(n.incident_sources).filter(
-      (k) =>
-        text(k) &&
-        (!independent(n) ||
-          (sourceGroup(k) !== 'peers' &&
-            ['incident', 'recovering'].includes(availabilityReadingState(n, k, view)))),
-    );
+  const incidentKeys = (n) => activeAlarms(n, view);
   const signalDetail = (n, state) => {
     if (!['incident', 'recovering'].includes(state)) return null;
     const sources = incidentKeys(n);
+    const recovering =
+      state === 'incident'
+        ? sources.filter((key) =>
+            n.sources
+              ? availabilityReadingState(n, key, view) === 'recovering'
+              : array(n.recovering_sources).includes(key),
+          )
+        : [];
+    const confirmed = new Set(recovering);
+    const main = sources.filter((key) => !confirmed.has(key));
+    const summary = (keys) =>
+      keys
+        .slice(0, 4)
+        .map((key) => label(key, n))
+        .join(' · ') + (keys.length > 4 ? ' +' + (keys.length - 4) : '');
     return group(
       seconds(n.signal?.since) &&
         n.signal.since <= Date.parse(view.now) / 1000 + 60 &&
         note(t('С ', 'Since '), stamp(n.signal.since)),
-      sources.length > 0 &&
-        h(
-          'strong',
-          { className: 'av-alarm' },
-          sources.slice(0, 4).map(label).join(' · ') +
-            (sources.length > 4 ? ' +' + (sources.length - 4) : ''),
-        ),
+      main.length > 0 && h('strong', { className: 'av-alarm' }, summary(main)),
+      recovering.length > 0 && chip('recovering', labels.recovering + ' · ' + summary(recovering)),
     );
   };
   const signal = (n) => {
@@ -520,16 +656,16 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
     const matches = [];
     for (const n of nodes) {
       const state = status(n, view);
-      const group = state === 'stale' ? 'unknown' : state;
+      const group = state === 'stale' ? 'unknown' : state === 'recovering' ? 'incident' : state;
       counts[group]++;
       if (filter && group !== filter) continue;
-      const alarms = state === 'incident' ? incidentKeys(n) : [];
-      const agent = n.has_agent === false || n.live === false || n.capable === false;
+      const alarms = group === 'incident' ? incidentKeys(n) : [];
+      const agent = agentState(n, view);
       if (
         scope &&
         !{
           relay: relay(n),
-          agent,
+          agent: ['offline', 'missing', 'outdated'].includes(agent),
           stale: state === 'stale',
           xray: alarms.includes('xray'),
           core: alarms.includes('core'),
@@ -538,14 +674,22 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
       )
         continue;
       if (needle.length) {
-        const words = [n.name, n.id, identity(n), labels[state], ...alarms, ...alarms.map(label)]
+        const words = [
+          n.name,
+          n.id,
+          identity(n),
+          labels[state],
+          agentLabels[agent],
+          ...alarms,
+          ...alarms.map((key) => label(key, n)),
+        ]
           .join(' ')
           .toLowerCase();
         if (!needle.every((q) => words.includes(q))) continue;
       }
-      matches.push({ n, state, agent });
+      matches.push({ n, state });
     }
-    const rank = { incident: 0, pending: 1, stale: 2, unknown: 3, paused: 4, ok: 5 };
+    const rank = { incident: 0, recovering: 1, pending: 2, stale: 3, unknown: 4, paused: 5, ok: 6 };
     if (order === 'attention') matches.sort((a, b) => rank[a.state] - rank[b.state]);
     if (order === 'oldest')
       matches.sort((a, b) => (Date.parse(a.n.updated_at) || 0) - (Date.parse(b.n.updated_at) || 0));
@@ -681,7 +825,7 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
         h(
           'div',
           { className: 'av-nodes' },
-          visible.map(({ n, state, agent }) => {
+          visible.map(({ n, state }) => {
             const why = reason(n, state, view, t);
             return h(
               'article',
@@ -692,13 +836,7 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
                 line(h('h3', null, n.name || n.id), chip(state, labels[state])),
                 note(identity(n) || n.id),
               ),
-              h(
-                'div',
-                { className: 'av-reason' },
-                signalDetail(n, state),
-                why && note(why),
-                agent && note(t('Агент · ', 'Agent · '), agentHint(n, t)),
-              ),
+              h('div', { className: 'av-reason' }, signalDetail(n, state), why && note(why), agentStatus(n)),
               line(
                 note(t('Сводка · ', 'Summary · '), stamp(n.updated_at)),
                 h(
@@ -763,9 +901,11 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
     const title =
       state === 'ok'
         ? description(v, t)
-        : state === 'off' && view.https && !n.supported
-          ? t('Цель недоступна для проверки', 'Ineligible target')
-          : labels[state];
+        : state === 'off' && panel && relay(n) && !port(n)
+          ? t('Мост не подтверждён', 'Relay not verified')
+          : state === 'off' && view.https && !n.supported
+            ? t('Цель недоступна для проверки', 'Ineligible target')
+            : labels[state];
     return h(
       'article',
       { key, className: 'av-source', 'data-source': key, 'data-state': state },
@@ -1001,7 +1141,7 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
   }
   const charts = [
     chart('core', label('core')),
-    !saved && chart('peers', t('HTTPS между нодами', 'Peer HTTPS')),
+    !saved && !relay(n) && chart('peers', t('HTTPS между нодами', 'Peer HTTPS')),
     chart('xray', 'Xray'),
   ].filter(Boolean);
   return root(
@@ -1011,6 +1151,7 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
       line(h('h2', null, heading + ' · ' + (n.name || id)), signal(n)),
       identity(n) && note(identity(n)),
       outdated,
+      agentStatus(n),
       !saved &&
         reason(n, status(n, view), view, t) &&
         h('div', { className: 'av-reason' }, note(reason(n, status(n, view), view, t))),
@@ -1158,4 +1299,12 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
   );
 }
 
-module.exports = { Availability, canReadAvailability, agentHint, availabilityReadingState };
+module.exports = {
+  Availability,
+  canReadAvailability,
+  agentHint,
+  availabilityReadingState,
+  sourceLifetime,
+  orderedHistory,
+  outcome,
+};

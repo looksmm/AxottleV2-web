@@ -794,3 +794,185 @@ test('a late GET with a slightly newer server stamp does not revive expired read
   });
   assert.equal(state(source(await ui.tick(), 'core')), 'ok');
 });
+
+const ttl = { core: 120, xray: 130, peers: 150 };
+test('a barely advancing Core clock does not renew old observations, a fresh measurement restores service', async (t) => {
+  let wall = Date.parse(now);
+  t.mock.method(Date, 'now', () => wall);
+  const ui = screen(t, detail(), { id: 'a' });
+  await ui.settle();
+  ui.hide(true);
+  wall += 185000;
+  ui.loader.get = () => ({ ...detail(), now: isoTime(1) });
+  ui.hide(false);
+  const expired = await ui.settle();
+  assert.equal(state(area(expired, 'target')[0]), 'stale');
+  assert.equal(state(source(expired, 'core')), 'stale');
+  ui.loader.get = () => ({
+    ...detail({
+      updated_at: isoTime(185),
+      sources: { core: { ...sample, at: at + 185 } },
+      signal: { status: 'ok' },
+      incident_sources: [],
+    }),
+    now: isoTime(185),
+  });
+  assert.equal(state(area(await ui.tick(), 'target')[0]), 'ok');
+});
+
+function isoTime(seconds) {
+  return new Date(Date.parse(now) + 1000 * seconds).toISOString();
+}
+
+test('Core, Xray and peer deadlines expire independently under a fresh managed summary', async (t) => {
+  let wall = Date.parse(now);
+  t.mock.method(Date, 'now', () => wall);
+  const data = {
+    ...detail({
+      sources: {
+        core: { ...sample, at: at - 95 },
+        xray: { ...alarm, at: at - 129 },
+        b: { ...sample, at: at - 130 },
+      },
+    }),
+    source_ttl: ttl,
+  };
+  const ui = screen(t, data, { id: 'a' });
+  assert.equal(state(source(await ui.settle(), 'xray')), 'incident');
+  ui.hide(true);
+  wall += 3000;
+  ui.loader.get = () => ({ ...data, now: isoTime(1), nodes: [{ ...data.nodes[0], updated_at: isoTime(1) }] });
+  ui.hide(false);
+  const expired = await ui.settle();
+  assert.equal(state(source(expired, 'xray')), 'stale');
+  assert.equal(state(area(expired, 'target')[0]), 'stale');
+  assert.equal(state(source(expired, 'b')), 'ok');
+  assert.equal(state(source(expired, 'core')), 'ok');
+  ui.hide(true);
+  wall += 20000;
+  ui.hide(false);
+  const next = await ui.settle();
+  assert.equal(state(source(next, 'b')), 'stale');
+  assert.equal(state(source(next, 'core')), 'ok');
+});
+
+test('managed recovery is shown separately from an active outage while remaining in the incident filter', async (t) => {
+  const ui = screen(
+    t,
+    report(node({ signal: incident, incident_sources: ['xray'], recovering_sources: ['xray'] })),
+  );
+  const root = await ui.settle();
+  assert.equal(state(area(root, 'node')[0]), 'recovering');
+  assert.equal(state(area(choose(ui, 'scope', 'xray'), 'node')[0]), 'recovering');
+  ui.loader.get = () =>
+    report(node({ signal: incident, incident_sources: ['xray', 'b'], recovering_sources: ['xray'] }));
+  assert.equal(state(area(await ui.tick(), 'node')[0]), 'incident');
+});
+
+test('heartbeat expiry and agent recovery do not determine endpoint health', async (t) => {
+  let wall = Date.parse(now);
+  t.mock.method(Date, 'now', () => wall);
+  const old = detail({
+    heartbeat_at: isoTime(-119),
+    sources: { core: sample },
+    signal: { status: 'ok' },
+    incident_sources: [],
+  });
+  const ui = screen(t, old, { id: 'a' });
+  const agent = (root) => area(root, 'agent')[0].props['data-agent-state'];
+  const first = await ui.settle();
+  assert.equal(agent(first), 'online');
+  const pending = Promise.withResolvers();
+  ui.loader.get = () => pending.promise;
+  ui.hide(true);
+  wall += 2100;
+  ui.hide(false);
+  assert.equal(agent(ui.render()), 'unknown');
+  assert.equal(state(source(ui.render(), 'core')), 'ok');
+  pending.resolve({ ...old, now: isoTime(1) });
+  assert.equal(agent(await ui.settle()), 'unknown');
+  ui.loader.get = () => ({ ...detail({ live: false, heartbeat_at: isoTime(-119) }), now: isoTime(2) });
+  assert.equal(agent(await ui.tick()), 'offline');
+  ui.loader.get = () => ({ ...detail({ heartbeat_at: isoTime(2) }), now: isoTime(2) });
+  const fresh = await ui.tick();
+  assert.equal(agent(fresh), 'online');
+  assert.equal(state(area(fresh, 'target')[0]), 'incident');
+  ui.loader.get = () => ({ ...detail({ heartbeat_at: isoTime(83) }), now: isoTime(3) });
+  assert.equal(agent(await ui.tick()), 'unknown');
+  ui.loader.get = () => ({ ...detail({ management_mode: 'agentless' }), now: isoTime(4) });
+  assert.equal(area(await ui.tick(), 'agent').length, 0);
+});
+
+for (const lang of ['ru', 'en']) {
+  test(lang + ' · relay HTTPS, absent measurements, recovery and invalid results are distinct', async (t) => {
+    const fields = {
+      relay: { port: 4443 },
+      sources: { core: { ...sample, revision: 'relay:33' } },
+      signal: { status: 'ok' },
+      incident_sources: [],
+    };
+    const ui = screen(t, detail(fields), { id: 'a', lang });
+    const first = await ui.settle();
+    assert.match(text(source(first, 'core')), lang === 'ru' ? /HTTPS через мост/ : /HTTPS via relay/);
+    assert.equal(state(source(first, 'xray')), 'missing');
+    assert.equal(area(first, 'peers').length, 0);
+    ui.loader.get = () => detail({ ...fields, relay: {}, supported: false });
+    const unbound = await ui.tick();
+    assert.equal(state(source(unbound, 'core')), 'off');
+    assert.equal(state(area(unbound, 'target')[0]), 'unknown');
+    ui.loader.get = () =>
+      detail({
+        sources: { core: { ...sample, http: 500 }, xray: { ...alarm, passed: 1, code: 'ok', ok: 3 } },
+      });
+    const recovered = await ui.tick();
+    assert.equal(state(source(recovered, 'core')), 'unknown');
+    assert.equal(state(area(recovered, 'target')[0]), 'recovering');
+    ui.loader.get = () => detail({ sources: { core: { ...sample, at: null } } });
+    const missing = await ui.tick();
+    assert.equal(state(source(missing, 'core')), 'unknown');
+    assert.equal(state(area(missing, 'target')[0]), 'unknown');
+    assert.equal(state(source(missing, 'xray')), 'missing');
+  });
+}
+
+test('a delayed first read cannot establish a healthy result after three minutes in a suspended tab', async (t) => {
+  let wall = Date.parse(now);
+  t.mock.method(Date, 'now', () => wall);
+  const pending = Promise.withResolvers();
+  const ui = screen(t, pending.promise);
+  ui.hide(true);
+  wall += 181000;
+  pending.resolve(report(node()));
+  assert.equal(state(area(await ui.settle(), 'node')[0]), 'stale');
+  ui.loader.get = () => ({ ...report(node({ updated_at: isoTime(181) })), now: isoTime(181) });
+  ui.hide(false);
+  assert.equal(state(area(await ui.settle(), 'node')[0]), 'ok');
+});
+
+test('the first Core confirmation deadline ages only affected rows, without a stale outage in filters', async (t) => {
+  let wall = Date.parse(now);
+  t.mock.method(Date, 'now', () => wall);
+  const fields = { signal: incident, incident_sources: ['xray'], recovering_sources: [] };
+  const initially = report(
+    node({ ...fields, expires_at: isoTime(2) }),
+    node({ ...fields, id: 'b', expires_at: isoTime(45) }),
+  );
+  const ui = screen(t, initially);
+  assert.deepEqual(area(await ui.settle(), 'node').map(state), ['incident', 'incident']);
+  ui.hide(true);
+  wall += 3000;
+  ui.loader.get = () => ({ ...initially, now: isoTime(1) });
+  ui.hide(false);
+  assert.deepEqual(area(await ui.settle(), 'node').map(state), ['stale', 'incident']);
+  assert.deepEqual(ids(choose(ui, 'scope', 'xray')), ['b']);
+});
+
+test('missing detail readings cannot establish availability, and old relay samples are not website checks', async (t) => {
+  const ui = screen(t, detail({ sources: null, signal: { status: 'ok' }, incident_sources: [] }), {
+    id: 'a',
+  });
+  assert.equal(state(area(await ui.settle(), 'target')[0]), 'unknown');
+  ui.loader.get = () =>
+    detail({ management_mode: 'agentless', sources: { core: { ...sample, revision: 'relay:8' } } });
+  assert.equal(state(source(await ui.tick(), 'core')), 'missing');
+});

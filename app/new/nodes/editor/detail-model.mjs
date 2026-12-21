@@ -1,4 +1,9 @@
-import { availabilityReadingState } from '../../../../components/new/operations/availability.cjs';
+import {
+  availabilityReadingState,
+  orderedHistory,
+  outcome,
+  sourceLifetime,
+} from '../../../../components/new/operations/availability.cjs';
 
 const ru = (label, _english) => label;
 export const channels = [
@@ -92,14 +97,41 @@ export function segments(points, key, max) {
 export function validAvailability(data, id, project, mode) {
   const node = data?.nodes?.[0];
   return (
+    !data?.error &&
+    data?.ok !== false &&
+    data?.success !== false &&
     Array.isArray(data?.nodes) &&
     data.nodes.length === 1 &&
     node?.id === id &&
     (!data.project || data.project === project) &&
     (!node.project_id || node.project_id === project) &&
     (!node.management_mode || node.management_mode === mode) &&
-    (!data.now || Number.isFinite(Date.parse(data.now)))
+    ['scheduler', 'https', 'peers'].every((key) => data[key] == null || typeof data[key] === 'boolean') &&
+    ['paused', 'stale', 'supported'].every((key) => node[key] == null || typeof node[key] === 'boolean') &&
+    ['peer_ids', 'incident_sources', 'recovering_sources', 'history'].every(
+      (key) => node[key] == null || Array.isArray(node[key]),
+    ) &&
+    (node.sources == null || (typeof node.sources === 'object' && !Array.isArray(node.sources))) &&
+    (data.now === undefined || (typeof data.now === 'string' && Date.parse(data.now) > 0))
   );
+}
+
+// A source can expire while the directory refresh is pending. Keep one
+// deadline for the card instead of a separate timer for every peer.
+export function nextCheckExpiry(health, now) {
+  const node = health?.nodes?.[0];
+  if (!node || health.scheduler === false || node.paused || node.stale || !Number.isFinite(now))
+    return Infinity;
+  const recorded = Date.parse(health.now);
+  const updated = node.updated_at === undefined ? recorded : Date.parse(node.updated_at);
+  let deadline = Math.min(recorded, updated) + 180001;
+  if (!(deadline > now)) return Infinity;
+  for (const [key, r] of Object.entries(node.sources || {})) {
+    if (r?.stale || !Number.isSafeInteger(r?.at) || r.at <= 0) continue;
+    const expires = r.at * 1000 + sourceLifetime(node, key, health) + 1;
+    if (expires > now && expires < deadline) deadline = expires;
+  }
+  return deadline;
 }
 
 export function checkRows(n, health, asOf, t = ru) {
@@ -112,12 +144,12 @@ export function checkRows(n, health, asOf, t = ru) {
     const backend = { nginx: 'Nginx Stream', systemd: 'systemd' }[n.relay?.backend] || t('Мост', 'Bridge');
     add([backend, n.relay?.target].filter(Boolean).join(' → '), n.service, n.checked, 'relay');
   } else {
-    if (!n.agentless && (n.expectService || n.checked != null))
-      add('Remnanode', n.service, n.checked, 'services');
+    if (!n.agentless && n.expectService) add('Remnanode', n.service, n.checked, 'services');
     if (n.expectRW || n.snapshot != null) add('Remnawave', n.rw, n.snapshot, n.agentless ? null : 'services');
   }
   if (!health) return rows;
   const v = health.nodes?.find((row) => row.id === n.id);
+  if (!v) return rows;
   const directoryTime = typeof asOf === 'number' ? asOf : Date.parse(asOf);
   // A fresh directory can arrive before (or instead of) the next health report.
   // Age the cached result too, without modifying its historical samples.
@@ -125,62 +157,97 @@ export function checkRows(n, health, asOf, t = ru) {
   const now = Math.max(recorded, directoryTime || 0);
   const updated = Date.parse(v?.updated_at);
   const expired =
-    v?.updated_at !== undefined
-      ? !Number.isFinite(updated) || updated > recorded + 60000 || now - updated > 180000
+    v.updated_at !== undefined
+      ? !Number.isFinite(updated) || updated > recorded + 60000 || now - Math.min(updated, recorded) > 180000
       : now - recorded > 180000;
-  for (const [key, name] of [
-    ['core', t('HTTPS с панели', 'HTTPS from panel')],
-    ['xray', t('Туннели Xray', 'Xray tunnels')],
-  ]) {
-    const r = v?.sources?.[key];
-    if (n.agentless && !r) continue;
-    // Tunnel probes are attributed to the actual ingress. A standby or
-    // relay may have no Xray sample of its own.
-    if (key === 'xray' && !r && (n.standby || n.isRelay || n.routed === false)) continue;
-    const age = Number.isSafeInteger(r?.at) && r.at > 0 ? Math.floor(now / 1000 - r.at) : null;
-    const off = health.scheduler === false || v?.paused || (key === 'core' && health.https === false);
-    const unsupported = key === 'core' && v?.supported === false && !r;
-    const stale =
-      expired ||
-      v?.stale ||
-      r?.stale ||
-      !Number.isFinite(age) ||
-      r.at * 1000 > recorded + 60000 ||
-      (n.agentless && now - r.at * 1000 > 180000);
-    // Older reports did not expose per-source incident confirmation.
-    const state = Array.isArray(v?.incident_sources) ? availabilityReadingState(v, key, health) : null;
-    const valid =
-      !off &&
-      !stale &&
-      (state
-        ? ['ok', 'incident', 'pending', 'recovering'].includes(state)
-        : Number.isSafeInteger(r?.total) &&
-          r.total > 0 &&
-          Number.isSafeInteger(r.ok) &&
-          r.ok >= 0 &&
-          r.ok <= r.total);
-    const progress = valid && (state === 'pending' || state === 'recovering');
-    const success = valid && (state ? state === 'ok' : r.ok === r.total && r.code === 'ok');
-    let value;
-    if (off) value = t('Отключено', 'Disabled');
-    else if (unsupported) value = t('Нет цели HTTPS', 'No HTTPS target');
-    else if (!valid) value = r?.total && stale ? t('Устарело', 'Stale') : t('Нет замера', 'No samples');
-    else if (progress)
-      value = state === 'recovering' ? t('Восстановление', 'Recovery') : t('Перепроверка', 'Rechecking');
-    else if (key === 'xray') value = r.ok + t(' из ', ' of ') + r.total;
-    else value = success ? t('Доступен', 'Reachable') : t('Сбой HTTPS', 'HTTPS failed');
+  const labels = {
+    stale: t('Устарело', 'Stale'),
+    unknown: t('Недостаточно данных', 'Insufficient data'),
+    recorded: t('Сохранённый замер', 'Saved sample'),
+    missing: t('Нет замера', 'No samples'),
+    off: t('Отключено', 'Disabled'),
+    paused: health.scheduler === false ? t('Отключено', 'Disabled') : t('На паузе', 'Paused'),
+    pending: t('Перепроверка', 'Rechecking'),
+    recovering: t('Восстановление', 'Recovery'),
+  };
+  function reading(key) {
+    const r = v.sources?.[key];
+    const state = availabilityReadingState(v, key, health, now);
+    if (!r || ['off', 'paused'].includes(state)) return state;
+    if (!Number.isFinite(now)) return 'unknown';
+    if (expired || r.at * 1000 > recorded + 60000) return 'stale';
+    // Before confirmation counters, legacy cards received just a sample
+    // and no management mode. Keep the sample result for that format.
+    if (!v.management_mode && !Array.isArray(v.incident_sources) && state === 'pending' && r.ok < r.total)
+      return 'incident';
+    return state;
+  }
+  function result(name, source, state, label, age) {
+    const progress = ['pending', 'recovering'].includes(state);
+    const tone = progress ? 'warn' : state === 'ok' ? 'good' : state === 'incident' ? 'bad' : 'muted';
     add(
       name,
       {
-        label: value,
-        tone: !valid ? 'muted' : progress ? 'warn' : success ? 'good' : 'bad',
+        label: label || labels[state],
+        state,
+        tone,
+        source,
         progress: progress ? state : null,
-        source: key,
-        incomplete: !off && !valid,
+        incomplete: tone === 'muted' && !['paused', 'off'].includes(state),
       },
-      !Number.isFinite(age) || age < -60 ? null : Math.max(age, 0),
+      age,
       'monitoring',
     );
+  }
+  const bridge = !n.agentless && v.relay != null;
+  for (const [key, name] of [
+    ['core', bridge ? t('HTTPS через мост', 'HTTPS via relay') : t('HTTPS с панели', 'HTTPS from panel')],
+    ['xray', t('Туннели Xray', 'Xray tunnels')],
+  ]) {
+    const r = v.sources?.[key];
+    if (n.agentless && (!r || (key === 'core' && r.revision?.startsWith?.('relay:')))) continue;
+    if (key === 'xray' && !r && (n.standby || n.isRelay || n.routed === false)) continue;
+    const age = Number.isSafeInteger(r?.at) && r.at > 0 ? Math.floor(now / 1000 - r.at) : null;
+    const state = reading(key);
+    let value;
+    if (state === 'off' && key === 'core' && health.https !== false)
+      value = bridge
+        ? t('Мост не подтверждён', 'Relay not verified')
+        : t('Нет цели HTTPS', 'No HTTPS target');
+    if (state === 'ok' || state === 'incident')
+      value =
+        key === 'xray'
+          ? r.ok + t(' из ', ' of ') + r.total
+          : state === 'ok'
+            ? t('Доступен', 'Reachable')
+            : t('Сбой HTTPS', 'HTTPS failed');
+    result(name, key, state, value, !Number.isFinite(age) || age < -60 ? null : Math.max(age, 0));
+  }
+  // Aggregate peers on the card. The monitoring tab has the full list and
+  // individual timestamps, so do not ascribe a single probe age to the set.
+  if (
+    !n.isRelay &&
+    !n.agentless &&
+    !bridge &&
+    health.peers &&
+    v.supported &&
+    !v.paused &&
+    health.scheduler !== false
+  ) {
+    const peers = new Set([...(v.peer_ids || []), ...Object.keys(v.sources || {})]);
+    const states = [...peers].filter((key) => key && ![n.id, 'core', 'xray'].includes(key)).map(reading);
+    if (states.length) {
+      const state = ['incident', 'recovering', 'pending', 'stale', 'unknown', 'missing', 'ok'].find((s) =>
+        states.includes(s),
+      );
+      const failures = states.filter((s) => s === 'incident').length;
+      const label = failures
+        ? t('Сбой · ', 'Failed · ') + failures
+        : state === 'ok'
+          ? t('Успешно · ', 'Passed · ') + states.length
+          : null;
+      result(t('Проверки с других нод', 'Peer checks'), 'peers', state, label, null);
+    }
   }
   return rows;
 }
@@ -294,26 +361,21 @@ export function timeline(events, health, id, t = ru) {
           : null,
     }));
   // Watch history contains samples, not incident changes.
-  const history = Array.isArray(health?.nodes) && health.nodes.find((row) => row?.id === id)?.history;
-  const hist = Array.isArray(history) ? history.filter((entry) => Number.isFinite(entry?.at)) : [];
+  const node = Array.isArray(health?.nodes) && health.nodes.find((row) => row?.id === id);
+  const history = node ? orderedHistory(node, Date.parse(health.now) / 1000) : [];
   const last = {};
-  for (const r of hist.sort((a, b) => a.at - b.at)) {
-    if (
-      !['core', 'xray'].includes(r.source) ||
-      r.stale ||
-      !Number.isInteger(r.total) ||
-      r.total < 1 ||
-      !Number.isInteger(r.ok) ||
-      r.ok < 0 ||
-      r.ok > r.total
-    )
-      continue;
-    const ok = r.code === 'ok' && r.ok === r.total;
+  for (const r of history.reverse()) {
+    if (!['core', 'xray'].includes(r.source) || r.stale || outcome(r) === 'unknown') continue;
+    const ok = outcome(r) === 'passed';
     const prev = last[r.source];
     last[r.source] = ok;
     if (prev === ok || prev === undefined) continue;
     const name =
-      r.source === 'core' ? t('HTTPS с панели', 'HTTPS from panel') : t('Туннели Xray', 'Xray tunnels');
+      r.source === 'xray'
+        ? t('Туннели Xray', 'Xray tunnels')
+        : node.relay
+          ? t('HTTPS через мост', 'HTTPS via relay')
+          : t('HTTPS с панели', 'HTTPS from panel');
     items.push({
       key: r.source + r.at,
       at: r.at * 1000,

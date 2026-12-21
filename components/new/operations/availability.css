@@ -89,6 +89,18 @@
 .av-node .av-alarm {
   font-size: 13px;
 }
+.av-agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.av-card[data-state='recovering'] {
+  border-inline-start: 3px solid var(--axo-status-warn);
+}
+.av-card[data-state='recovering'] .av-alarm {
+  color: var(--axo-status-warn);
+}
 .av-node .av-line > a {
   padding-block: 4px;
   min-height: 32px;

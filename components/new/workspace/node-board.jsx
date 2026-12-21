@@ -26,6 +26,7 @@ import { Input } from '../input';
 import { Select } from '../select';
 import { SectionNav, SectionCount, StatusLabel } from '../section-nav';
 import { ErrorState, InlineLoader } from '../state';
+import { canReadAvailability } from '../operations/access.cjs';
 import {
   metricLabel,
   agentCounts,
@@ -125,7 +126,7 @@ function Services({ node: n }) {
           </>
         ) : (
           <>
-            {(n.expectService || n.checked != null) && (
+            {n.expectService && (
               <div>
                 <dt>Remnanode</dt>
                 <dd>
@@ -170,7 +171,20 @@ function Details({ project, node: n, canView, onFlow, remember, listing }) {
           return (
             <p className={s.reason} key={i} data-tone={notice.tone}>
               <Icon aria-hidden size={16} />
-              <span>{notice.reason}</span>
+              <span>
+                {notice.reason}
+                {notice.availability && (
+                  <a
+                    className={s.openAvailability}
+                    href={'/new/nodes/' + encodeURIComponent(n.id) + '?tab=monitoring'}
+                    onClick={remember}
+                    data-node-open-availability=""
+                  >
+                    {t('Открыть доступность', 'View availability')}
+                    <ArrowUpRight size={15} aria-hidden />
+                  </a>
+                )}
+              </span>
             </p>
           );
         })}
@@ -223,6 +237,7 @@ function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember,
         className={s.row}
         data-agentless={n.agentless}
         data-agent-state={n.agent.tone}
+        data-node-availability={n.availability?.availability}
         onClick={toggle}
         aria-expanded={open}
         aria-controls={open ? 'node-details' : undefined}
@@ -294,6 +309,7 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
   const { can, scope: key } = useSession();
   const { lang } = useI18n();
   const canView = can('connection_units.view');
+  const canMonitor = canReadAvailability(can);
   const { data, error, loading, refresh, now } = listing;
   // The return link and browser Back both restore the list for this tab.
   // Never reuse a saved search after a project, account or access change.
@@ -324,11 +340,26 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
     } catch {}
   }, []);
   const [expanded, setExpanded] = useState(false);
+  const [deadline, expire] = useState(null);
+  const asOf = deadline?.base === now ? deadline.at : now;
   const rows = useMemo(
     () =>
-      (data?.items || []).filter((n) => n.project_id === project).map((n) => nodeRow(n, canView, lang, now)),
-    [data, project, canView, lang, now],
+      (data?.items || [])
+        .filter((n) => n.project_id === project)
+        .map((n) => nodeRow(n, canView, lang, asOf, false, canMonitor)),
+    [data, project, canView, lang, asOf, canMonitor],
   );
+  // The directory clock already updates every 15 seconds. Batch earlier
+  // incident deadlines to one timer per list, never a request per card.
+  useEffect(() => {
+    if (!asOf || document.hidden) return;
+    let next = Infinity;
+    for (const n of rows) if (n.availability?.expires < next) next = n.availability.expires;
+    const delay = Math.ceil((next - asOf) / 1000) * 1000;
+    if (!(delay > 0 && delay < 15000)) return;
+    const timer = setTimeout(() => expire({ base: now, at: asOf + delay }), delay);
+    return () => clearTimeout(timer);
+  }, [rows, asOf, now]);
   const { groups, display } = useMemo(() => selectNodes(rows, view), [rows, view]);
   const agents = agentCounts(rows);
   const withoutAgent = rows.filter((n) => n.agentless).length;

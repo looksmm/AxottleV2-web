@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   ChevronRight,
@@ -14,10 +14,12 @@ import {
 import { useText } from '@/lib/state';
 import { ResourceMeter } from '@/components/new/workspace/node-visuals';
 import { ago, percent } from '@/components/new/workspace/node-model.mjs';
+import { clockSample, recordTime, reportTime } from '@/components/new/workspace/node-clock.mjs';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { Routes } from './node-header';
 import {
   checkRows,
+  nextCheckExpiry,
   validAvailability,
   diagnosis,
   eventTarget,
@@ -34,17 +36,35 @@ import s from './detail.module.css';
 function useReport(api, path, refresh, scope) {
   const { id, project, mode } = scope || {};
   const [report, set] = useState({});
+  const freshness = useRef(null);
   useEffect(() => {
     if (!path) return;
     let live = true;
+    if (
+      id &&
+      (freshness.current?.path !== path ||
+        freshness.current?.project !== project ||
+        freshness.current?.mode !== mode)
+    )
+      freshness.current = { path, project, mode, revoked: 0 };
     const stop = pollVisible(async () => {
+      const start = id && clockSample();
       try {
         const data = await api.get(path, { timeout: 16000 });
+        if (!live) return;
         if (id && !validAvailability(data, id, project, mode)) throw Error();
         if (path.includes('/events?') && !Array.isArray(data?.events)) throw Error();
-        if (live) set({ path, mode, data });
+        if (id) {
+          const current = freshness.current;
+          if (current.revoked && !(Date.parse(data.now) > current.revoked)) throw Error();
+          if (data.now || current.clock) current.clock = recordTime(current.clock, data.now, start);
+        }
+        set({ path, project, mode, data, clock: freshness.current?.clock });
       } catch (error) {
-        if (live) set({ path, mode, error });
+        if (!live) return;
+        if (id && [401, 403, 404].includes(error?.status))
+          freshness.current.revoked = freshness.current.clock?.at || 0;
+        set({ path, project, mode, error });
       }
     }, 30000);
     return () => {
@@ -52,7 +72,9 @@ function useReport(api, path, refresh, scope) {
       stop();
     };
   }, [api, path, refresh, id, project, mode]);
-  return path && path === report.path && mode === report.mode ? report : { loading: !!path };
+  return path && path === report.path && project === report.project && mode === report.mode
+    ? report
+    : { loading: !!path };
 }
 export function Panel({ title, action, children }) {
   return (
@@ -84,7 +106,7 @@ function Checks({ rows, canHealth, health, go, canRelay }) {
         const content = (
           <>
             <span>{r.name}</span>
-            <span className={s.status} data-node-source={r.source} data-tone={r.tone}>
+            <span className={s.status} data-node-source={r.source} data-state={r.state} data-tone={r.tone}>
               <i />
               {r.label}
             </span>
@@ -279,7 +301,16 @@ export function Overview({ api, row, node: n, now, active, go, canView, readAvai
     { id: n.id, project: n.project, mode: row.management_mode },
   );
   const events = timeline(journal.data?.events, health.data, n.id, t);
-  const rows = checkRows(n, health.data, now || row.directory?.as_of, t);
+  const observed = health.clock ? Math.max(now || 0, reportTime(health.clock)) : now;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!health.clock || document.hidden) return;
+    const remaining = nextCheckExpiry(health.data, observed) - observed;
+    if (!(remaining > 0 && remaining < 15000)) return;
+    const timer = setTimeout(() => tick((value) => value + 1), Math.ceil(remaining));
+    return () => clearTimeout(timer);
+  }, [health.clock, health.data, observed]);
+  const rows = checkRows(n, health.data, observed || row.directory?.as_of, t);
   const log = (
     <Events
       items={events}

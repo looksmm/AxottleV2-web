@@ -152,6 +152,9 @@
   justify-content: flex-start;
   max-width: 100%;
 }
+.headerActions button[data-node-delete] {
+  color: var(--axo-status-crit);
+}
 .title {
   gap: 16px;
   flex-wrap: wrap;
@@ -705,8 +708,8 @@ button.event:hover {
 }
 @container (max-width:335px) {
   .check {
-    grid-template-columns: 1fr auto;
-    row-gap: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: 4px;
     padding: 8px 0;
   }
   .check > span:first-child {
@@ -714,6 +717,11 @@ button.event:hover {
   }
   .check small {
     grid-column: 2;
+  }
+  .check .status {
+    justify-content: flex-end;
+    text-align: right;
+    white-space: normal;
   }
   .measure {
     gap: 6px;
@@ -795,6 +803,9 @@ button.event:hover {
   grid-template-columns: 18px minmax(0, 1fr) 16px;
   padding: 9px 13px;
   border: 1px solid var(--axo-divider);
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .menu .option[aria-current='page'] {
   border-color: color-mix(in srgb, var(--axo-accent) 46%, var(--axo-divider));
