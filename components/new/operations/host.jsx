@@ -2,11 +2,12 @@
 import { SectionIntro } from "@/components/new/section-intro";
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+// Match the node editor's order for the shared navigation and operation styles.
+import { SectionNav, StatusLabel } from '../section-nav';
 import { Defense } from './defense';
 import { PanelTraffic } from './traffic';
 import { Updates } from './updates';
 import { Activity, Download, Bell, KeyRound, Radio, Settings2, ShieldCheck } from 'lucide-react';
-import { SectionNav, StatusLabel } from '../section-nav';
 import { Button } from '../button';
 import { Card, CardHeader as Title } from '../card';
 import { Input, FormField as Field } from '../input';

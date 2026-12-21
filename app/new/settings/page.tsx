@@ -2,9 +2,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Globe2, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
 import { SectionIntro } from "@/components/new/section-intro";
+import { Operations, Tabs } from "@/components/new/operations/host";
 import { Protection } from "@/components/new/operations/protection";
 import { Updates } from "@/components/new/operations/updates";
-import { Operations, Tabs } from "@/components/new/operations/host";
 import { SignInMethods } from "@/components/new/workspace/embedded";
 import { Button } from "@/components/new/button";
 import { Input } from "@/components/new/input";
