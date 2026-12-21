@@ -357,6 +357,8 @@ function Operation({ project, name, id, actions, canViewNodes, canViewTelegram, 
       {...ui}
       lang={lang}
       sessionCanCheck={canViewNodes && can('security.manage') && can('nodes.operate')}
+      sessionViewEvents={can('abuse.view') || can('abuse.manage')}
+      sessionManageEvents={can('abuse.manage')}
       sessionOwner={me?.is_bootstrap_superuser === true}
       Defense={name === 'security' && me?.is_bootstrap_superuser ? Defense : undefined}
       Traffic={name === 'security' && me?.is_bootstrap_superuser ? PanelTraffic : undefined}

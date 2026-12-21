@@ -388,7 +388,7 @@ function nodeStatus({ React, canAuthorize, save, nodes, hasInventory, schedule, 
 }
 
 function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Button, Card, Title, Traffic, Defense, lang,
-  project: expectedProject, sessionCanCheck, sessionOwner }) {
+  project: expectedProject, sessionCanCheck, sessionOwner, canViewAbuse, sessionViewEvents, sessionManageEvents }) {
   const h = React.createElement,
     ru = (lang || document.documentElement.lang).toLowerCase().startsWith('ru'),
     t = (r, e) => (ru ? r : e);
@@ -401,6 +401,10 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     [selection, select] = React.useState(null);
   const target = React.useRef(tab);
   const requests = React.useRef(new Map());
+  const viewEvents = canViewAbuse !== false && sessionViewEvents !== false;
+  const manageEvents = viewEvents && sessionManageEvents !== false;
+  const eventAccess = React.useRef({ view: viewEvents, manage: manageEvents });
+  const eventSession = eventAccess.current;
   const order = React.useRef(0);
   const inFlight = React.useRef(null);
   const lastFull = React.useRef(null);
@@ -411,7 +415,7 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   // The summary is shared by the tab badge and overview. Other lists are
   // fetched only for their own tab. A slow list must not block node polling.
   function sections(view) {
-    if (!view.abuse) return [];
+    if (!view.abuse || !eventAccess.current.view) return [];
     const key = target.current;
     if (key === 'infra') return ['summary', 'policy', 'runtime', 'service-identities', 'qos-overrides'];
     if (key === 'policy') return ['summary', 'policy', 'runtime'];
@@ -420,9 +424,19 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     return ['summary'];
   }
   function restrictIncidents(view) {
-    if (view.can_manage_incidents === false && view.incidents?.can_manage)
+    if ((!eventAccess.current.manage || view.can_manage_incidents === false) && view.incidents?.can_manage)
       return { ...view, incidents: { ...view.incidents, can_manage: false } };
     return view;
+  }
+  function denyEvents() {
+    // All three reads share the same project access. A denial invalidates
+    // sibling requests even if they would return a successful response later.
+    for (const name of ['signals', 'incidents', 'summary']) requests.current.delete(name);
+    eventAccess.current = { ...eventAccess.current };
+    const denied = { denied: true, can_manage: false };
+    set(prev => !prev?.abuse || prev.project !== expectedProject ? prev : {
+      ...prev, summary: null, signals: denied, incidents: denied, eventsAccess: (prev.eventsAccess || 0) + 1,
+    });
   }
   function loadDetails(view, names) {
     const project = view.project;
@@ -447,7 +461,11 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       api.get(ab + name + (events ? '?view=items' : ''), { timeout: 20000 }).then(result => {
         if (events && result?.project != null && result.project !== project) apply(null, true);
         else apply(result ?? null);
-      }, err => apply(null, [401, 403].includes(err?.status)));
+      }, err => {
+        if (requests.current.get(name) !== token) return;
+        if ((events || name === 'summary') && [401, 403].includes(err?.status)) denyEvents();
+        else apply(null);
+      });
     }
   }
   async function load(quick = false) {
@@ -508,6 +526,20 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
     }
   }
   const hasInventory = Array.isArray(data?.nodes);
+  React.useEffect(() => {
+    const previous = eventAccess.current;
+    if (previous.view === viewEvents && previous.manage === manageEvents) return;
+    eventAccess.current = { view: viewEvents, manage: manageEvents };
+    if (!viewEvents) {
+      denyEvents();
+      return;
+    }
+    if (!manageEvents) set(prev => prev?.abuse ? restrictIncidents(prev) : prev);
+    if (!previous.view || manageEvents) {
+      requests.current.delete('incidents');
+      load();
+    }
+  }, [viewEvents, manageEvents]);
   const nodes = hasInventory ? data.nodes.filter(managedNode) : [];
   const pending = nodes.some(isPending);
   React.useEffect(() => {
@@ -603,7 +635,8 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
         : t('Загрузка…', 'Loading…'),
       failed && btn(t('Повторить', 'Retry'), load),
     );
-  const { schedule, summary, policy, runtime, can_view, abuse, project } = data;
+  const { schedule, summary, policy, runtime, can_view, project } = data;
+  const abuse = data.abuse && viewEvents;
   const can_check = sessionCanCheck === true && can_view === true && data.can_check === true;
   const canAuthorize = sessionOwner === true && can_check && data.can_authorize_recovery === true;
   const runtimeState = policy ? currentRuntime(policy, runtime, data.now) : 'stale';
@@ -612,7 +645,9 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
   async function write(type, args, incidentID) {
     if (busy || inFlight.current === 'write') return false;
     if (type !== 'close' && (!can_check || (type === 'recovery' && !canAuthorize))) return false;
-    if (type === 'close' && (!data.incidents?.can_manage || current !== 'cases' || target.current !== tab ||
+    if (type === 'close' && (!manageEvents || eventSession !== eventAccess.current || !eventSession.manage ||
+        data.can_manage_incidents === false ||
+        data.incidents?.can_manage !== true || current !== 'cases' || target.current !== tab ||
         !data.incidents.items?.some(i => i.id === incidentID && i.status === 'open'))) return false;
     ++order.current;
     requests.current.clear();
@@ -951,7 +986,9 @@ function SecurityCenter({ React, api, SectionIntro, Tabs, Badge, StatusLabel, Bu
       case 'cases':
         return h(SecurityEvents, {
           key: JSON.stringify([project, current, data.eventsAccess || 0]),
-          React, busy, signal: current === 'signals', group: current === 'signals' ? data.signals : data.incidents,
+          React, busy, api, project, onDenied: () => { if (target.current === 'signals') denyEvents(); },
+          signal: current === 'signals', group: current === 'signals' ? data.signals :
+            !manageEvents && data.incidents?.can_manage ? { ...data.incidents, can_manage: false } : data.incidents,
           onClose: (id, args) => write('close', args, id), reload: refreshed, ui,
         });
     }

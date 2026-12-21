@@ -10,6 +10,17 @@ import s from './traffic.module.css';
 
 type Text = ReturnType<typeof useText>;
 type Counts = { requests: number; limited: number };
+type Minute = Counts & {
+  received_bytes: number;
+  sent_bytes: number;
+  denied: number;
+  not_found: number;
+  too_large: number;
+  errors: number;
+};
+const reasons = ['by_source', 'by_rate', 'by_concurrency', 'by_handler'] as const;
+type Reason = (typeof reasons)[number];
+type GroupMinute = Minute & Record<Reason, number>;
 type Source = Counts & { id: string; denied: number; not_found: number };
 type Group = Counts & {
   name: string;
@@ -17,24 +28,18 @@ type Group = Counts & {
   burst: number;
   max_active: number;
   active: number;
+  last_minute?: GroupMinute;
 };
 type Report = {
   protection_paused: boolean;
   partial: boolean;
   at: number;
   since: number;
-  last_minute: Counts & {
-    received_bytes: number;
-    sent_bytes: number;
-    denied: number;
-    not_found: number;
-    too_large: number;
-    errors: number;
-  };
+  last_minute: Minute;
   peak_rps: number;
   active: number;
   signals: string[];
-  trend: (Counts & { at: number })[];
+  trend: (Counts & { at: number; received_bytes?: number })[];
   sources: Source[];
   groups: Group[];
 };
@@ -45,31 +50,62 @@ const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const timestamp = (at: number) => count(at) && at > 0 && Number.isFinite(new Date(at * 1000).getTime());
 const counts = (c: Counts) => count(c?.requests) && count(c.limited) && c.limited <= c.requests;
 const expectedGroups = ['login', 'api', 'web', 'health', 'monitor', 'services'];
+const fields = [
+  'requests',
+  'limited',
+  'denied',
+  'not_found',
+  'too_large',
+  'errors',
+  'received_bytes',
+  'sent_bytes',
+] as const;
+
+function validMinute(c: Minute) {
+  return (
+    counts(c) &&
+    fields.every((key) => count(c[key])) &&
+    c.limited + c.denied + c.not_found + c.too_large + c.errors <= c.requests
+  );
+}
+
+// Older Core reports contain only the up-to-15-minute group totals. Never
+// mix these with a rolling minute or infer the missing causes of HTTP 429.
+function validGroups(groups: Group[], totals: Minute) {
+  if (groups.every((group) => group.last_minute === undefined)) return true;
+  const minutes = groups.map((group) => group.last_minute);
+  if (
+    !minutes.every(
+      (m): m is GroupMinute =>
+        !!m &&
+        validMinute(m) &&
+        reasons.every((k) => count(m[k])) &&
+        reasons.reduce((sum, k) => sum + m[k], 0) === m.limited,
+    )
+  )
+    return false;
+  return fields.every((key) => minutes.reduce((sum, m) => sum + m[key], 0) === totals[key]);
+}
 
 // A missing counter or an out-of-order time bucket must not look like a quiet minute.
-function valid(data: Report) {
+function valid(data: Report & { ok?: boolean; success?: boolean; error?: unknown; error_message?: unknown }) {
   if (!timestamp(data?.at) || !timestamp(data.since) || data.since > data.at) return false;
+  if (data.ok === false || data.success === false || data.error || data.error_message) return false;
   const c = data.last_minute;
   const minute = data.at - (data.at % 60);
   return (
-    counts(c) &&
-    [
-      data.active,
-      data.peak_rps,
-      c.received_bytes,
-      c.sent_bytes,
-      c.denied,
-      c.not_found,
-      c.too_large,
-      c.errors,
-    ].every(count) &&
+    validMinute(c) &&
+    count(data.active) &&
+    count(data.peak_rps) &&
     data.peak_rps <= c.requests &&
     data.peak_rps * 60 >= c.requests &&
-    c.limited + c.denied + c.not_found + c.too_large + c.errors <= c.requests &&
     typeof data.protection_paused === 'boolean' &&
     typeof data.partial === 'boolean' &&
     Array.isArray(data.signals) &&
     data.signals.every((k) => typeof k === 'string') &&
+    (['limited', 'denied', 'errors', 'not_found'] as const).every(
+      (key) => !data.signals.includes(key) || c[key] > 0,
+    ) &&
     Array.isArray(data.trend) &&
     data.trend.length === 15 &&
     data.trend.every((p, i) => counts(p) && p.at === minute - (14 - i) * 60) &&
@@ -83,6 +119,7 @@ function valid(data: Report) {
     ) &&
     new Set(data.groups.map((g) => g.name)).size === data.groups.length &&
     expectedGroups.every((name) => data.groups.some((g) => g.name === name)) &&
+    validGroups(data.groups, c) &&
     Array.isArray(data.sources) &&
     data.sources.length <= 5 &&
     data.sources.every(
@@ -111,7 +148,7 @@ function useTraffic() {
       try {
         const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(interval)]);
         const data = await request<Report>('panel/traffic', { signal, project: '' });
-        if (ctrl.signal.aborted) return;
+        signal.throwIfAborted();
         const received = Date.now();
         setNow(received);
         const previous = latest.current;
@@ -212,14 +249,160 @@ function Comparison({ data, t, fmt }: View) {
   );
 }
 
+function groupName(t: Text, name: string) {
+  const names: Record<string, string> = {
+    login: t('Вход и первичная настройка', 'Login and setup'),
+    api: 'API',
+    web: t('Страницы и файлы', 'Pages and files'),
+    health: t('Доступность', 'Health'),
+    monitor: t('Мониторинг панели', 'Panel monitoring'),
+    services: t('Агенты и публичные сервисы', 'Agents and public services'),
+  };
+  return Object.hasOwn(names, name) ? names[name] : name;
+}
+
+function reasonLabels(t: Text): Record<Reason, string> {
+  return {
+    by_source: t('Лимит на источник', 'Per-source limit'),
+    by_rate: t('Общий лимит группы', 'Group rate limit'),
+    by_concurrency: t('Одновременные запросы', 'Concurrent requests'),
+    by_handler: t('Ответ приложения', 'Application response'),
+  };
+}
+
+function minuteGroups(data: Report) {
+  return data.groups.every((g): g is Group & { last_minute: GroupMinute } => !!g.last_minute)
+    ? data.groups
+    : undefined;
+}
+
+function Leaders({ data, t, fmt }: View) {
+  const groups = minuteGroups(data);
+  if (!groups || !data.last_minute.requests) return null;
+  const labels = {
+    requests: t('Больше всего запросов', 'Most requests'),
+    received_bytes: t('Больше всего входящих данных', 'Largest inbound volume'),
+    limited: t('Больше всего 429', 'Most 429 responses'),
+    denied: t('Больше всего 401 и 403', 'Most 401 and 403 responses'),
+  };
+  return (
+    <div className={s.leaders} data-traffic-leaders>
+      {(['requests', 'received_bytes', 'limited', 'denied'] as const).map((field) => {
+        const max = Math.max(...groups.map((g) => g.last_minute[field]));
+        if (!max) return null;
+        const format = field === 'received_bytes' ? fmt.bytes : fmt.number;
+        const names = groups.filter((g) => g.last_minute[field] === max).map((g) => groupName(t, g.name));
+        return (
+          <div key={field} data-traffic-leader={field}>
+            <small>{labels[field]}</small>
+            <strong>{names.join(', ')}</strong>
+            <span>
+              {names.length > 1 ? t('по ', 'each ') : ''}
+              {field === 'received_bytes' && '≈ '}
+              {format(max)} {t('из', 'of')} {format(data.last_minute[field])}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Breakdown({ data, t, fmt }: View) {
+  const groups = minuteGroups(data);
+  if (!groups)
+    return (
+      <p className={s.legacy} data-traffic-breakdown="legacy">
+        {t(
+          'Эта версия Core не передаёт причины 429 и статистику групп за 60 секунд. Ниже показаны накопленные значения.',
+          'This version of Core does not report 429 causes or per-group counts for the last 60 seconds. Only longer-term totals are available below.',
+        )}
+      </p>
+    );
+  const labels = reasonLabels(t);
+  const hints: Record<Reason, string> = {
+    by_source: t(
+      'Проверьте, как часто клиенты повторяют запросы с одного адреса.',
+      'Check request rates and client retries from shared addresses.',
+    ),
+    by_rate: t(
+      'Проверьте суммарную частоту запросов всех источников группы.',
+      'Review the combined request rate across the group.',
+    ),
+    by_concurrency: t(
+      'Проверьте длительные запросы и загрузку сервера.',
+      'Review long-running requests and server load.',
+    ),
+    by_handler: t(
+      'Эти ответы вернул обработчик. Проверьте ограничения в журнале приложения.',
+      'The handler issued these responses. Check application logs for limits.',
+    ),
+  };
+  const total = (key: Reason) => groups.reduce((sum, g) => sum + g.last_minute[key], 0);
+  const handler = total('by_handler');
+  const limiter = data.last_minute.limited - handler;
+  return (
+    <div className={s.breakdown} data-traffic-breakdown="ready">
+      <div className={s.line}>
+        <strong>{t('Причины 429 за 60 секунд', '429 responses in the last 60 seconds')}</strong>
+        <span>
+          {t('Лимиты Core', 'Core limiter')} · {fmt.number(limiter)}
+          {' / '}
+          {t('Приложение', 'Application')} · {fmt.number(handler)}
+        </span>
+      </div>
+      <div className={s.reasons}>
+        {reasons.map((key) => {
+          const n = total(key);
+          return (
+            <div key={key} data-traffic-reason={key} data-count={n}>
+              <div className={s.line}>
+                <strong>{labels[key]}</strong>
+                <b>{fmt.number(n)}</b>
+              </div>
+              {!!n && <p>{hints[key]}</p>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function limitedNotice(data: Report, t: Text, fmt: View['fmt']) {
+  const groups = minuteGroups(data);
+  if (!groups)
+    return t(
+      'Сработал порог ответов 429. Обновите Core, чтобы различать ограничения панели и ответы приложения.',
+      '429 responses reached the threshold. Update Core to distinguish panel limits from application responses.',
+    );
+  const handler = groups.reduce((sum, g) => sum + g.last_minute.by_handler, 0);
+  const limiter = data.last_minute.limited - handler;
+  if (!limiter)
+    return t(
+      'Все ответы 429 вернули приложения. Проверьте их журналы и ограничения.',
+      'Applications returned all 429 responses. Check their logs and limits.',
+    );
+  if (!handler)
+    return t(
+      'Все ответы 429 связаны с лимитами Core. Ниже видно, какие ограничения сработали.',
+      'The Core limiter returned all 429 responses. Check the group limits below.',
+    );
+  return (
+    t('Ответы 429 из-за лимитов Core', '429 responses from the Core limiter') +
+    ' · ' +
+    fmt.number(limiter) +
+    t(', от приложений · ', ', from applications · ') +
+    fmt.number(handler) +
+    t('. Проверьте причины по группам ниже.', '. Review the group breakdown below.')
+  );
+}
+
 function Overview({ data, t, fmt }: View) {
   const { last_minute: c, protection_paused: paused } = data;
   const partial = data.partial || data.signals.includes('partial');
   const notices: Record<string, string> = {
-    limited: t(
-      'Сработал порог ответов 429. Сравните группы и источники. Возможна общая перегрузка.',
-      '429 responses reached the threshold. Compare groups and sources. Shared limits may be involved.',
-    ),
+    limited: limitedNotice(data, t, fmt),
     denied: t(
       'Много ответов 401 и 403. Проверьте входы в журнале. Ответ 401 возможен и при запросе второго фактора.',
       'Frequent 401 and 403 responses. Review sign-ins in the audit log. A second-factor prompt can also return 401.',
@@ -270,6 +453,7 @@ function Overview({ data, t, fmt }: View) {
         ))}
       </dl>
       <Comparison data={data} t={t} fmt={fmt} />
+      <Leaders data={data} t={t} fmt={fmt} />
       <div className={s.state} role="status" data-warn={paused || partial || signals.length > 0}>
         {starting && (
           <strong>
@@ -363,8 +547,8 @@ function Responses({ data, t, fmt }: View) {
       </dl>
       <p>
         {t(
-          'Доля от всех завершённых запросов. Ответ 429 может вернуть Core или сам сервис.',
-          'Share of all completed requests. Core or an upstream service can return 429.',
+          'Доля от всех завершённых запросов за последние 60 секунд. Ответ 401 возможен и при запросе второго фактора.',
+          'Share of requests completed in the last 60 seconds. A second-factor prompt can also return 401.',
         )}
       </p>
     </Card>
@@ -373,13 +557,23 @@ function Responses({ data, t, fmt }: View) {
 
 function Timeline({ data: { trend, since }, t, fmt }: View) {
   const [picked, pick] = useState(0);
-  const max = Math.max(1, ...trend.map((v) => v.requests));
+  const metrics = ['requests', 'limited', 'received_bytes'] as const;
+  const [selected, choose] = useState<(typeof metrics)[number]>('requests');
+  const bytesAvailable = trend.every((v) => v.received_bytes !== undefined && count(v.received_bytes));
+  const metric = !bytesAvailable && selected === 'received_bytes' ? 'requests' : selected;
+  const labels = {
+    requests: t('Запросы', 'Requests'),
+    limited: 'HTTP 429',
+    received_bytes: t('Входящие', 'Inbound'),
+  };
   const minutes = trend.filter((v) => v.at + 60 > since);
   const current = minutes.find((v) => v.at === picked) ?? trend[14];
+  const max = Math.max(1, ...minutes.map((v) => v[metric]!));
+  const bytes = metric === 'received_bytes';
   return (
     <Card className={s.stack}>
       <div className={s.line}>
-        <h3>{t('Запросы по минутам', 'Requests per minute')}</h3>
+        <h3>{t('Трафик по минутам', 'Traffic per minute')}</h3>
         <select
           value={current.at === trend[14].at ? 0 : current.at}
           onChange={(e) => pick(Number(e.target.value))}
@@ -396,8 +590,22 @@ function Timeline({ data: { trend, since }, t, fmt }: View) {
             ))}
         </select>
       </div>
+      <div role="group" aria-label={t('Показатель на графике', 'Chart metric')} className={s.metrics}>
+        {metrics.map((key) => (
+          <button
+            key={key}
+            type="button"
+            data-traffic-metric={key}
+            aria-pressed={metric === key}
+            disabled={key === 'received_bytes' && !bytesAvailable}
+            onClick={() => choose(key)}
+          >
+            {labels[key]}
+          </button>
+        ))}
+      </div>
       <div>
-        <div className={s.chart}>
+        <div className={s.chart} data-traffic-chart={metric}>
           {trend.map((v) => {
             const missing = v.at + 60 <= since;
             const label =
@@ -409,7 +617,10 @@ function Timeline({ data: { trend, since }, t, fmt }: View) {
                   ' ' +
                   fmt.number(v.requests) +
                   ' · 429 × ' +
-                  fmt.number(v.limited));
+                  fmt.number(v.limited) +
+                  (bytesAvailable
+                    ? ' · ' + labels.received_bytes + ' ≈ ' + fmt.bytes(v.received_bytes!)
+                    : ''));
             return (
               <div
                 key={v.at}
@@ -420,15 +631,20 @@ function Timeline({ data: { trend, since }, t, fmt }: View) {
                 aria-label={label}
                 title={label}
               >
-                {!missing && (
-                  <>
-                    <div
-                      className={s.other}
-                      style={{ height: ((v.requests - v.limited) / max) * 100 + '%' }}
-                    />
-                    <div className={s.limited} style={{ height: (v.limited / max) * 100 + '%' }} />
-                  </>
-                )}
+                {!missing &&
+                  (bytes ? (
+                    <div className={s.inbound} style={{ height: (v.received_bytes! / max) * 100 + '%' }} />
+                  ) : (
+                    <>
+                      {metric === 'requests' && (
+                        <div
+                          className={s.other}
+                          style={{ height: ((v.requests - v.limited) / max) * 100 + '%' }}
+                        />
+                      )}
+                      <div className={s.limited} style={{ height: (v.limited / max) * 100 + '%' }} />
+                    </>
+                  ))}
               </div>
             );
           })}
@@ -439,11 +655,11 @@ function Timeline({ data: { trend, since }, t, fmt }: View) {
           ))}
         </div>
       </div>
-      <div className={s.legend}>
-        <span>{t('Остальные запросы', 'Other requests')}</span>
-        <span>{t('Ограничено', 'Limited')} · 429</span>
+      <div className={s.legend} data-legend={metric}>
+        {metric === 'requests' && <span>{t('Остальные запросы', 'Other requests')}</span>}
+        <span>{bytes ? t('Входящий трафик HTTP', 'Inbound HTTP traffic') : t('Ответы 429', '429 responses')}</span>
       </div>
-      <div className={s.line}>
+      <div className={s.selected} data-traffic-minute={current.at}>
         <strong>
           {fmt.clock(current.at)} · {fmt.number(current.requests)} {t('запр.', 'requests')}
         </strong>
@@ -451,8 +667,15 @@ function Timeline({ data: { trend, since }, t, fmt }: View) {
           429 × {fmt.number(current.limited)}{' '}
           {current.requests > 0 && '(' + fmt.share(current.limited, current.requests) + ')'}
         </span>
+        {bytesAvailable && (
+          <span>
+            {labels.received_bytes} ≈ {fmt.bytes(current.received_bytes!)}
+          </span>
+        )}
       </div>
       <p>
+        {!bytesAvailable &&
+          t('Нет полной серии по входящему объёму. ', 'Inbound volume data is incomplete. ')}
         {t(
           'Текущая минута ещё идёт. Столбцы до запуска Core не содержат замеров.',
           'The current minute is in progress. There are no readings before Core started.',
@@ -463,14 +686,8 @@ function Timeline({ data: { trend, since }, t, fmt }: View) {
 }
 
 function Groups({ data, t, fmt }: View) {
-  const names: Record<string, string> = {
-    login: t('Вход и первичная настройка', 'Login and setup'),
-    api: 'API',
-    web: t('Страницы и файлы', 'Pages and files'),
-    health: t('Доступность', 'Health'),
-    monitor: t('Мониторинг панели', 'Panel monitoring'),
-    services: t('Агенты и публичные сервисы', 'Agents and public services'),
-  };
+  const labels = reasonLabels(t);
+  const recent = !!minuteGroups(data);
   return (
     <Card className={s.stack}>
       <div className={s.line}>
@@ -478,23 +695,66 @@ function Groups({ data, t, fmt }: View) {
         <a href="/new/security?tab=server">{t('Лимиты и оповещения', 'Limits and alerts')}</a>
       </div>
       <p>
-        {t(
-          'До 15 минут · запросов и ответов 429. В работе сейчас',
-          'Up to 15 minutes · requests and 429 responses. In progress now',
-        )}{' '}
+        {recent
+          ? t(
+              'Завершённые запросы за последние 60 секунд. В работе сейчас',
+              'Requests completed in the last 60 seconds. In progress now',
+            )
+          : t(
+              'До 15 минут · запросов и ответов 429. В работе сейчас',
+              'Up to 15 minutes · requests and 429 responses. In progress now',
+            )}{' '}
         · {fmt.number(data.active)}
       </p>
-      <div className={s.rows}>
+      <Breakdown data={data} t={t} fmt={fmt} />
+      <div className={s.groups}>
         {data.groups.map((g) => {
           const paused = data.protection_paused && ['web', 'login', 'api'].includes(g.name);
+          const m = g.last_minute;
           return (
-            <div className={s.item} data-traffic-group={g.name} key={g.name}>
-              <div className={s.line}>
-                <strong>{Object.hasOwn(names, g.name) ? names[g.name] : g.name}</strong>
-                <span>
-                  {fmt.number(g.requests)} · 429 × {fmt.number(g.limited)}
-                </span>
-              </div>
+            <div className={s.group} data-traffic-group={g.name} key={g.name}>
+              <strong>{groupName(t, g.name)}</strong>
+              {m && (
+                <dl className={s.groupCounts}>
+                  {(['requests', 'limited', 'denied'] as const).map((field) => (
+                    <div key={field} data-traffic-counter={field} data-count={m[field]}>
+                      <dt>
+                        {field === 'requests'
+                          ? t('Запросы', 'Requests')
+                          : field === 'limited'
+                            ? '429'
+                            : '401 / 403'}
+                      </dt>
+                      <dd>{fmt.number(m[field])}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              {!!m?.limited && (
+                <div className={s.chips}>
+                  {reasons.map(
+                    (key) =>
+                      m[key] > 0 && (
+                        <span key={key} data-group-reason={key}>
+                          {labels[key]} · {fmt.number(m[key])}
+                        </span>
+                      ),
+                  )}
+                </div>
+              )}
+              {m && (
+                <p>
+                  {t('Входящие ≈ ', 'Inbound ≈ ')}
+                  {fmt.bytes(m.received_bytes)}
+                  {m.not_found > 0 && ' · 404 × ' + fmt.number(m.not_found)}
+                  {m.too_large > 0 && ' · 413 × ' + fmt.number(m.too_large)}
+                  {m.errors > 0 && ' · 5xx × ' + fmt.number(m.errors)}
+                </p>
+              )}
+              <p className={s.longer}>
+                {t('До 15 мин', 'Up to 15 min')} · {fmt.number(g.requests)} {t('запр.', 'requests')} · 429 ×{' '}
+                {fmt.number(g.limited)}
+              </p>
               <p>
                 {paused
                   ? t('Лимит на источник приостановлен', 'Per-source limit paused')
@@ -537,7 +797,7 @@ function Sources({ data, t, fmt }: View) {
       </p>
       {partial && <strong className={s.warn}>{t('Неполная выборка', 'Partial sample')}</strong>}
       {!data.sources.length && <p>{t('Нет данных об источниках', 'No source data')}</p>}
-      <div className={s.rows}>
+      <div className={s.sources}>
         {data.sources.map((v) => (
           <div className={s.item} data-traffic-source key={v.id}>
             <div className={s.line}>
@@ -633,10 +893,8 @@ export function PanelTraffic() {
             <Timeline key={view.data.since} {...view} />
             <Responses {...view} />
           </div>
-          <div className={s.pair}>
-            <Groups {...view} />
-            <Sources {...view} />
-          </div>
+          <Groups {...view} />
+          <Sources {...view} />
           <p>
             {t('Core запущен', 'Core started')} · {fmt.stamp(view.data.since)}.{' '}
             {t(

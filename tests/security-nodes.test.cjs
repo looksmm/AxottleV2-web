@@ -852,6 +852,123 @@ test('the same unresolved list is reused and can revoke permissions across refre
   assert.notEqual(other.key, readOnly.key);
 });
 
+test('a linked incident denial drops project events, including any outstanding signal list, until a fresh read', async (t) => {
+  location.searchParams.set('tab', 'signals');
+  const { calls, render, api, tick } = pollingScreen(t, [node('n')], { abuse: true });
+  const get = api.get;
+  const group = { project: 'p', total: 1, items: [{ id: 83, incident_id: 'archived' }] };
+  let answer = group;
+  api.get = async (path) => (path.includes('/signals?') ? (await get(path), answer) : get(path));
+  const before = eventProps(await render());
+  assert.equal(before.project, 'p');
+  assert.equal(before.api, api);
+  assert.equal(before.group, group);
+  assert(!calls.some((c) => c[1].includes('/incidents')));
+  const slow = Promise.withResolvers();
+  answer = slow.promise;
+  await tick(30000);
+  before.onDenied();
+  const denied = eventProps(await render());
+  assert.equal(denied.group.denied, true);
+  assert.notEqual(denied.key, before.key);
+  slow.resolve(group);
+  assert.equal(eventProps(await render()).group.denied, true);
+  answer = group;
+  denied.reload();
+  const renewed = eventProps(await render());
+  assert.equal(renewed.group, group);
+  assert.notEqual(renewed.key, before.key);
+  assert.equal(calls.filter((c) => c[0] !== 'GET').length, 0);
+});
+
+for (const tab of ['signals', 'cases']) {
+  for (const denied of ['summary', 'list']) {
+    test(
+      tab + ' · a denied ' + denied + ' hides both event reads before a late success can restore either one',
+      async (t) => {
+        location.searchParams.set('tab', tab);
+        const { render, api, tick } = pollingScreen(t, [node('n')], { abuse: true });
+        const get = api.get;
+        const list =
+          tab === 'cases' ? casesPage() : { project: 'p', total: 1, items: [{ id: 83, incident_id: 'historic' }] };
+        const delayed = Promise.withResolvers();
+        let revoke = false;
+        api.get = async (path) => {
+          await get(path);
+          if (path.endsWith('/overview')) return { project: 'p', can_view: true, abuse: true, nodes: [] };
+          const summary = path.endsWith('/summary');
+          if (!revoke) return summary ? { open_incidents: 9 } : list;
+          if (summary === (denied === 'summary')) throw { status: tab === 'cases' ? 401 : 403 };
+          return delayed.promise;
+        };
+        const before = await render();
+        assert.equal(eventProps(before).group, list);
+        assert.match(text(before), /Открытые инциденты 9/);
+        revoke = true;
+        const out = await tick(30000);
+        assert.notEqual(eventProps(out).key, eventProps(before).key);
+        assert.equal(eventProps(out).group.denied, true);
+        assert.doesNotMatch(text(out), /Открытые инциденты 9/);
+        delayed.resolve(denied === 'summary' ? list : { open_incidents: 23 });
+        const late = await render();
+        assert.equal(eventProps(late).group.denied, true);
+        assert.doesNotMatch(text(late), /Открытые инциденты (9|23)/);
+        if (tab === 'cases') {
+          const args = { status: 'resolved', reason: 'checked' };
+          assert.equal(await eventProps(late).onClose('case-1', args), false);
+          assert.equal(await eventProps(before).onClose('case-1', args), false);
+        }
+        revoke = false;
+        eventProps(late).reload();
+        const current = await render();
+        assert.equal(eventProps(current).group, list);
+        assert.match(text(current), /Открытые инциденты 9/);
+      },
+    );
+  }
+}
+
+test('session revocation hides cases immediately even with settings access and recovery waits for fresh reads', async (t) => {
+  location.searchParams.set('tab', 'cases');
+  const permissions = { canViewAbuse: true, sessionViewEvents: true, sessionManageEvents: true };
+  const { render, api, calls } = pollingScreen(
+    t,
+    [node('n')],
+    { abuse: true, can_manage_incidents: true },
+    permissions,
+  );
+  const get = api.get;
+  let answer = casesPage();
+  api.get = async (path) => (path.includes('/incidents?') ? (await get(path), answer) : get(path));
+  const initial = eventProps(await render());
+  assert.equal(initial.group.can_manage, true);
+  permissions.sessionManageEvents = false;
+  const viewer = eventProps(await render());
+  assert.equal(viewer.group.can_manage, false);
+  const args = { status: 'resolved', reason: 'checked' };
+  assert.equal(await viewer.onClose('case-1', args), false);
+  assert.equal(await initial.onClose('case-1', args), false);
+  permissions.sessionViewEvents = false;
+  assert.equal(eventProps(await render()), undefined);
+  permissions.sessionViewEvents = true;
+  await render();
+  const restored = eventProps(await render());
+  assert.equal(restored.group.can_manage, false);
+  assert.equal(restored.group.items[0].id, 'case-1');
+  permissions.canViewAbuse = false;
+  assert.equal(eventProps(await render()), undefined);
+  const slow = Promise.withResolvers();
+  answer = slow.promise;
+  permissions.canViewAbuse = permissions.sessionManageEvents = true;
+  await render();
+  assert.equal(eventProps(await render()).group.can_manage, false);
+  slow.resolve(casesPage());
+  const renewed = eventProps(await render());
+  assert.equal(renewed.group.can_manage, true);
+  assert.notEqual(renewed.key, initial.key);
+  assert.equal(calls.filter((c) => c[0] !== 'GET').length, 0);
+});
+
 test('decision is project scoped, survives a temporary outage and drops the editor on lost access', async (t) => {
   location.searchParams.set('tab', 'cases');
   const { api, render, calls, tick } = pollingScreen(t, [node('n')], { abuse: true });

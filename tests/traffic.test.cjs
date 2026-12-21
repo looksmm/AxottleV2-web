@@ -454,3 +454,285 @@ test('responses from a previous Core instance and missing or duplicate groups ca
   }
   ui.stop();
 });
+
+function grouped(at = start) {
+  const v = report(at);
+  const none = Object.fromEntries(Object.keys(counters).map((field) => [field, 0]));
+  const empty = { ...none, by_source: 0, by_rate: 0, by_concurrency: 0, by_handler: 0 };
+  for (const g of v.groups) g.last_minute = { ...empty };
+  v.groups[0].last_minute = { ...empty, requests: 20, limited: 4, denied: 3, by_source: 3, by_rate: 1 };
+  v.groups[1].last_minute = {
+    ...empty,
+    ...counters,
+    requests: 80,
+    limited: 7,
+    denied: 0,
+    by_rate: 1,
+    by_concurrency: 5,
+    by_handler: 1,
+  };
+  v.groups[5].last_minute = { ...empty, requests: 20, limited: 1, by_handler: 1 };
+  return v;
+}
+
+test('partially populated or inconsistent group minutes never give an all-clear', async () => {
+  for (const damage of [
+    (v) => {
+      delete v.groups[0].last_minute;
+    },
+    (v) => {
+      v.groups[0].last_minute = null;
+    },
+    (v) => {
+      v.groups[0].last_minute.by_source = 4;
+    },
+    (v) => {
+      v.groups[5].last_minute.by_handler = '1';
+    },
+    (v) => {
+      v.groups[5].last_minute.by_source = -1;
+      v.groups[5].last_minute.by_handler = 2;
+    },
+    (v) => {
+      v.groups[5].last_minute.requests = 0;
+      v.groups[1].last_minute.requests += 20;
+    },
+    ...Object.keys(counters).map((field) => (v) => {
+      v.last_minute[field]++;
+    }),
+  ]) {
+    const ui = screen();
+    const sample = grouped();
+    damage(sample);
+    await ui.answer({ ...sample, signals: [] });
+    assert.equal(ui.state(), 'invalid');
+    assert.equal(ui.images().length, 0);
+    assert.doesNotMatch(ui.text(), /012345abcdef|Пороги оповещения/);
+    ui.stop();
+  }
+});
+
+test('a failed response cannot restore counters and owner details', async () => {
+  for (const failure of [{ ok: false }, { error: 'error' }, { success: false }, { error_message: 'error' }]) {
+    const ui = screen();
+    await ui.answer(grouped());
+    ui.advance(10);
+    await ui.answer({ ...grouped(start + 10), ...failure, signals: [] });
+    assert.equal(ui.state(), 'invalid');
+    assert.equal(ui.group('login'), undefined);
+    assert.doesNotMatch(ui.text(), /012345abcdef|Пороги оповещения/);
+    ui.stop();
+  }
+});
+
+for (const language of ['ru', 'en']) {
+  const ru = language === 'ru';
+  test(
+    language + ' · distinguish rolling group counters, simultaneous limits, and application responses',
+    async () => {
+      const ui = screen(language);
+      const v = grouped();
+      await ui.answer(v);
+      assert.equal(ui.state(), 'alert');
+      assert.equal(ui.attr('data-traffic-breakdown'), 'ready');
+      const reasons = () =>
+        Object.fromEntries(
+          ui
+            .all('div')
+            .filter((e) => e.props['data-traffic-reason'])
+            .map((e) => [e.props['data-traffic-reason'], e.props['data-count']]),
+        );
+      assert.deepEqual(reasons(), { by_source: 3, by_rate: 2, by_concurrency: 5, by_handler: 2 });
+      const leaders = () =>
+        Object.fromEntries(
+          ui
+            .all('div')
+            .filter((e) => e.props['data-traffic-leader'])
+            .map((e) => [e.props['data-traffic-leader'], e.text]),
+        );
+      assert.match(leaders().requests, /API80/);
+      assert.match(leaders().limited, /API7/);
+      assert.match(leaders().denied, ru ? /Вход и первичная настройка3/ : /Login and setup3/);
+      assert.match(
+        ui.text(),
+        ru ? /Лимиты Core · 10 \/ Приложение · 2/ : /Core limiter · 10 \/ Application · 2/,
+      );
+      const minute = ui.all('dl').find((e) => e.props.className === 'groupCounts');
+      assert.match(minute.text, /20.*4294.*401 \/ 4033/);
+      assert.match(ui.group('login'), ru ? /До 15 мин · 120 запр\./ : /Up to 15 min · 120 requests/);
+      assert.match(ui.group('services'), ru ? /Ответ приложения · 1/ : /Application response · 1/);
+      assert.doesNotMatch(ui.group('services'), /Лимит на источник ·|Per-source limit ·/);
+      ui.advance(10);
+      await ui.answer({ ...v, protection_paused: true });
+      assert.equal(ui.state(), 'paused');
+      assert.equal(reasons().by_handler, 2);
+      assert.equal(reasons().by_source, 3);
+      ui.stop();
+    },
+  );
+
+  test(language + ' · old reports cannot imply zero rejections or unavailable byte series', async () => {
+    const ui = screen(language);
+    const sample = report();
+    for (const entry of sample.trend) delete entry.received_bytes;
+    await ui.answer(sample);
+    assert.equal(ui.attr('data-traffic-breakdown'), 'legacy');
+    assert.equal(ui.attr('data-traffic-reason'), undefined);
+    assert.equal(ui.attr('data-traffic-counter'), undefined);
+    assert.equal(ui.attr('data-traffic-leader'), undefined);
+    assert.equal(
+      ui.all('button').find((v) => v.props['data-traffic-metric'] === 'received_bytes').props.disabled,
+      true,
+    );
+    assert.match(ui.text(), ru ? /Нет полной серии/ : /Inbound volume data is incomplete/);
+    assert.match(ui.group('login'), ru ? /До 15 мин/ : /Up to 15 min/);
+    assert.doesNotMatch(ui.text(), /NaN|undefined|Infinity/);
+    ui.stop();
+  });
+
+  test(language + ' · all 429s may come from the application with no Core limit reached', async () => {
+    const ui = screen(language);
+    const v = grouped();
+    for (const group of v.groups) {
+      const m = group.last_minute;
+      m.by_source = m.by_rate = m.by_concurrency = 0;
+      m.by_handler = m.limited;
+    }
+    await ui.answer(v);
+    assert.match(
+      ui.text(),
+      ru ? /Лимиты Core · 0 \/ Приложение · 12/ : /Core limiter · 0 \/ Application · 12/,
+    );
+    assert.doesNotMatch(
+      ui.text(),
+      ru
+        ? /Возможна общая перегрузка|частоту запросов и повторы/
+        : /Shared limits may be involved|Check request rates/,
+    );
+    ui.stop();
+  });
+}
+
+test('chart · independent scales, timely selection, missing or malformed optional values, and fallback', async () => {
+  const ui = screen();
+  const v = grouped();
+  for (const [index, entry] of v.trend.entries()) entry.received_bytes = index === 13 ? 2048 : 1024;
+  await ui.answer(v);
+  const metric = (name) => ui.all('button').find((e) => e.props['data-traffic-metric'] === name).props;
+  const choose = (name) => {
+    metric(name).onClick();
+    ui.render();
+  };
+  assert.equal(metric('requests')['aria-pressed'], true);
+  ui.all('select')[0].props.onChange({ target: { value: String(start - 60) } });
+  choose('limited');
+  assert.equal(ui.attr('data-traffic-chart'), 'limited');
+  assert.equal(ui.attr('data-traffic-minute'), start - 60);
+  assert.equal(
+    ui
+      .all('div')
+      .filter((e) => e.props.className === 'limited')
+      .at(-1).props.style.height,
+    '100%',
+  );
+  choose('received_bytes');
+  assert.equal(ui.attr('data-traffic-chart'), 'received_bytes');
+  assert.equal(ui.images().length, 15);
+  assert.match(ui.images()[13].props['aria-label'], /2 KiB/);
+  assert.equal(
+    ui
+      .all('div')
+      .filter((e) => e.props.className === 'inbound')
+      .at(-1).props.style.height,
+    '50%',
+  );
+  assert.equal(ui.calls.length, 1);
+  ui.advance(10);
+  await ui.answer(v);
+  assert.equal(ui.attr('data-traffic-chart'), 'received_bytes');
+  assert.equal(ui.attr('data-traffic-minute'), start - 60);
+  for (const bad of [undefined, -1, null, 2.5, '750', Number.MAX_SAFE_INTEGER + 1]) {
+    ui.refresh();
+    const wrong = structuredClone(v);
+    wrong.trend[2].received_bytes = bad;
+    await ui.answer(wrong);
+    assert.equal(ui.attr('data-traffic-chart'), 'requests');
+    assert.equal(metric('received_bytes').disabled, true);
+    assert.doesNotMatch(ui.text(), /NaN|undefined|Infinity/);
+  }
+  ui.refresh();
+  await ui.answer(v);
+  assert.equal(ui.attr('data-traffic-chart'), 'received_bytes');
+  choose('requests');
+  assert.equal(ui.attr('data-traffic-chart'), 'requests');
+  ui.stop();
+});
+
+test('403 and network failure remove all group details until a confirmed response', async () => {
+  const ui = screen();
+  await ui.answer(grouped());
+  for (const status of [403, 503]) {
+    ui.refresh();
+    await ui.answer(new APIError(status));
+    assert.equal(ui.state(), status === 403 ? 'access' : 'read');
+    assert.equal(ui.attr('data-traffic-breakdown'), undefined);
+    assert.equal(ui.attr('data-traffic-group'), undefined);
+    assert.equal(ui.attr('data-traffic-leader'), undefined);
+    assert.equal(ui.images().length, 0);
+    ui.refresh();
+    await ui.answer(grouped());
+    assert.equal(ui.attr('data-traffic-breakdown'), 'ready');
+  }
+  ui.stop();
+});
+
+test('old 15-minute totals do not determine the busiest current group, including ties', async () => {
+  const ui = screen();
+  const v = grouped();
+  v.groups[2].requests = 20000;
+  v.groups[1].last_minute.requests = 40;
+  v.groups[2].last_minute.requests = 40;
+  v.groups[1].last_minute.received_bytes = 1024;
+  v.groups[5].last_minute.received_bytes = counters.received_bytes - 1024;
+  await ui.answer(v);
+  const leader = (field) => ui.all('div').find((el) => el.props['data-traffic-leader'] === field).text;
+  assert.match(leader('requests'), /API, Страницы и файлы.*40 из 120/);
+  assert.match(leader('received_bytes'), /Агенты и публичные сервисы/);
+  assert.match(ui.group('api'), /404 × 8 · 413 × 1 · 5xx × 2/);
+  ui.stop();
+});
+
+test('expired requests cannot confirm the status of an owner report', async (t) => {
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => controller.signal);
+  const ui = screen();
+  controller.abort();
+  await ui.answer(grouped());
+  assert.equal(ui.state(), 'read');
+  assert.equal(ui.images().length, 0);
+  ui.stop();
+});
+
+test('a signal without any matching 429 does not falsely blame the limiter or the application', async () => {
+  const ui = screen();
+  const v = grouped();
+  v.last_minute.limited = 0;
+  for (const { last_minute } of v.groups) {
+    last_minute.limited = 0;
+    last_minute.by_handler = last_minute.by_source = last_minute.by_rate = last_minute.by_concurrency = 0;
+  }
+  await ui.answer(v);
+  assert.equal(ui.state(), 'invalid');
+  assert.doesNotMatch(ui.text(), /Все ответы 429/);
+  ui.refresh();
+  await ui.answer({ ...v, signals: [] });
+  assert.equal(ui.state(), 'quiet');
+  assert.equal(ui.attr('data-traffic-breakdown'), 'ready');
+  assert.ok(
+    ui
+      .all('div')
+      .filter((el) => el.props['data-traffic-reason'])
+      .every((el) => el.props['data-count'] === 0),
+  );
+  ui.stop();
+});

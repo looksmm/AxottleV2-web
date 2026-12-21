@@ -3,6 +3,9 @@
 .se-event,
 .se-decision,
 .se-closed,
+.se-related,
+.se-linked,
+.se-result,
 .se-main,
 .se-root label {
   display: grid;
@@ -16,7 +19,7 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.se-root :where(div, section, article, header, span, dl, dt, dd, p, label, button, input, select, textarea) {
+.se-root :where(div, section, article, header, footer, span, dl, dt, dd, p, label, button, input, select, textarea) {
   min-width: 0;
 }
 .se-toolbar,
@@ -58,6 +61,15 @@
   font-size: 18px;
   font-weight: 620;
   line-height: 1.3;
+}
+.se-root h4 {
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 620;
+}
+.se-toolbar header {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--axo-divider);
 }
 .se-root strong,
 .se-root label {
@@ -103,11 +115,14 @@
 }
 .se-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(286px, 36%);
+  grid-template-columns: minmax(0, 1fr) minmax(310px, 43%);
   align-items: start;
-  gap: 16px;
+  gap: 12px 24px;
 }
-.se-main:only-child {
+.se-body > .se-meta {
+  align-self: end;
+}
+.se-body:not(:has(.se-measures)) > * {
   grid-column: 1 / -1;
 }
 .se-summary,
@@ -119,30 +134,98 @@
 }
 .se-measures {
   display: grid;
+  grid-column: 2;
+  grid-row: 1 / 3;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   font-variant-numeric: tabular-nums;
-  gap: 12px;
+  border-radius: var(--axo-radius-md);
+  background: var(--axo-surface-2);
 }
-.se-measures > div,
+.se-measures > [data-measure="threshold"] {
+  border-inline-start: 1px solid var(--axo-divider);
+}
+.se-measures > div {
+  padding: 14px;
+}
+.se-measures .se-incomplete {
+  border-top: 1px solid var(--axo-divider);
+  grid-column: 1 / -1;
+}
+.se-incomplete dd {
+  font-size: 13px;
+  font-weight: 500;
+}
 .se-decision,
 .se-closed,
-.se-decision [role="alert"] {
+.se-event [role="alert"] {
   padding: 14px;
   background: var(--axo-surface-2);
   border-radius: var(--axo-radius-sm);
 }
-.se-measures dd {
+.se-measures [data-measure] dd {
   margin-top: 6px;
   font-size: 17px;
   line-height: 1.3;
   font-weight: 590;
 }
-.se-event > .se-actions {
-  border-top: 1px solid var(--axo-border);
+.se-review,
+.se-related {
+  border-top: 1px solid var(--axo-divider);
   padding-top: 16px;
+}
+.se-closed {
+  border-inline-start: 3px solid var(--axo-border-strong);
+}
+.se-closed[data-outcome="resolved"] {
+  border-inline-start-color: var(--axo-status-ok);
+}
+.se-linked {
+  background: var(--axo-surface-2);
+  padding: clamp(12px, 2cqw, 18px);
+  border: 1px solid var(--axo-divider);
+  border-radius: var(--axo-radius-md);
+}
+.se-linked .se-closed {
+  background: var(--axo-surface);
+}
+.se-linked > .se-actions {
+  justify-content: flex-end;
+}
+.se-link {
+  cursor: pointer;
+  color: var(--axo-text);
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border-strong);
+  border-radius: var(--axo-radius-sm);
+  font-weight: 550;
+  padding-inline: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.se-link:hover,
+.se-link[aria-expanded=true] {
+  color: var(--axo-accent);
+  border-color: var(--axo-accent);
+}
+.se-link::after {
+  content: '';
+  display: block;
+  width: 8px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.se-link[aria-expanded=true]::after {
+  transform: translateY(2px) rotate(-135deg);
 }
 .se-decision {
   border: 1px solid var(--axo-border-strong);
+}
+.se-event [role="alert"] {
+  background: var(--axo-status-crit-soft);
 }
 .se-root :is(button, input, select, textarea) {
   min-height: 40px;
@@ -173,6 +256,10 @@
   .se-body {
     grid-template-columns: minmax(0, 1fr);
   }
+  .se-measures {
+    grid-row: auto;
+    grid-column: 1;
+  }
   .se-controls label + label,
   .se-actions button {
     flex-grow: 1;
@@ -190,7 +277,11 @@
     gap: 6px 12px;
     padding: 10px 12px;
   }
-  .se-measures dd {
+  .se-measures > [data-measure="threshold"] {
+    border-inline-start: 0;
+    border-top: 1px solid var(--axo-divider);
+  }
+  .se-measures [data-measure] dd {
     margin-top: 0;
     font-size: 15px;
   }
@@ -240,13 +331,20 @@
   background: var(--axo-status-warn-soft);
   justify-content: space-between;
   padding: 9px 12px;
+  border-radius: 0 0 var(--axo-radius-md) var(--axo-radius-md);
 }
 .se-measures > [data-delta] dd {
   color: var(--axo-status-warn);
   font-size: 14px;
+  font-weight: 590;
   margin-top: 0;
 }
 @container se-card (max-width: 420px) {
+  .se-link,
+  .se-overview,
+  .se-actions {
+    width: 100%;
+  }
   .se-overview > span {
     flex-basis: 100%;
   }
