@@ -18,7 +18,7 @@ import s from "./overview.module.css";
 function ProjectLink({ create = false }: { create?: boolean }) {
   const t = useText();
   const Icon = create ? Plus : FolderOpen;
-  return <Link className={s.link} href="/new/projects" data-overview-action={create ? "create" : "projects"}>
+  return <Link className={s.link} href="/new/projects" prefetch={false} data-overview-action={create ? "create" : "projects"}>
     <Icon aria-hidden size={16} />
     {create ? t("Создать проект", "Create a project") : t("Все проекты", "All projects")}
     <ArrowUpRight aria-hidden size={15} />
@@ -66,12 +66,12 @@ function Account({ access, status }: { access: Access; status?: Checklist }) {
       <span>{t("Двухфакторная защита", "Two-factor protection")}</span>
       <span className={s.badge}>{totp ? t("Включена", "On") : t("Выключена", "Off")}</span>
     </div>}
-    <Link href="/new/profile" data-overview-action="profile" className={s.link}>
+    <Link href="/new/profile" prefetch={false} data-overview-action="profile" className={s.link}>
       {t("Пароль и вход", "Password and sign-in")}<ArrowUpRight size={16} aria-hidden />
     </Link>
     {canManageTeam && <div className={s.team}>
       <div className={s.title}><UsersRound size={18} aria-hidden /><h3>{t("Доступ команды", "Team access")}</h3></div>
-      <Link href="/new/accounts" data-overview-action="accounts" className={s.link}>
+      <Link href="/new/accounts" prefetch={false} data-overview-action="accounts" className={s.link}>
         {t("Управлять пользователями", "Manage users")}<ArrowUpRight size={16} aria-hidden />
       </Link>
     </div>}
@@ -92,7 +92,7 @@ function Shortcuts({ access }: { access: Access }) {
   if (!visible.length) return null;
   return <nav className={s.shortcuts} aria-label={t("Быстрый доступ", "Quick access")}>
     {visible.map(({ id, name, href, icon: Icon }) =>
-      <Link key={id} href={href} data-overview-action={id}>
+      <Link key={id} href={href} prefetch={false} data-overview-action={id}>
         <Icon size={18} aria-hidden /><span>{name}</span><ArrowUpRight size={15} aria-hidden />
       </Link>)}
   </nav>;

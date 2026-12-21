@@ -266,7 +266,11 @@ function render({ lang = 'ru', user = {}, can = all, selected = project, list = 
   const modules = {
     react: { ...React, useState: value => React.useState(value?.status === 'loading' ? status : value) },
     'react/jsx-runtime': { jsx, jsxs, Fragment: React.Fragment },
-    'next/link': { default: 'a' }, 'lucide-react': new Proxy({}, { get: () => 'svg' }),
+    'next/link': { default: ({ prefetch, ...props }) => {
+      assert.equal(prefetch, false, 'load ' + props.href + ' only on navigation');
+      return jsx('a', props);
+    } },
+    'lucide-react': new Proxy({}, { get: () => 'svg' }),
     '@/lib/state': { useText: () => (r, e) => lang === 'ru' ? r : e, useSession: () => session },
     '@/lib/presentation': { usePresentation: () => features },
     '@/components/new/button': { Button: ({ children }) => jsx('button', { children }) },

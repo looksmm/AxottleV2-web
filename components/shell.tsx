@@ -375,6 +375,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   {group.links.map((item) => (
                     <Link
                       href={item.href}
+                      prefetch={false}
                       key={item.href}
                       onClick={() => setMobile(false)}
                       aria-current={selected(item.href) ? "page" : undefined}
@@ -390,6 +391,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <div className="core-account">
           <Link
             href="/new/profile"
+            prefetch={false}
             onClick={() => setMobile(false)}
             aria-current={path === "/new/profile" ? "page" : undefined}
           >
