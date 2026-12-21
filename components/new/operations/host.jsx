@@ -185,18 +185,20 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   const { project, can } = useSession();
   const t = useText();
   const [actions, setActions] = useState(null);
-  const [tab, go] = useState(section || 'general');
+  const [tab, go] = useState(section || null);
   useEffect(() => {
     if (section) return;
     const read = () => {
-      const key = new URLSearchParams(location.search).get('tab');
-      const alias = settingsTab(key);
+      const params = new URLSearchParams(location.search);
+      const alias = settingsTab(params.get('tab'), params.get('telegram'));
       go(Object.hasOwn(settingsIcons, alias) ? alias : 'general');
     };
     read();
     window.addEventListener('popstate', read);
     return () => window.removeEventListener('popstate', read);
   }, [section]);
+  // Delay mounting the default tab until the deep link is resolved.
+  if (!section && !tab) return <Header title={title} />;
   if (section && !project) return <p>Выберите проект</p>;
   const allow = {
     general: !!general,
@@ -224,6 +226,7 @@ export function Operations({ section = '', id = '', title, general, auth }) {
   const navigate = (key) => {
     const url = new URL(location.href);
     url.searchParams.set('tab', key);
+    url.searchParams.delete('telegram');
     if (key !== 'probes') url.searchParams.delete('provider');
     history.replaceState(history.state, '', url);
     go(key);

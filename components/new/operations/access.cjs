@@ -21,7 +21,8 @@ function canReadAvailability(can) {
   return operationsAccess(can).monitoring;
 }
 
-function settingsTab(value) {
+function settingsTab(value, telegram) {
+  if (!value && (telegram === 'linked' || telegram === 'error')) return 'auth';
   switch (value) {
     case 'providers': return 'probes';
     case 'antiabuse': return 'abuse';

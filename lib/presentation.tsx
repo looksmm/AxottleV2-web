@@ -35,7 +35,8 @@ function PresentationProvider({ children }: { children: React.ReactNode }) {
       timezone: "UTC",
     }),
     { setLang } = useI18n(),
-    applied = useRef(false);
+    applied = useRef(false),
+    pending = useRef<AbortController | null>(null);
   const [saved] = useState(() => {
     try {
       return (
@@ -47,27 +48,43 @@ function PresentationProvider({ children }: { children: React.ReactNode }) {
     }
   });
   const refresh = useCallback(async () => {
-    const next = await request<{
-      name: string;
-      language: string;
-      timezone: string;
-    }>("core/presentation", { project: "" }).catch((error) => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const next = await request<{
+        name: string;
+        language: string;
+        timezone: string;
+      }>("core/presentation", { project: "", signal: controller.signal });
+      if (pending.current !== controller) return;
+      controller.signal.throwIfAborted();
+      setValue(next);
+      setState("ready");
+      document.title =
+        next.name === productName ? productName : `${next.name} · ${productName}`;
+      if (!applied.current) {
+        applied.current = true;
+        if (!saved && (next.language === "ru" || next.language === "en"))
+          setLang(next.language);
+      }
+    } catch (error) {
+      if (pending.current !== controller) return;
       // A failed refresh must not unmount an open archive.
       setState((old) => old === "ready" ? old : "error");
       throw error;
-    });
-    setValue(next);
-    setState("ready");
-    document.title =
-      next.name === productName ? productName : `${next.name} · ${productName}`;
-    if (!applied.current) {
-      applied.current = true;
-      if (!saved && (next.language === "ru" || next.language === "en"))
-        setLang(next.language);
+    } finally {
+      clearTimeout(timer);
+      if (pending.current === controller) pending.current = null;
     }
   }, [saved, setLang]);
   useEffect(() => {
     void refresh().catch(() => {});
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
   }, [refresh]);
   return (
     <Context.Provider value={{ ...value, state, refresh }}>

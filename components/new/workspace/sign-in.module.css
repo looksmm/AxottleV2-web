@@ -1,0 +1,108 @@
+.root, .personal, .columns, .card, .confirm, .links, .endpoint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+  align-content: start;
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+.root {
+  container-type: inline-size;
+}
+.card, .links, .alert, .notice {
+  background: var(--axo-surface);
+  color: var(--axo-text);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  padding: clamp(16px, 2.45cqw, 26px);
+  font-size: 14px;
+}
+.card header, .actions, .card h3, .links a, .status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.card header {
+  justify-content: space-between;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--axo-divider);
+}
+.card h3 {
+  flex-wrap: nowrap;
+  font-size: 17px;
+  font-weight: 640;
+  letter-spacing: -.02em;
+}
+.root svg, .links a svg {
+  flex: none;
+}
+.links svg, .card h3 svg {
+  width: 18px;
+  height: 18px;
+  color: var(--axo-accent);
+}
+.card p, .confirm p {
+  color: var(--axo-text-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.status {
+  font-size: 13px;
+  font-weight: 570;
+  border-radius: 20px;
+  padding: 5px 11px;
+  color: var(--axo-text-muted);
+  background: var(--axo-surface-2);
+  gap: 7px;
+}
+.status::before {
+  content: "";
+  background: currentColor;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.status[data-on=true], .notice {
+  color: var(--axo-status-ok);
+  background: color-mix(in srgb, currentColor 8%, var(--axo-surface));
+}
+.alert {
+  color: var(--axo-status-warn);
+}
+.links {
+  gap: 0;
+  padding-block: 4px;
+}
+.links a {
+  flex-wrap: nowrap;
+  min-width: 0;
+  font-weight: 550;
+  padding: 16px 0;
+}
+.links a + a {
+  border-top: 1px solid var(--axo-divider);
+}
+.links a:hover { color: var(--axo-accent); }
+.links svg:last-child { margin-left: auto; }
+.card > button, .endpoint button { justify-self: start; }
+.root button, .confirm button { white-space: normal; max-width: 100%; }
+.endpoint {
+  background: var(--axo-surface-2);
+  border-radius: 14px;
+  padding: 16px;
+  gap: 12px;
+}
+.endpoint code {
+  user-select: all;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.card .help { font-size: 13px; margin-top: -4px; }
+@container (min-width: 740px) {
+  .columns { grid-template-columns: minmax(0, .88fr) minmax(0, 1.3fr); }
+}
+@container (max-width: 420px) {
+  .card > button, .actions button { width: 100%; }
+}

@@ -1,219 +1,254 @@
 "use client";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { Check, Globe2, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
 import { SectionIntro } from "@/components/new/section-intro";
-import { productName } from "@/lib/brand";
 import { Protection } from "@/components/new/operations/protection";
 import { Updates } from "@/components/new/operations/updates";
 import { Operations, Tabs } from "@/components/new/operations/host";
 import { SignInMethods } from "@/components/new/workspace/embedded";
-import { useEffect, useState } from "react";
-import { useAxoTheme } from "../theme";
-import { Card, CardHeader } from "@/components/new/card";
 import { Button } from "@/components/new/button";
-import { Segmented } from "@/components/new/controls";
-import { FormField, Input } from "@/components/new/input";
+import { Input } from "@/components/new/input";
 import { Select } from "@/components/new/select";
 import { PageHeader } from "@/components/new/feedback";
-import { ErrorState, InlineLoader } from "@/components/new/state";
-import { useToast } from "@/components/new/toast";
+import { InlineLoader } from "@/components/new/state";
 import { useI18n } from "@/lib/i18n";
-import { request } from "@/lib/api";
 import { usePresentation } from "@/lib/presentation";
-import { useResource, useSession, useText } from "@/lib/state";
-export default function Settings() {
-  const presentation = usePresentation();
-  const text = useText(),
-    session = useSession(),
-    toast = useToast(),
-    theme = useAxoTheme(),
-    { lang, setLang } = useI18n();
-  const resource = useResource<{ settings: Record<string, string> }>(
-    session.can("settings.view") ? "settings/general" : null,
-  );
-  const [name, setName] = useState(""),
-    [language, setLanguage] = useState("ru"),
-    [timezone, setTimezone] = useState("UTC"),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  useEffect(() => {
-    if (!resource.data) return;
-    setName(resource.data.settings["panel.name"] || productName);
-    setLanguage(resource.data.settings["panel.language"] || "ru");
-    setTimezone(resource.data.settings["panel.timezone"] || "UTC");
-  }, [resource.data]);
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    if (busy || !resource.data) return;
-    setBusy(true);
-    setError("");
-    try {
-      new Intl.DateTimeFormat("en", { timeZone: timezone });
-      const current = resource.data.settings;
-      const settings: Record<string, string> = {};
-      const expected: Record<string, string> = {};
-      for (const [key, next, fallback] of [
-        ["panel.name", name, productName],
-        ["panel.language", language, "ru"],
-        ["panel.timezone", timezone, "UTC"],
-      ]) {
-        const previous = current[key] ?? fallback;
-        if (previous !== next) {
-          settings[key] = next;
-          expected[key] = previous;
-        }
-      }
-      if (!Object.keys(settings).length) return;
-      await request("settings/general", {
-        method: "PATCH",
-        body: { settings, expected },
-      });
-      await presentation.refresh();
-      toast.success(text("Настройки сохранены", "Settings saved"));
-      resource.refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+import { useSession, useText } from "@/lib/state";
+import { useAxoTheme } from "../theme";
+import { GeneralEditor, changes, invalidField, type Field } from "./general";
+import s from "./general.module.css";
+
+const languages = [{ value: "ru", label: "Русский" }, { value: "en", label: "English" }];
+const popular = ["UTC", "Europe/Moscow", "Asia/Yekaterinburg", "Asia/Novosibirsk", "Europe/Berlin", "America/New_York"];
+function zoneOptions(current: string) {
+  const available = Intl.supportedValuesOf?.("timeZone") ?? [];
+  return [...new Set([current, ...popular, ...available])].map(value => ({ value, label: value }));
+}
+
+function PanelPreferences({ editor, canView }: { editor: GeneralEditor; canView: boolean }) {
+  const t = useText();
+  const state = useSyncExternalStore(editor.subscribe, editor.snapshot, editor.snapshot);
+  const { busy, checking, error, form, conflicts, saved, canEdit } = state;
+  const changed = changes(state);
+  const invalid = invalidField(state);
+  const locked = !canEdit || !!busy || checking || error === "load";
+  const name = form["panel.name"], zone = form["panel.timezone"], language = form["panel.language"];
+  const labels = {
+    "panel.name": t("Название панели", "Panel name"),
+    "panel.language": t("Язык панели по умолчанию", "Default panel language"),
+    "panel.timezone": t("Часовой пояс", "Time zone"),
+  };
+  const notices = {
+    saved: t("Настройки сохранены", "Settings saved"),
+    matched: t("Значения на сервере совпадают с вашими.", "Server values match your changes."),
+    changed: t("Настройки изменились. Проверьте значения перед сохранением.", "Settings changed. Review before saving."),
+    unconfirmed: t("Сервер не подтвердил запись. Проверьте черновик перед повтором.",
+      "Save unconfirmed. Review your draft before retrying."),
+  };
+  const mode = error === "denied" ? "denied" : error === "load" ? "error" : checking ? "verifying"
+    : busy === "saving" ? "saving" : !saved ? "loading" : !canEdit ? "readonly" : conflicts.length ? "conflict"
+    : changed.length ? "draft" : state.notice === "saved" ? "saved" : "ready";
+  const blocked = (key: Field) => locked || conflicts.includes(key);
+  function display(key: Field, value: string) {
+    return key === "panel.language" ? languages.find(l => l.value === value)?.label ?? value : value || "—";
   }
-  const zones = [
-    ...new Set([
-      timezone,
-      "UTC",
-      "Europe/Moscow",
-      "Asia/Yekaterinburg",
-      "Asia/Novosibirsk",
-      "Europe/Berlin",
-      "America/New_York",
-    ]),
-  ];
-  const general = (
-    <div className="grid gap-5 lg:grid-cols-2">
-      <div className="min-w-0 lg:col-span-2">
-        <SectionIntro compact nested art="settings"
-          title={text("Параметры панели","Panel preferences")}
-          description={text("Название, часовой пояс, оформление и язык интерфейса.", "Panel name, time zone, appearance and language.")} />
-      </div>
-      {session.me?.is_bootstrap_superuser && (
-        <div className="min-w-0 lg:col-span-2"><Protection /></div>
-      )}
-      <Card>
-        <CardHeader title={text("Общие настройки", "General preferences")} />
-        {!session.can("settings.view") ? (
-          <p>{text("Нет доступа к общим настройкам", "No access to general preferences")}</p>
-        ) : resource.loading ? (
-          <InlineLoader />
-        ) : resource.error ? (
-          <ErrorState message={resource.error} onRetry={resource.refresh} />
-        ) : (
-          <form onSubmit={save} className="space-y-4">
-            <FormField label={text("Название панели", "Panel name")} htmlFor="panel-name">
-              <Input
-                id="panel-name"
-                maxLength={120}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                disabled={busy || !session.can("settings.manage")}
-              />
-            </FormField>
-            <FormField label={text("Язык панели по умолчанию", "Default panel language")}>
-              <Select
-                value={language}
-                onChange={setLanguage}
-                disabled={busy || !session.can("settings.manage")}
-                ariaLabel={text("Язык панели по умолчанию", "Default panel language")}
-                options={[
-                  { value: "ru", label: "Русский" },
-                  { value: "en", label: "English" },
-                  ...(!["ru", "en"].includes(language)
-                    ? [{ value: language, label: language }]
-                    : []),
-                ]}
-              />
-            </FormField>
-            <FormField label={text("Часовой пояс", "Timezone")}>
-              <Select
-                value={timezone}
-                onChange={setTimezone}
-                disabled={busy || !session.can("settings.manage")}
-                searchable
-                ariaLabel={text("Часовой пояс", "Timezone")}
-                options={zones.map((value) => ({ value, label: value }))}
-              />
-            </FormField>
-            {error && (
-              <p role="alert" className="text-sm text-[var(--axo-status-crit)]">
-                {error}
-              </p>
-            )}
-            {session.can("settings.manage") && (
-              <Button type="submit" loading={busy}>
-                {text("Сохранить", "Save")}
-              </Button>
-            )}
-          </form>
-        )}
-      </Card>
-      <Card>
-        <CardHeader
-          title={text("Оформление", "Appearance")}
-          description={text("Сохраняется в этом браузере", "Saved in this browser")}
-        />
-        <div className="space-y-6">
-          <FormField label={text("Тема", "Theme")}>
-            <Segmented
-              value={theme.mode}
-              onChange={theme.setMode}
-              options={[
-                { value: "light", label: text("Светлая", "Light") },
-                { value: "dark", label: text("Тёмная", "Dark") },
-              ]}
-            />
-          </FormField>
-          <FormField label={text("Цвет акцента", "Accent color")}>
-            <Segmented
-              value={theme.palette}
-              onChange={theme.setPalette}
-              options={[
-                { value: "coral", label: text("Коралловый", "Coral") },
-                { value: "mint", label: text("Мятный", "Mint") },
-              ]}
-            />
-          </FormField>
-          <FormField label={text("Язык интерфейса", "Interface language")}>
-            <Select
-              value={lang}
-              onChange={(v) => setLang(v as "ru" | "en")}
-              ariaLabel={text("Язык интерфейса", "Interface language")}
-              options={[
-                { value: "ru", label: "Русский" },
-                { value: "en", label: "English" },
-              ]}
-            />
-          </FormField>
+  const bytes = new TextEncoder().encode(name).length;
+  const nameError = invalid === "panel.name";
+  return (
+    <section className={s.card} data-general-panel="" data-state={mode} aria-labelledby="general-heading">
+      <header className={s.line}>
+        <h3 id="general-heading"><Globe2 size={19} aria-hidden />{t("Для всей панели", "Panel defaults")}</h3>
+        {canView && <Button type="button" variant="outline" loading={busy === "reading"} disabled={!!busy}
+          leftIcon={<RefreshCw size={15} />} onClick={editor.refresh}>
+          {error === "load" || error === "denied" ? t("Повторить", "Retry") : t("Обновить", "Refresh")}
+        </Button>}
+      </header>
+      {error === "denied" && <p role="alert" className={s.alert}>
+        {t("Нет доступа к общим настройкам панели.", "You do not have access to panel preferences.")}
+      </p>}
+      {error === "load" && <p role="alert" className={s.alert}>
+        {checking ? t("Не удалось проверить результат записи. Повторите загрузку перед сохранением.",
+          "Could not verify the write. Reload settings before saving.")
+          : t("Не удалось загрузить актуальные настройки. Повторите загрузку.",
+            "Could not load current settings. Retry the request.")}
+      </p>}
+      {!saved && !error && <InlineLoader />}
+      {saved && <form className={s.stack} onSubmit={e => { e.preventDefault(); void editor.save(); }}>
+        <div className={s.scope}>
+          <span>{t("Общие для всех проектов", "Shared by all projects")}</span>
+          {!canEdit && <strong>{t("Только просмотр", "Read only")}</strong>}
         </div>
-      </Card>
+        <div className={s.field}>
+          <div className={s.line}>
+            <label htmlFor="panel-name">{labels["panel.name"]}</label>
+            <span className={s.note}>{bytes} / 120 {t("байт", "bytes")}</span>
+          </div>
+          <Input id="panel-name" value={name} autoComplete="off" disabled={blocked("panel.name")}
+            invalid={nameError} aria-describedby={nameError ? "panel-name-error" : undefined}
+            onChange={e => editor.update("panel.name", e.target.value)} />
+          {nameError && <p id="panel-name-error" role="alert" className={s.warning}>
+            {!name.trim() ? t("Введите название панели.", "Enter a panel name.")
+              : t("Сократите название до 120 байт. Буква кириллицы занимает два байта.",
+                "Shorten the name to 120 bytes. Each Cyrillic letter takes two bytes.")}
+          </p>}
+        </div>
+        <div className={s.field}>
+          <span>{labels["panel.language"]}</span>
+          <Select ariaLabel={labels["panel.language"]} value={language}
+            disabled={blocked("panel.language")} onChange={v => editor.update("panel.language", v)}
+            options={languages.some(l => l.value === language) ? languages :
+              [...languages, { value: language, label: language, disabled: true }]} />
+          <p className={s.note}>{t("Используется при первом входе без сохранённого выбора.",
+            "Used on first visit when no language is saved.")}</p>
+        </div>
+        <div className={s.field}>
+          <span>{labels["panel.timezone"]}</span>
+          <Select ariaLabel={labels["panel.timezone"]} value={zone} searchable
+            searchPlaceholder={t("Поиск по городу или региону", "Search by city or region")}
+            options={zoneOptions(zone)} disabled={blocked("panel.timezone")}
+            onChange={v => editor.update("panel.timezone", v)} />
+          {invalid === "panel.timezone" && <p className={s.warning} role="alert">
+            {t("Выберите допустимый часовой пояс.", "Choose a valid time zone.")}
+          </p>}
+        </div>
+        {changed.length > 0 && <div className={s.diff}>
+          <h4>{t("Перед сохранением", "Review changes")}</h4>
+          {conflicts.length > 0 && <p className={s.warning} role="alert">
+            {t("Эти поля изменились в другом окне. Выберите, какие значения сохранить.",
+              "These fields changed in another window. Choose which values to keep.")}
+          </p>}
+          {changed.map(key => <div key={key} className={s.change} data-change={key}
+            data-conflict={conflicts.includes(key) ? key : undefined}>
+            <strong>{labels[key]}</strong>
+            <dl>
+              <dt>{t("На сервере", "On server")}</dt><dd>{display(key, saved[key])}</dd>
+              <dt>{t("Черновик", "Draft")}</dt><dd>{display(key, form[key])}</dd>
+            </dl>
+            {conflicts.includes(key) && <div role="group" aria-label={labels[key]} className={s.actions}>
+              <Button type="button" variant="outline" disabled={locked} onClick={() => editor.resolve(key, true)}>
+                {t("Оставить моё", "Keep mine")}
+              </Button>
+              <Button type="button" variant="outline" disabled={locked} onClick={() => editor.resolve(key, false)}>
+                {t("Принять с сервера", "Use server value")}
+              </Button>
+            </div>}
+          </div>)}
+        </div>}
+        {canEdit && <div className={s.footer}>
+          {checking && !error && <p className={s.note} role="status">
+            {t("Сверяем значения с сервером…", "Checking values with the server…")}
+          </p>}
+          {error === "invalid" && <p role="alert" className={s.alert}>
+            {t("Сервер отклонил изменения. Проверьте введённые значения.", "The server rejected the changes. Check the fields.")}
+          </p>}
+          {state.presentationError && <p role="alert" className={s.alert}>
+            {t("Не удалось применить настройки в этом окне. Нажмите «Обновить».",
+              "Could not apply settings in this window. Select Refresh.")}
+          </p>}
+          <div className={s.line}>
+            {!error && !checking && !conflicts.length && <span className={s.note} role="status">
+              {state.notice ? notices[state.notice] : changed.length
+                ? t("Изменено полей", "Fields changed") + " · " + changed.length
+                : t("Нет изменений", "No changes")}
+            </span>}
+            <div className={s.actions}>
+              {changed.length > 0 && <Button type="button" variant="outline" disabled={locked} onClick={editor.reset}>
+                {t("Сбросить", "Reset")}
+              </Button>}
+              <Button type="submit" disabled={locked || !changed.length || !!conflicts.length || !!invalid}
+                loading={busy === "saving"} leftIcon={<Check size={16}/>}>
+                {busy === "saving" ? t("Сохраняем…", "Saving…") : t("Сохранить", "Save")}
+              </Button>
+            </div>
+          </div>
+        </div>}
+      </form>}
+    </section>
+  );
+}
+
+function BrowserPreferences() {
+  const t = useText();
+  const theme = useAxoTheme();
+  const { lang, setLang } = useI18n();
+  const groups = [
+    { label: t("Тема", "Theme"), choices: [
+      { label: t("Светлая", "Light"), icon: <Sun size={18}/>, selected: theme.mode === "light", choose: () => theme.setMode("light") },
+      { label: t("Тёмная", "Dark"), icon: <Moon size={18}/>, selected: theme.mode === "dark", choose: () => theme.setMode("dark") },
+    ] },
+    { label: t("Цвет акцента", "Accent color"), choices: [
+      { label: t("Коралловый", "Coral"), icon: <i className={s.coral}/>, selected: theme.palette === "coral", choose: () => theme.setPalette("coral") },
+      { label: t("Мятный", "Mint"), icon: <i className={s.mint}/>, selected: theme.palette === "mint", choose: () => theme.setPalette("mint") },
+    ] },
+    { label: t("Язык интерфейса", "Interface language"), choices: [
+      { label: "Русский", icon: null, selected: lang === "ru", choose: () => setLang("ru") },
+      { label: "English", icon: null, selected: lang === "en", choose: () => setLang("en") },
+    ] },
+  ];
+  return <section className={s.card} data-general-browser="" aria-labelledby="browser-heading">
+    <h3 id="browser-heading"><Monitor size={19} aria-hidden />{t("В этом браузере", "This browser")}</h3>
+    <p className={s.scope}>{t("Личные настройки применяются сразу.", "Personal choices apply immediately.")}</p>
+    {groups.map(group => <div key={group.label} className={s.field}>
+      <span>{group.label}</span>
+      <div role="group" aria-label={group.label} className={s.choices}>
+        {group.choices.map(option => <button key={option.label} type="button"
+          aria-pressed={option.selected} onClick={option.choose}>
+          {option.icon && <span aria-hidden>{option.icon}</span>}{option.label}
+        </button>)}
+      </div>
+    </div>)}
+  </section>;
+}
+
+function General({ editor, canView }: { editor: GeneralEditor; canView: boolean }) {
+  const t = useText();
+  const { me } = useSession();
+  return <div className={s.root}>
+    <SectionIntro compact nested art="settings" title={t("Параметры панели", "Panel preferences")}
+      description={t("Общие параметры действуют во всех проектах. Тему, цвет и язык интерфейса каждый выбирает для себя.",
+        "Panel defaults apply across projects. Each operator can choose a theme, accent and language.")} />
+    {me?.is_bootstrap_superuser && <Protection />}
+    <div className={s.columns}>
+      <PanelPreferences editor={editor} canView={canView} />
+      <BrowserPreferences />
     </div>
-  );
-  const [section, setSection] = useState("general");
+  </div>;
+}
+
+function SettingsPage({ canView, canEdit }: { canView: boolean; canEdit: boolean }) {
+  const presentation = usePresentation();
+  const t = useText();
+  const [editor] = useState(() => new GeneralEditor(canView, canEdit, presentation.refresh));
+  const [section, setSection] = useState("");
+  const workspace = presentation.workspace_tools === "enabled";
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("tab") === "updates") setSection("updates");
-  }, []);
-  const title = text("Настройки", "Settings");
-  return presentation.workspace_tools === "enabled" ? (
-    <Operations title={title} general={general} auth={<SignInMethods />} />
-  ) : (
-    <>
-      <PageHeader title={title} />
-      <Tabs label={title} value={section} items={[
-        { value: "general", label: text("Общие", "General") },
-        { value: "updates", label: text("Обновления", "Updates") },
-      ]} onChange={(key: string) => {
-        const url = new URL(location.href);
-        url.searchParams.set("tab", key);
-        history.replaceState(history.state, "", url);
-        setSection(key);
-      }} />
-      {section === "updates" ? <Updates /> : general}
-    </>
-  );
+    if (workspace || presentation.state === "loading") return;
+    const read = () => setSection(new URLSearchParams(location.search).get("tab") === "updates" ? "updates" : "general");
+    read();
+    window.addEventListener("popstate", read);
+    return () => window.removeEventListener("popstate", read);
+  }, [workspace, presentation.state]);
+  const general = <General editor={editor} canView={canView}/>;
+  const title = t("Настройки", "Settings");
+  if (presentation.state === "loading") return <InlineLoader />;
+  if (workspace) return <Operations title={title} general={general} auth={<SignInMethods />} />;
+  return <>
+    <PageHeader title={title}/>
+    <Tabs label={title} value={section} items={[
+      { value: "general", label: t("Общие", "General") },
+      { value: "updates", label: t("Обновления", "Updates") },
+    ]} onChange={(key: string) => {
+      const url = new URL(location.href);
+      url.searchParams.set("tab", key);
+      history.replaceState(history.state, "", url);
+      setSection(key);
+    }}/>
+    {section === "updates" ? <Updates /> : section === "general" && general}
+  </>;
+}
+
+export default function Settings() {
+  const { me, can } = useSession();
+  const canView = can("settings.view"), canEdit = can("settings.manage");
+  return <SettingsPage key={JSON.stringify([me?.id, canView, canEdit])} canView={canView} canEdit={canEdit}/>;
 }

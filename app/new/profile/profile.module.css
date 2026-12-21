@@ -1,0 +1,213 @@
+.root,
+.dialog {
+  color: var(--axo-text);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.root {
+  container: account / inline-size;
+}
+.root :where(div, section, article, form, header, dl, dt, dd, span, h2, h3, ul, li, strong, button, p, a, input, label),
+.dialog :where(div, button, p, input, label, code) {
+  min-width: 0;
+}
+.root,
+.card,
+.stack,
+.dialog,
+.inset,
+.telegram,
+.setup {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--axo-space-4);
+}
+.card,
+.summary {
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-lg);
+  padding: var(--axo-section-gap);
+  box-shadow: var(--axo-shadow-sm);
+}
+.card {
+  container: account-card / inline-size;
+}
+.heading,
+.line,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.line {
+  justify-content: space-between;
+}
+.line > p {
+  flex: 1 1 230px;
+}
+.heading svg {
+  color: var(--axo-accent);
+  flex-shrink: 0;
+}
+.root h2,
+.root h3 {
+  font-size: 18px;
+  font-weight: 620;
+  line-height: 1.3;
+}
+.root h3 {
+  font-size: 16px;
+}
+.panels,
+.summary,
+.sessions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: var(--axo-space-4);
+}
+.summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.summary > div {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.summary > div + div {
+  border-inline-start: 1px solid var(--axo-divider);
+  padding-inline-start: 16px;
+}
+.summary dd {
+  font-size: 16px;
+  font-weight: 570;
+}
+.note,
+.root dt {
+  color: var(--axo-text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.card :is(button, input, a),
+.dialog :is(button, input) {
+  max-width: 100%;
+  height: auto;
+  min-height: 40px;
+  white-space: normal;
+  padding-block: 8px;
+}
+.card :is(button, input, a):focus-visible,
+.dialog :is(button, input):focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+.cta,
+.telegram a {
+  width: fit-content;
+}
+.telegram {
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 16px;
+  gap: 8px;
+}
+.telegram a {
+  color: var(--axo-accent);
+  font-weight: 550;
+}
+.telegram a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.inset,
+.notice,
+.sessions li {
+  background: var(--axo-surface-2);
+  padding: 14px;
+  border-radius: var(--axo-radius-sm);
+  gap: 8px;
+}
+.notice {
+  border-inline-start: 3px solid var(--axo-accent);
+}
+.notice[role="alert"] {
+  border-inline-start-color: var(--axo-status-warn);
+  background: var(--axo-status-warn-soft);
+}
+.sessions {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 12px;
+}
+.sessions li {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  border: 1px solid transparent;
+}
+.sessions li[data-current="true"] {
+  border-color: var(--axo-accent);
+}
+.sessions dl {
+  display: grid;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.sessions dl div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.setup {
+  justify-items: center;
+  gap: 12px;
+}
+.qr {
+  max-width: 100%;
+  padding: 16px;
+  border-radius: var(--axo-radius-sm);
+  background: white;
+}
+.qr svg {
+  display: block;
+  width: 180px;
+  max-width: 100%;
+  height: auto;
+}
+.secret {
+  max-width: 100%;
+  padding: 12px;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+  user-select: all;
+}
+@container account (max-width: 740px) {
+  .panels,
+  .summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .summary > div + div {
+    border-inline-start: 0;
+    padding-inline-start: 0;
+    border-block-start: 1px solid var(--axo-divider);
+    padding-block-start: 12px;
+  }
+}
+@container account-card (max-width: 390px) {
+  .line > button,
+  .actions > button,
+  .cta {
+    width: 100%;
+  }
+}
+@media (max-width: 480px) {
+  .dialog button {
+    width: 100%;
+  }
+}

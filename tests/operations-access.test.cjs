@@ -41,3 +41,12 @@ test('direct links accept existing tab names without exposing inherited keys', (
   assert.equal(settingsTab(null), null);
   assert(!Object.values(access('nodes.view')).some(Boolean));
 });
+
+test('Telegram callback opens sign-in, explicit navigation and unrelated parameters take priority', () => {
+  for (const result of ['linked', 'error']) {
+    assert.equal(settingsTab(null, result), 'auth');
+    assert.equal(settingsTab('general', result), 'general');
+    assert.equal(settingsTab('providers', result), 'probes');
+  }
+  assert.equal(settingsTab(null, 'finish'), null);
+});

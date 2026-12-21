@@ -6,6 +6,7 @@ import { Dialog as Modal } from '@/components/new/dialog';
 import { FormField as Field, Input } from '@/components/new/input';
 import { useSession } from '@/lib/state';
 import { usePresentation } from '@/lib/presentation';
+import { SignInPanel } from './sign-in';
 import { Inspector } from './inspector';
 import { createConnections } from './connections';
 import { createWorkspace } from './tools';
@@ -20,14 +21,13 @@ const controls = {
   Connections: createConnections({ ...fields, Inspector }),
 };
 const Login = createWorkspace({ ...controls, mode: 'login' });
-const Auth = createWorkspace({ ...controls, mode: 'auth' });
 const Backups = createWorkspace({ ...controls, mode: 'backups' });
 
 export function TelegramLogin() {
   return usePresentation().workspace_tools === 'enabled' ? <Login /> : null;
 }
 export function SignInMethods() {
-  return usePresentation().workspace_tools === 'enabled' ? <Auth /> : null;
+  return usePresentation().workspace_tools === 'enabled' ? <SignInPanel /> : null;
 }
 export function ArchivePanel() {
   return usePresentation().workspace_tools === 'enabled' ? <Backups /> : null;

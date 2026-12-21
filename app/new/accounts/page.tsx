@@ -1,512 +1,194 @@
 "use client";
-import { useRef, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+
+import { useEffect, useRef, useState } from "react";
+import { KeyRound, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/new/button";
-import { Card } from "@/components/new/card";
-import { Dialog } from "@/components/new/dialog";
 import { PageHeader } from "@/components/new/feedback";
-import { FormField, Input } from "@/components/new/input";
+import { Input } from "@/components/new/input";
+import { StatusLabel } from "@/components/new/section-nav";
 import { Select } from "@/components/new/select";
-import { ErrorState, InlineLoader } from "@/components/new/state";
-import {
-  WizardDialog,
-  WizardSummary,
-  type WizardStep,
-} from "@/components/new/wizard-dialog";
-import { useToast } from "@/components/new/toast";
-import { PermissionPicker, ProjectPicker } from "@/components/access-fields";
-import { request, type Account, type PermissionGroup } from "@/lib/api";
-import { useResource, useSession, useText } from "@/lib/state";
-type Step = "identity" | "access" | "review";
+import { InlineLoader } from "@/components/new/state";
+import { pollVisible } from "@/components/new/operations/poll.cjs";
+import { request, type Project } from "@/lib/api";
+import { useSession, useText } from "@/lib/state";
+import { directoryController, type Notice, type Phase, type Problem } from "./directory";
+import { AccountEditor, accessText, statusText } from "./editor";
+import { matching, protectedAccess, sameActor, statuses, type Actor, type Directory, type Intent } from "./model";
+import s from "./accounts.module.css";
+
 export default function Accounts() {
-  const text = useText(),
-    session = useSession(),
-    toast = useToast(),
-    writing = useRef(false);
-  const resource = useResource<{ accounts: Account[] }>(
-      session.can("accounts.manage") ? "auth/accounts" : null,
-    ),
-    registry = useResource<{ groups: PermissionGroup[] }>("auth/permissions");
-  const [open, setOpen] = useState(false),
-    [edit, setEdit] = useState<Account | null>(null),
-    [remove, setRemove] = useState<Account | null>(null),
-    [step, setStep] = useState<Step>("identity"),
-    [username, setUsername] = useState(""),
-    [display, setDisplay] = useState(""),
-    [password, setPassword] = useState(""),
-    [permissions, setPermissions] = useState<string[]>([]),
-    [projects, setProjects] = useState<string[]>([]),
-    [status, setStatus] = useState("active"),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  const protectedAccess = Boolean(
-    edit && (edit.id === session.me?.id || edit.is_bootstrap_superuser),
-  );
-  const canClearProjects = Boolean(edit && session.me?.is_bootstrap_superuser);
-  const grantProjects = session.me?.is_bootstrap_superuser
-    ? session.projects
-    : session.projects.filter((p) => p.id === session.project?.id);
-  const steps: WizardStep<Step>[] = [
-    {
-      id: "identity",
-      label: text("Пользователь", "User"),
-      heading: text("Кого добавляем в команду?", "Who is joining the team?"),
-      hint: text(
-        "Укажите имя и данные для входа.",
-        "Enter their name and sign-in credentials.",
-      ),
-    },
-    {
-      id: "access",
-      label: text("Доступ", "Access"),
-      heading: text("К чему нужен доступ?", "What access do they need?"),
-      hint: text(
-        "Выберите проекты и права. Изменения вступят в силу сразу.",
-        "Choose projects and permissions. Changes take effect immediately.",
-      ),
-    },
-    {
-      id: "review",
-      label: text("Проверка", "Review"),
-      heading: text("Всё верно?", "Is everything correct?"),
-      hint: text(
-        "Проверьте аккаунт и доступ перед созданием.",
-        "Review the account and access before creation.",
-      ),
-    },
-  ];
-  function begin(a?: Account) {
-    setUsername(a?.username || "");
-    setDisplay(a?.display_name || "");
-    setPassword("");
-    setPermissions(a?.permissions || []);
-    setProjects(
-      a?.project_ids || (session.project ? [session.project.id] : []),
-    );
-    setStatus(a?.status || "active");
-    setStep("identity");
-    setError("");
-    if (a) setEdit(a);
-    else setOpen(true);
+  const session = useSession(), t = useText();
+  if (!session.me || !session.can("accounts.manage") || (!session.me.is_bootstrap_superuser && !session.project)) {
+    return <section className={s.panel} data-accounts="denied" role="alert">
+      {t("Нет доступа к управлению пользователями.", "No access to user management.")}
+    </section>;
   }
-  function validateIdentity() {
-    const bytes = new TextEncoder().encode(password).length;
-    if (!username.trim() || bytes < 8 || bytes > 72) {
-      setError(
-        text(
-          "Укажите логин и пароль от 8 до 72 байт",
-          "Enter a username and a password of 8 to 72 bytes",
-        ),
-      );
-      return false;
-    }
-    return true;
-  }
-  async function save() {
-    if (writing.current) return;
-    if (!edit && !validateIdentity()) return;
-    if (!protectedAccess && (!permissions.length || (!projects.length && !canClearProjects))) {
-      setError(
-        text(
-          "Выберите хотя бы один проект и одно право",
-          "Choose at least one project and permission",
-        ),
-      );
-      return;
-    }
-    writing.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      await request(edit ? `auth/accounts/${edit.id}` : "auth/accounts", {
-        method: edit ? "PATCH" : "POST",
-        body: edit
-          ? {
-              display_name: display,
-              ...(!protectedAccess
-                ? { permissions, project_ids: projects, status }
-                : {}),
-            }
-          : {
-              username: username.trim(),
-              display_name: display,
-              password,
-              permissions,
-              project_ids: projects,
-            },
-      });
-      setOpen(false);
-      setEdit(null);
-      setPassword("");
-      resource.refresh();
-      toast.success(text("Пользователь сохранён", "User saved"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      writing.current = false;
-      setBusy(false);
-    }
-  }
-  function next() {
-    setError("");
-    if (step === "identity") {
-      if (validateIdentity()) setStep("access");
-    } else if (step === "access") {
-      if ((!projects.length && !canClearProjects) || !permissions.length) {
-        setError(
-          text("Выберите проект и права", "Choose projects and permissions"),
-        );
-        return;
-      }
-      setStep("review");
-    } else void save();
-  }
-  async function destroy() {
-    if (!remove || writing.current) return;
-    writing.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      await request(`auth/accounts/${remove.id}`, { method: "DELETE" });
-      setRemove(null);
-      resource.refresh();
-      toast.success(text("Пользователь удалён", "User deleted"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      writing.current = false;
-      setBusy(false);
-    }
-  }
-  const access = (
-    <div className="space-y-6">
-      <ProjectPicker
-        projects={grantProjects}
-        value={projects}
-        onChange={setProjects}
-        disabled={busy || protectedAccess}
-      />
-      <PermissionPicker
-        value={permissions}
-        onChange={setPermissions}
-        groups={registry.data?.groups || []}
-        disabled={busy || protectedAccess}
-      />
-      {registry.error && (
-        <ErrorState message={registry.error} onRetry={registry.refresh} />
-      )}
-    </div>
-  );
-  const errorView = error && (
-    <p role="alert" className="mt-4 text-sm text-[var(--axo-status-crit)]">
-      {error}
-    </p>
-  );
+  return <Users key={session.scope} actor={session.me} project={session.project?.id || ""} projects={session.projects} />;
+}
+
+function Users({ actor, project, projects }: { actor: Actor; project: string; projects: Project[] }) {
+  const t = useText();
+  const controller = useRef<ReturnType<typeof directoryController> | null>(null);
+  const [data, setData] = useState<Directory>();
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [problem, setProblem] = useState<Problem>();
+  const [notice, setNotice] = useState<Notice>();
+  const [state, setState] = useState<"loading" | "ready" | "denied" | "stale">("loading");
+  const [editor, open] = useState<{ intent: Intent; actor: Actor }>();
+  const [query, search] = useState(""), [status, filter] = useState(""), [scope, select] = useState("");
+  const owner = actor.is_bootstrap_superuser;
+  useEffect(() => {
+    const current = directoryController(request, actor, project, {
+      activity: setPhase,
+      loaded(next) {
+        setData(next);
+        setState("ready");
+        open(old => old && sameActor(old.actor, next.actor) ? old : undefined);
+      },
+      failed(value) {
+        setState(value);
+        if (value === "denied") {
+          setData(undefined);
+          open(undefined);
+          setProblem(undefined);
+          setNotice(undefined);
+          search("");
+          filter("");
+          select("");
+        }
+      },
+      problem: setProblem,
+      finish(message) { setNotice(message); open(undefined); setProblem(undefined); },
+    });
+    controller.current = current;
+    const stop = pollVisible(current.refresh, 30000);
+    return () => { stop(); current.close(); controller.current = null; };
+  }, [actor, project]);
+
+  const accounts = data?.accounts || [];
+  const visible = matching(accounts, query, status, scope, projects);
+  const names = new Map(projects.map(p => [p.id, p.name]));
+  const labels = statusText(t);
+  const stateLabel = (key: string) => labels[key as keyof typeof labels];
+  const notices: Record<Notice, string> = {
+    saved: t("Пользователь сохранён.", "User saved."),
+    deleted: t("Пользователь удалён.", "User deleted."),
+    uncertain: t("Панель не подтвердила запись. Проверьте обновлённый список перед повтором.",
+      "The panel did not confirm the change. Check the refreshed list before trying again."),
+    unavailable: t("Аккаунт недоступен. Общими аккаунтами управляет владелец панели.",
+      "Account unavailable. Shared accounts are managed by the panel owner."),
+    accessChanged: t("Ваши права изменились. Откройте редактор заново.", "Your permissions changed. Reopen the editor."),
+  };
+  const locked = state !== "ready" || phase === "write";
+  const refresh = () => controller.current?.refresh();
+  const begin = (intent: Intent) => {
+    if (!data || locked) return;
+    setProblem(undefined);
+    setNotice(undefined);
+    open({ intent, actor: data.actor });
+  };
+  const clear = () => { search(""); filter(""); select(""); };
+  const signal = notice === "saved" || notice === "deleted";
+  const allowedProjects = owner ? projects : projects.filter(p => p.id === project);
   return (
-    <>
-      <PageHeader art="people"
-        title={text("Пользователи", "Users")}
-        description={text(
-          "Аккаунты команды, проекты и права доступа",
-          "Team accounts, projects and permissions",
+    <div className={s.page} data-accounts={state}>
+      <PageHeader art="people" title={t("Пользователи", "Users")}
+        description={owner ? t("Учётные записи команды во всех проектах.", "Team accounts across all projects.")
+          : t("Пользователи выбранного проекта.", "Users in the selected project.")}
+        actions={data && <Button data-action="add" leftIcon={<Plus size={17} />} disabled={locked || !allowedProjects.length}
+          onClick={() => begin({ kind: "create" })}>{t("Добавить пользователя", "Add user")}</Button>} />
+      <div className={s.stack}>
+        {state === "loading" && <InlineLoader />}
+        {notice && <p className={s.notice} role={signal ? "status" : "alert"}>{notices[notice]}</p>}
+        {(state === "denied" || state === "stale") && (
+          <section className={s.notice} role="alert">
+            <span>{state === "denied" ? t("Нет доступа к пользователям. Проверьте текущий проект и права.",
+              "User access denied. Check the current project and permissions.") :
+              t("Не удалось обновить список и права. Изменения временно недоступны.",
+                "Could not refresh users and permissions. Editing is temporarily unavailable.")}</span>
+            <Button variant="outline" onClick={refresh} disabled={phase !== "idle"}>{t("Повторить", "Retry")}</Button>
+          </section>
         )}
-        actions={
-          session.can("accounts.manage") && (
-            <Button
-              leftIcon={<Plus size={17} />}
-              disabled={!session.projects.length || registry.loading}
-              onClick={() => begin()}
-            >
-              {text("Добавить пользователя", "Add user")}
-            </Button>
-          )
-        }
-      />
-      {!session.can("accounts.manage") ? (
-        <Card>
-          {text(
-            "Нет доступа к управлению пользователями",
-            "No access to user management",
-          )}
-        </Card>
-      ) : resource.loading ? (
-        <InlineLoader />
-      ) : resource.error ? (
-        <ErrorState message={resource.error} onRetry={resource.refresh} />
-      ) : (
-        <Card padding="none" className="overflow-x-auto">
-          <table className="core-table">
-            <thead>
-              <tr>
-                <th>{text("Пользователь", "User")}</th>
-                <th>{text("Статус", "Status")}</th>
-                <th>{text("Проекты", "Projects")}</th>
-                <th>
-                  <span className="sr-only">{text("Действия", "Actions")}</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {resource.data?.accounts.map((a) => (
-                <tr key={a.id}>
-                  <td>
-                    <div className="font-medium">
-                      {a.display_name || a.username}
-                    </div>
-                    <div className="mt-1 text-xs text-[var(--axo-text-muted)]">
-                      {a.username}
-                      {a.is_bootstrap_superuser &&
-                        ` · ${text("Владелец", "Owner")}`}
-                    </div>
-                  </td>
-                  <td>
-                    {a.status === "active"
-                      ? text("Активен", "Active")
-                      : a.status === "disabled"
-                        ? text("Отключён", "Disabled")
-                        : text("Приглашён", "Invited")}
-                  </td>
-                  <td>
-                    {a.is_bootstrap_superuser
-                      ? text("Все проекты", "All projects")
-                      : (a.project_ids || [])
-                          .map(
-                            (id) =>
-                              session.projects.find((p) => p.id === id)?.name ||
-                              id,
-                          )
-                          .join(", ")}
-                  </td>
-                  <td>
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={text(
-                          "Редактировать пользователя",
-                          "Edit user",
-                        )}
-                        onClick={() => begin(a)}
-                      >
-                        <Pencil size={16} />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={text("Удалить пользователя", "Delete user")}
-                        disabled={
-                          a.is_bootstrap_superuser || a.id === session.me?.id
-                        }
-                        onClick={() => {
-                          setError("");
-                          setRemove(a);
-                        }}
-                      >
-                        <Trash2 size={16} />
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {!resource.data?.accounts.length && (
-                <tr>
-                  <td colSpan={4}>
-                    {text(
-                      "Нет пользователей в выбранном проекте",
-                      "No users in the selected project",
-                    )}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </Card>
-      )}
-      {open && (
-        <WizardDialog
-          title={text("Новый пользователь", "New user")}
-          steps={steps}
-          step={step}
-          onStep={setStep}
-          onClose={() => {
-            if (!writing.current) {
-              setOpen(false);
-              setPassword("");
-            }
-          }}
-          busy={busy}
-          footer={
-            <>
-              <Button
-                variant="ghost"
-                disabled={busy || step === "identity"}
-                onClick={() =>
-                  setStep(step === "review" ? "access" : "identity")
-                }
-              >
-                {text("Назад", "Back")}
-              </Button>
-              <Button
-                loading={busy}
-                disabled={registry.loading || Boolean(registry.error)}
-                onClick={next}
-              >
-                {step === "review"
-                  ? text("Создать пользователя", "Create user")
-                  : text("Продолжить", "Continue")}
-              </Button>
-            </>
-          }
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              next();
-            }}
-          >
-            {step === "identity" && (
-              <div className="space-y-4">
-                <FormField label={text("Имя", "Name")} htmlFor="new-user-name">
-                  <Input
-                    id="new-user-name"
-                    value={display}
-                    onChange={(e) => setDisplay(e.target.value)}
-                    disabled={busy}
-                  />
-                </FormField>
-                <FormField
-                  label={text("Логин", "Username")}
-                  htmlFor="new-user-login"
-                >
-                  <Input
-                    id="new-user-login"
-                    autoComplete="off"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    disabled={busy}
-                  />
-                </FormField>
-                <FormField
-                  label={text("Пароль", "Password")}
-                  htmlFor="new-user-password"
-                >
-                  <Input
-                    id="new-user-password"
-                    type="password"
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    disabled={busy}
-                  />
-                </FormField>
+        {data && <>
+          <dl className={s.summary}>
+            <div><dt>{t("Всего", "Total")}</dt><dd>{accounts.length}</dd></div>
+            {statuses.map(key => <div key={key} data-status={key}>
+              <dt>{key === "active" ? t("Активны", "Active") :
+                key === "invited" ? t("Приглашены", "Invited") : t("Отключены", "Disabled")}</dt>
+              <dd>{accounts.filter(a => a.status === key).length}</dd>
+            </div>)}
+          </dl>
+          <section className={s.panel}>
+            <div className={s.toolbar}>
+              <Input type="search" data-account-search="" value={query} onChange={e => search(e.target.value)}
+                leftIcon={<Search size={16} aria-hidden />}
+                aria-label={t("Поиск пользователей по имени, логину, проекту или праву", "Search users by name, login, project or permission")}
+                placeholder={t("Поиск по команде", "Search accounts")} />
+              <div className={s.controls}>
+                <Select ariaLabel={t("Статус", "Status")} value={status} onChange={filter}
+                  options={[{ value: "", label: t("Все статусы", "All statuses") },
+                    ...statuses.map(k => ({ value: k, label: labels[k] }))]} />
+                {owner && <Select ariaLabel={t("Проект", "Project")} value={scope} onChange={select}
+                  options={[{ value: "", label: t("Все проекты", "All projects") },
+                    { value: "unassigned", label: t("Без проекта", "Unassigned") },
+                    ...projects.map(p => ({ value: "id:" + p.id, label: p.name }))]} />}
               </div>
-            )}
-            {step === "access" && access}
-            {step === "review" && (
-              <WizardSummary
-                rows={[
-                  {
-                    id: "user",
-                    label: text("Пользователь", "User"),
-                    value: display || username,
-                  },
-                  {
-                    id: "projects",
-                    label: text("Проекты", "Projects"),
-                    value: projects
-                      .map(
-                        (id) =>
-                          session.projects.find((p) => p.id === id)?.name || id,
-                      )
-                      .join(", "),
-                  },
-                  {
-                    id: "permissions",
-                    label: text("Права", "Permissions"),
-                    value: permissions.includes("*")
-                      ? text(
-                          "Полный доступ в назначенных проектах",
-                          "Full access in assigned projects",
-                        )
-                      : permissions.join(", "),
-                  },
-                ]}
-              />
-            )}
-            <button
-              type="submit"
-              className="sr-only"
-              tabIndex={-1}
-              aria-hidden
-              disabled={busy}
-            />
-          </form>
-          {errorView}
-        </WizardDialog>
-      )}
-      <Dialog
-        open={Boolean(edit)}
-        title={text("Настройки пользователя", "User settings")}
-        onClose={() => {
-          if (!writing.current) setEdit(null);
-        }}
-        size="lg"
-        footer={
-          <Button loading={busy} onClick={save}>
-            {text("Сохранить", "Save")}
-          </Button>
-        }
-      >
-        <div className="space-y-5">
-          <FormField label={text("Имя", "Name")} htmlFor="edit-user-name">
-            <Input
-              id="edit-user-name"
-              value={display}
-              onChange={(e) => setDisplay(e.target.value)}
-              disabled={busy}
-            />
-          </FormField>
-          <FormField label={text("Статус", "Status")}>
-            <Select
-              value={status}
-              onChange={setStatus}
-              ariaLabel={text("Статус пользователя", "User status")}
-              disabled={busy || protectedAccess}
-              options={[
-                { value: "active", label: text("Активен", "Active") },
-                { value: "invited", label: text("Приглашён", "Invited") },
-                { value: "disabled", label: text("Отключён", "Disabled") },
-              ]}
-            />
-          </FormField>
-          {access}
-          {errorView}
-        </div>
-      </Dialog>
-      <Dialog
-        open={Boolean(remove)}
-        title={text("Удалить пользователя?", "Delete this user?")}
-        onClose={() => {
-          if (!writing.current) setRemove(null);
-        }}
-        footer={
-          <>
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => setRemove(null)}
-            >
-              {text("Отмена", "Cancel")}
-            </Button>
-            <Button variant="danger" loading={busy} onClick={destroy}>
-              {text("Удалить", "Delete")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm">{remove?.display_name || remove?.username}</p>
-        {errorView}
-      </Dialog>
-    </>
+            </div>
+            <div className={s.line}>
+              <h2>{t("Команда", "Team")} · {visible.length}</h2>
+              <div className={s.actions}>
+                {(query || status || scope) && <Button variant="ghost" onClick={clear}>{t("Сбросить", "Clear")}</Button>}
+                <Button variant="outline" data-action="refresh" leftIcon={<RefreshCw size={15} />}
+                  onClick={refresh} disabled={phase !== "idle"}>{t("Обновить", "Refresh")}</Button>
+              </div>
+            </div>
+            {!visible.length && <p className={s.note}>{accounts.length
+              ? t("Пользователей с такими параметрами нет.", "No users match these filters.")
+              : t("В списке пока нет пользователей.", "No users yet.")}</p>}
+            {visible.map(a => <article key={a.id} className={s.row} data-account-id={a.id}>
+              <div className={s.person}>
+                <span className={s.avatar} aria-hidden>{a.is_bootstrap_superuser ? <ShieldCheck size={20} /> :
+                  Array.from(a.display_name || a.username)[0]?.toUpperCase()}</span>
+                <div className={s.details}>
+                  <h3>{a.display_name || a.username}</h3>
+                  <span className={s.note}>@{a.username}{a.id === actor.id && t(" · Вы", " · You")}</span>
+                  <StatusLabel tone={a.status === "active" ? "ok" : a.status === "invited" ? "warn" : "idle"}>
+                    {stateLabel(a.status)}
+                  </StatusLabel>
+                </div>
+              </div>
+              <div className={s.details}>
+                <p className={s.note}>{t("Проекты", "Projects")}</p>
+                <div className={s.tags}>{a.is_bootstrap_superuser ? t("Все проекты", "All projects")
+                  : a.project_ids.length ? a.project_ids.map(id => <span key={id}>{names.get(id) || id}</span>)
+                    : t("Без проекта", "Unassigned")}</div>
+              </div>
+              <div className={s.details}>
+                <p className={s.note}>{t("Доступ", "Access")}</p>
+                <details>
+                  <summary>{a.is_bootstrap_superuser ? t("Владелец панели", "Panel owner") : accessText(a.permissions, t)}</summary>
+                  <div className={s.tags}>{a.permissions.map(p => <span key={p}>{p}</span>)}</div>
+                </details>
+                {a.auth_methods && typeof a.auth_methods.totp === "boolean" &&
+                  <span className={s.method}><KeyRound size={14} aria-hidden />{a.auth_methods.totp
+                    ? t("2FA включена", "2FA on") : t("2FA выключена", "2FA off")}</span>}
+              </div>
+              <div className={s.actions}>
+                <Button variant="outline" data-action="edit" leftIcon={<Pencil size={15} />}
+                  aria-label={t("Изменить ", "Edit ") + a.username} disabled={locked}
+                  onClick={() => begin({ kind: "edit", row: a })}>{t("Изменить", "Edit")}</Button>
+                {!protectedAccess(a, data.actor) && <Button variant="ghost" data-action="delete"
+                  aria-label={t("Удалить ", "Delete ") + a.username} disabled={locked}
+                  onClick={() => begin({ kind: "delete", row: a })}><Trash2 size={17} aria-hidden /></Button>}
+              </div>
+            </article>)}
+          </section>
+        </>}
+      </div>
+      {data && editor && <AccountEditor {...editor} directory={data} project={project} projects={allowedProjects}
+        busy={phase === "write"} reading={phase === "read"} stale={state !== "ready"}
+        error={problem} reset={() => setProblem(undefined)} close={() => open(undefined)}
+        refresh={refresh} save={input => controller.current?.save(input)} />}
+    </div>
   );
 }
