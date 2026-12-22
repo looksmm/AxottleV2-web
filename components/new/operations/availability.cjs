@@ -89,6 +89,22 @@ function activeAlarms(n, view) {
   });
 }
 
+// A peer is the origin of the HTTPS check. Group by origin ID, never by
+// display name or geography. The target may be reachable from other origins.
+function failedOrigins(n, view) {
+  const recovering = new Set(array(n.recovering_sources));
+  return new Set(
+    activeAlarms(n, view).filter(
+      (key) =>
+        sourceGroup(key) === 'peers' &&
+        !recovering.has(key) &&
+        (!n.sources || availabilityReadingState(n, key, view) === 'incident') &&
+        Object.hasOwn(view.names || {}, key) &&
+        text(view.names[key]),
+    ),
+  );
+}
+
 function sourceLifetime(n, key, view) {
   const ttl = view.source_ttl?.[sourceGroup(key)];
   // SDK ttl compares integral Unix seconds. Independent readings have an
@@ -223,7 +239,14 @@ function useReport(React, api, project, id, forget) {
             : lifetime;
         if (aged || !Number.isFinite(deadline) || expired('node:' + n.id, Math.min(lifetime, deadline)))
           return { ...n, stale: true };
-        if (!id) return n;
+        if (!id) {
+          if (!n.path_counts) return n;
+          const until = Date.parse(text(n.path_counts.expires_at));
+          const limit = until - Math.min(serverTime, Date.parse(n.updated_at)) - 1;
+          return Number.isFinite(limit) && !expired('node:' + n.id, Math.min(lifetime, limit))
+            ? n
+            : { ...n, path_counts: null };
+        }
         const sources = { ...n.sources };
         if (independent(n) && text(sources.core?.revision).startsWith('relay:')) delete sources.core;
         for (const [k, v] of Object.entries(sources)) {
@@ -448,8 +471,16 @@ function outcome(v) {
 }
 
 function Availability({
-  React, api, SectionIntro, Button, project, lang, id = '', canViewHealth = true,
-  NotificationMutes, canManageMutes = false,
+  React,
+  api,
+  SectionIntro,
+  Button,
+  project,
+  lang,
+  id = '',
+  canViewHealth = true,
+  NotificationMutes,
+  canManageMutes = false,
 }) {
   const h = React.createElement;
   const ru = (lang || document.documentElement.lang || navigator.language).toLowerCase().startsWith('ru');
@@ -467,6 +498,8 @@ function Availability({
     filter = '',
     order = '',
     scope = '',
+    origin = '',
+    expandOrigins = false,
     sourceFilter = '',
     resultFilter = '',
     nodeLimit = limits.nodes,
@@ -478,7 +511,11 @@ function Availability({
     setCriteria((previous) => ({
       ...(previous?.owner === owner ? previous : {}),
       owner,
-      ...(('query' in patch || 'filter' in patch || 'scope' in patch || 'order' in patch) && {
+      ...(('query' in patch ||
+        'filter' in patch ||
+        'scope' in patch ||
+        'order' in patch ||
+        'origin' in patch) && {
         nodeLimit: limits.nodes,
       }),
       ...(('sourceFilter' in patch || 'resultFilter' in patch) && { historyLimit: limits.history }),
@@ -623,7 +660,20 @@ function Availability({
       seconds(n.signal?.since) &&
         n.signal.since <= Date.parse(view.now) / 1000 + 60 &&
         note(t('С ', 'Since '), stamp(n.signal.since)),
-      main.length > 0 && h('strong', { className: 'av-alarm' }, summary(main)),
+      main.length > 0 &&
+        h(
+          'strong',
+          { className: 'av-alarm' },
+          !id && main.some((key) => sourceGroup(key) === 'peers')
+            ? [
+                summary(main.filter((key) => sourceGroup(key) !== 'peers')),
+                t('HTTPS с нод · ', 'HTTPS from peers · ') +
+                  summary(main.filter((key) => sourceGroup(key) === 'peers')),
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : summary(main),
+        ),
       recovering.length > 0 && chip('recovering', labels.recovering + ' · ' + summary(recovering)),
     );
   };
@@ -655,12 +705,18 @@ function Availability({
       paused: labels.paused,
     };
     const counts = Object.fromEntries(Object.keys(categories).map((k) => [k, 0]));
+    const origins = new Map();
     const needle = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = [];
     for (const n of nodes) {
       const state = status(n, view);
       const group = state === 'stale' ? 'unknown' : state === 'recovering' ? 'incident' : state;
       counts[group]++;
+      const failures = state === 'incident' ? failedOrigins(n, view) : null;
+      if (failures) {
+        for (const key of failures) origins.set(key, (origins.get(key) || 0) + 1);
+      }
+      if (origin && !failures?.has(origin)) continue;
       if (filter && group !== filter) continue;
       const alarms = group === 'incident' ? incidentKeys(n) : [];
       const agent = agentState(n, view);
@@ -702,6 +758,35 @@ function Availability({
     const visible = matches.slice(0, nodeLimit);
     const countLabel =
       visible.length < matches.length ? visible.length + ' / ' + matches.length : matches.length;
+    const common = [...origins]
+      .filter(([key, total]) => total >= 2 || key === origin)
+      .sort(
+        ([a, x], [b, y]) =>
+          y - x || label(a).localeCompare(label(b), lang, { numeric: true }) || a.localeCompare(b),
+      );
+    const displayed = expandOrigins ? common : common.filter(([key], i) => i < 3 || key === origin);
+    const pathResults = (n) => {
+      const totals = n.path_counts;
+      if (!totals || n.stale || paused(n, view)) return null;
+      const rows = [
+        [label('core', n), view.https && n.supported && totals.core],
+        [t('HTTPS с нод', 'Peer HTTPS'), view.peers && !relay(n) && n.supported && totals.peers],
+        ['Xray', totals.xray],
+      ].filter(([, value]) => ratio(value));
+      if (!rows.length) return null;
+      return h(
+        'div',
+        { className: 'av-outcomes' },
+        note(t('Прошли проверки', 'Checks passed')),
+        h(
+          'dl',
+          null,
+          rows.map(([title, value]) =>
+            metric(title, title, h('span', { 'data-partial': value.ok < value.total }, countText(value))),
+          ),
+        ),
+      );
+    };
     return root(
       h(SectionIntro, {
         compact: true,
@@ -750,6 +835,50 @@ function Availability({
           metric('peers', t('HTTPS между нодами', 'Peer HTTPS'), on(view.peers)),
           metric('pair', t('Парная проверка TLS', 'Paired TLS check'), on(view.https && view.pair)),
         ),
+        (common.length > 0 || !!origin) &&
+          h(
+            'section',
+            { className: 'av-origins' },
+            h('h3', null, t('Сбои HTTPS по источникам', 'HTTPS failures by origin')),
+            note(
+              t(
+                'Выберите источник, чтобы увидеть ноды, с которыми он не смог связаться. С других нод доступ может работать.',
+                'Select an origin to see which nodes it could not reach. Other nodes may still have access.',
+              ),
+            ),
+            h(
+              'div',
+              { className: 'av-origin-list' },
+              displayed.map(([key, total]) =>
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    key,
+                    'data-origin': key,
+                    'aria-pressed': origin === key,
+                    onClick: () =>
+                      change({ origin: origin === key ? '' : key, filter: '', query: '', scope: '' }),
+                  },
+                  h('strong', null, label(key)),
+                  h('span', null, t('Целей · ', 'Targets · ') + total),
+                ),
+              ),
+            ),
+            (expandOrigins || displayed.length < common.length) &&
+              button(
+                expandOrigins
+                  ? t('Свернуть', 'Collapse')
+                  : t('Все источники · ', 'All origins · ') + common.length,
+                () => change({ expandOrigins: !expandOrigins }),
+              ),
+            !!origin &&
+              !origins.has(origin) &&
+              line(
+                note(t('Нет текущих сбоев из выбранной ноды.', 'No current failures from this origin.')),
+                button(t('Все источники', 'All origins'), () => change({ origin: '' })),
+              ),
+          ),
         !nodes.length
           ? h(
               'div',
@@ -812,7 +941,7 @@ function Availability({
         nodes.length > 0 &&
           line(
             h('span', { role: 'status' }, t('Показано · ', 'Showing · ') + countLabel),
-            filter || query || scope || order
+            filter || query || scope || order || origin
               ? button(t('Сбросить', 'Clear'), () => setCriteria(null))
               : note(t('Автообновление каждые 30 с', 'Refreshes every 30 s')),
           ),
@@ -839,7 +968,14 @@ function Availability({
                 line(h('h3', null, n.name || n.id), chip(state, labels[state])),
                 note(identity(n) || n.id),
               ),
-              h('div', { className: 'av-reason' }, signalDetail(n, state), why && note(why), agentStatus(n)),
+              h(
+                'div',
+                { className: 'av-reason' },
+                signalDetail(n, state),
+                why && note(why),
+                pathResults(n),
+                agentStatus(n),
+              ),
               line(
                 note(t('Сводка · ', 'Summary · '), stamp(n.updated_at)),
                 h(
@@ -850,14 +986,15 @@ function Availability({
                   },
                   t('Проверки и история', 'Checks and history'),
                 ),
-                NotificationMutes && h(
-                  'a',
-                  {
-                    href: '/new/nodes/' + encodeURIComponent(n.id) + '?tab=monitoring#telegram-pauses',
-                    'aria-label': t('Паузы Telegram · ', 'Telegram pauses · ') + (n.name || n.id),
-                  },
-                  t('Паузы Telegram', 'Telegram pauses'),
-                ),
+                NotificationMutes &&
+                  h(
+                    'a',
+                    {
+                      href: '/new/nodes/' + encodeURIComponent(n.id) + '?tab=monitoring#telegram-pauses',
+                      'aria-label': t('Паузы Telegram · ', 'Telegram pauses · ') + (n.name || n.id),
+                    },
+                    t('Паузы Telegram', 'Telegram pauses'),
+                  ),
               ),
             );
           }),
@@ -1188,10 +1325,16 @@ function Availability({
         h('p', { role: 'alert' }, t('Не удалось скачать отчёт.', 'Could not download the report.')),
       h('div', { className: 'av-sources' }, source('core'), source('xray')),
     ),
-    NotificationMutes && h(NotificationMutes, {
-      key: JSON.stringify([project, id, canManageMutes]),
-      api, project, id, name: n.name || id, ru, manage: canManageMutes,
-    }),
+    NotificationMutes &&
+      h(NotificationMutes, {
+        key: JSON.stringify([project, id, canManageMutes]),
+        api,
+        project,
+        id,
+        name: n.name || id,
+        ru,
+        manage: canManageMutes,
+      }),
     peers,
     h(
       'section',

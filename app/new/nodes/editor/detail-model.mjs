@@ -280,33 +280,37 @@ export function diagnosis(n, rows, t = ru, healthError = false) {
   const primary = failed[0],
     issue = n.notices[0] || n.agent;
   if (primary) {
-    const reasons = failed
-      .slice(1)
-      .map((r) =>
-        r.source === 'xray'
-          ? t('Проверки Xray прошли ', 'Xray checks passed · ') + r.label
-          : r.name === 'Remnawave'
-            ? t('Нет связи с Remnawave', 'Remnawave disconnected')
-            : r.name + ' · ' + r.label,
+    let title = primary.name + ' ' + primary.label.toLowerCase();
+    const reasons = [];
+    if (primary.tab === 'agent') {
+      title = t('Нет связи с агентом Axottle', 'Axottle agent offline');
+      reasons.push(
+        t(
+          'Панель не получает свежих отчётов. Проверьте службу агента и связь с панелью',
+          'No recent reports. Check the agent service and its connection to the panel',
+        ),
       );
-    if (primary.name === 'Remnanode' && failed.some((r) => r.source === 'xray')) {
-      const probe = failed.find((r) => r.source === 'xray');
-      return {
-        tone: 'bad',
-        title: 'Remnanode ' + primary.label.toLowerCase(),
-        body:
-          t('Успешных проверок Xray — ', 'Xray checks passed · ') +
-          probe.label +
-          '.' +
-          (n.agent.tone === 'good' ? t(' Агент на связи.', ' Agent online.') : ''),
-        tab: primary.tab,
-      };
     }
-    if (n.agent.tone === 'good') reasons.push(t('Агент на связи', 'Agent online'));
+    if (primary.source === 'xray')
+      reasons.push(t('Как минимум один запрос через Xray не прошёл', 'One or more requests through Xray failed'));
+    if (primary.source === 'core') {
+      title = primary.name + ' · ' + primary.label;
+      reasons.push(t('Проверьте цель HTTPS и сертификат', 'Check the HTTPS target and certificate'));
+    }
+    for (const r of rows) {
+      if (r === primary) continue;
+      if (r.source === 'xray' && (r.state === 'ok' || r.state === 'incident'))
+        reasons.push(t('Успешных проверок Xray · ', 'Xray checks passed · ') + r.label);
+      else if (r.tone === 'bad' || (r.source === 'core' && r.state === 'ok'))
+        reasons.push(r.name + ' · ' + r.label);
+    }
+    if (!n.agentless && n.agent.tone === 'good') reasons.push(t('Агент на связи', 'Agent online'));
     return {
       tone: 'bad',
-      title: primary.name + ' ' + primary.label.toLowerCase(),
-      body: reasons.join('. ') || t('Проверьте результаты последнего опроса.', 'Check the latest results.'),
+      title,
+      body: reasons.length
+        ? reasons.join('. ') + '.'
+        : t('Проверьте результаты последнего опроса.', 'Check the latest results.'),
       tab: primary.tab,
     };
   }

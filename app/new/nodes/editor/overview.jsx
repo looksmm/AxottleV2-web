@@ -150,12 +150,28 @@ function Notice({ n, rows, go, items, healthError }) {
   const { tone, title, body, tab } = diagnosis(n, rows, t, healthError);
   const Icon = tone === 'good' ? CircleCheck : ['muted', 'idle'].includes(tone) ? Info : CircleAlert;
   const action = items.find(([k]) => k === tab);
+  const notice = useRef(null);
+  const fromFlow = typeof window !== 'undefined' && window.location.hash === '#flow-checks';
+  // The card mounts after the directory response, too late for native fragment scrolling.
+  useEffect(() => {
+    if (!fromFlow) return;
+    notice.current?.focus({ preventScroll: true });
+    notice.current?.scrollIntoView({ block: 'center' });
+  }, [n.id, fromFlow]);
   return (
-    <section className={s.notice} data-tone={tone}>
+    <section className={s.notice} data-tone={tone} id="flow-checks" tabIndex={-1} ref={notice}>
       <Icon size={22} aria-hidden />
       <div>
         <h2>{title}</h2>
         <p>{body}</p>
+        {fromFlow && (
+          <p>
+            {t(
+              'Проба Flow относится к одному маршруту. Здесь собраны последние проверки ноды. Сравните время замеров.',
+              'The Flow probe covers one route. This card shows the latest node checks. Compare their timestamps.',
+            )}
+          </p>
+        )}
         {action && (
           <Jump onClick={() => go(tab)}>
             {action[0] === 'agent'

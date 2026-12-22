@@ -51,6 +51,7 @@ const labels = {
   Диск: 'Disk',
   ОЗУ: 'RAM',
   'Без агента': 'Agentless',
+  'Агент в сети': 'Agent online',
   'Агент не в сети': 'Agent offline',
   'Служба остановлена': 'Service stopped',
   'Порт не слушает': 'Port not listening',
@@ -153,7 +154,7 @@ const reasons = {
     'CDN host and inbound settings differ. Check the destination, domain and XHTTP path.',
   ],
   cdn_origin: [
-    'CDN · туннель не отвечает. Не удалось подтвердить свежий ответ Nginx. Проверьте HTTPS и источник CDN.',
+    'CDN · не удалось подтвердить свежий ответ Nginx. Проверьте HTTPS и источник CDN.',
     'No recent Nginx response. Check HTTPS and the CDN origin.',
   ],
   cdn_large_request: [
@@ -220,14 +221,15 @@ const reasons = {
   ],
   dns: ['Не удалось определить адрес входа', 'Unable to resolve the entry address'],
   invalid_address: ['У входа нет допустимого публичного адреса', 'The entry has no valid public address'],
+  local: ['Панель не смогла подготовить локальную проверку.', 'The panel could not set up the local check.'],
   xray_start: ['На панели не запустилась проверка Xray', 'The panel could not start the Xray check'],
   xray_exit: ['Проверка Xray завершилась раньше времени', 'The Xray check exited early'],
   unsupported: ['Проверка этого транспорта недоступна', 'Checks are unavailable for this transport'],
-  timeout: ['Истекло время ожидания', 'Request timed out'],
+  timeout: ['Истекло время ожидания ответа через туннель.', 'The tunnel request timed out.'],
   no_access: ['Нет доступа', 'Access denied'],
-  https: ['Ошибка HTTPS', 'HTTPS error'],
+  https: ['Не удалось выполнить HTTPS-запрос через туннель.', 'The HTTPS request through the tunnel failed.'],
   entry_changed: ['Вход изменён', 'The entry has changed'],
-  unexpected_response: ['Неожиданный ответ', 'Unexpected response'],
+  unexpected_response: ['Контрольный адрес не вернул HTTP 204.', 'The test endpoint did not return HTTP 204.'],
   route_missing: ['Маршрут отсутствует', 'Route missing'],
 };
 

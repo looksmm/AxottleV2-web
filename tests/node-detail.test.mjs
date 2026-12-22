@@ -118,6 +118,32 @@ test('agentless detail still reports a Remnawave failure without sending the rea
   assert.equal(diagnosis(n, rows).tone, 'bad');
 });
 
+test('a failed source retains its own warning alongside independent HTTPS, Xray and agent results', () => {
+  const n = { id: 'one', agent: { tone: 'good', label: 'В сети' }, notices: [], metrics: [] };
+  const sources = {
+    core: { at: ts, total: 1, ok: 1, code: 'ok' },
+    xray: { at: ts, total: 2, ok: 0, code: 'failed' },
+  };
+  const health = { nodes: [{ id: n.id, sources }] };
+  const status = (t) => diagnosis(n, checkRows(n, health, as_of, t), t);
+  assert.equal(status().tab, 'monitoring');
+  assert.match(status().title, /Туннели Xray 0 из 2/);
+  assert.match(status().body, /через Xray.*HTTPS с панели · Доступен.*Агент на связи/);
+  n.agent = { tone: 'bad', label: 'Нет связи' };
+  assert.equal(status().tab, 'agent');
+  assert.match(status().title, /Нет связи с агентом/);
+  assert.match(status().body, /службу агента.*HTTPS с панели · Доступен.*Xray · 0 из 2/);
+  Object.assign(sources.core, { ok: 0, code: 'failed' });
+  Object.assign(sources.xray, { ok: 2, code: 'ok' });
+  assert.match(status().body, /Сбой HTTPS.*Xray · 2 из 2/);
+  n.agent = { tone: 'good', label: 'Online' };
+  const en = (_ru, english) => english;
+  assert.match(status(en).title, /HTTPS from panel · HTTPS failed/);
+  assert.match(status(en).body, /Xray checks passed · 2 of 2.*Agent online/);
+  sources.xray.stale = true;
+  assert.doesNotMatch(status(en).body, /Xray checks passed|[а-яА-Я]/);
+});
+
 test('historical service changes only link to available destinations outside the current tab', () => {
   const [event] = timeline([{ id: 1, kind: 'remnanode.state', created_at: ago(1) }], null, 'one');
   const tabs = (management_mode) =>

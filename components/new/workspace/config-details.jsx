@@ -13,6 +13,9 @@ import {
   memberState,
   agentReading,
   probeMember,
+  setupProbe,
+  passedProbe,
+  showProbe,
   poolMemberState,
   result,
   visiblePools,
@@ -93,6 +96,22 @@ function NodeName({ member }) {
     <a href={'/new/nodes/' + encodeURIComponent(member.node_id)}>{member.node_name}</a>
   ) : (
     <span>{member.node_name}</span>
+  );
+}
+function ProbeNode({ member }) {
+  const { can } = useSession();
+  const t = useText();
+  const label = member.node_name || member.node_id;
+  return (
+    <span className={s.probeNode} data-probe-node={member.node_id}>
+      {can('nodes.view') ? (
+        <a href={'/new/nodes/' + encodeURIComponent(member.node_id) + '#flow-checks'}>
+          {t('Проверки ноды', 'Node checks')} · {label} <span aria-hidden>→</span>
+        </a>
+      ) : (
+        label
+      )}
+    </span>
   );
 }
 function when(value, t) {
@@ -185,23 +204,23 @@ function History({ id, stamp, row }) {
         <ul>
           {probes.map((p) => {
             const member = probeMember(row, p);
+            const site = siteLabel(p.details.site_http);
             return (
               <li key={p.id}>
                 <span>
                   {when(p.checked_at, t)} · {configText(tunnelLabel(p.details.path), t)}
-                  {member && (
-                    <span className={s.probeNode} data-probe-node={member.node_id}>
-                      <NodeName member={member} />
-                    </span>
-                  )}
+                  {member && <ProbeNode member={member} />}
                   {traceLabel(p.details) && (
                     <small className="block">{configText(traceLabel(p.details), t)}</small>
                   )}
-                  {siteLabel(p.details.site_http) && (
-                    <small className="block">{configText(siteLabel(p.details.site_http), t)}</small>
-                  )}
                 </span>
-                <span>{p.status === 'ok' ? t('Прошёл', 'Passed') : failure(p.error_code, p.status, t)}</span>
+                <span className={s.record}>
+                  <strong>{probeTitle(p, t)}</strong>
+                  <span data-tone={p.status === 'failed' ? 'crit' : passedProbe(p) ? 'ok' : 'muted'}>
+                    {passedProbe(p) ? t('Прошёл', 'Passed') : failure(p.error_code, p.status, t)}
+                  </span>
+                  {site && <SiteReading status={p.details.site_http} label={site} />}
+                </span>
               </li>
             );
           })}
@@ -211,6 +230,11 @@ function History({ id, stamp, row }) {
       )}
     </details>
   );
+}
+function probeTitle(check, t) {
+  return setupProbe(check)
+    ? t('Подготовка проверки', 'Check setup')
+    : t('HTTPS через Xray', 'HTTPS through Xray');
 }
 function siteExplanation(status, t) {
   if (status === -1)
@@ -231,9 +255,34 @@ function siteExplanation(status, t) {
       'The site rejected the home page request. Check the path and access settings.',
     );
   return t(
-    'Ответ сайта проверяется отдельно от запроса через туннель.',
-    'The website response is checked separately from the tunnel request.',
+    'Сайт ответил на отдельный запрос. Для проверки туннеля нужен ответ через Xray.',
+    'The site answered a separate request. The tunnel check requires a response through Xray.',
   );
+}
+function SiteReading({ status, label }) {
+  const t = useText();
+  return (
+    <>
+      <strong>{t('Сайт входа', 'Entry website')}</strong>
+      <span data-tone={status === -1 || status >= 400 ? 'warn' : 'muted'}>{configText(label, t)}</span>
+      <small>{siteExplanation(status, t)}</small>
+    </>
+  );
+}
+function agentExplanation([tone, label], t) {
+  if (tone === 'warn')
+    return t(
+      'Нет свежего отчёта. Проверьте службу агента и связь с панелью.',
+      'No recent report. Check the agent service and its connection to the panel.',
+    );
+  if (tone === 'ok')
+    return t(
+      'Агент отвечает панели. Трафик туннеля проверяется отдельно.',
+      'The agent is in contact with the panel. Tunnel traffic is checked separately.',
+    );
+  if (label === 'Без агента')
+    return t('Для этой ноды отчёты агента не ожидаются.', 'No agent reports are expected for this node.');
+  return t('Связь с агентом не подтверждена.', 'The agent connection is unconfirmed.');
 }
 export function ProbeReading({ row, check }) {
   const t = useText();
@@ -241,45 +290,48 @@ export function ProbeReading({ row, check }) {
   const agent = member && agentReading(member);
   const site = siteLabel(check.site_http);
   const failed = check.status === 'failed';
-  const ready = check.status === 'ok' && check.latency_ms > 0;
+  const ready = passedProbe(check);
+  const setup = setupProbe(check);
   return (
     <section className={s.probe} data-flow-probe={check.name}>
       <h3>{configText(tunnelLabel(check.name), t)}</h3>
       <div data-probe-part="tunnel">
-        <strong>
-          {['template', 'connection'].includes(check.check_kind || check.name)
-            ? t('Подготовка проверки', 'Check setup')
-            : t('HTTPS через Xray', 'HTTPS through Xray')}
-        </strong>
+        <strong>{probeTitle(check, t)}</strong>
         <span data-tone={failed ? 'crit' : ready ? 'ok' : 'muted'}>
           {ready ? t('Запрос прошёл', 'Request succeeded') : failure(check.code, check.status, t)}
         </span>
+        {!ready && !failed && (
+          <small>{t('Результат проверки туннеля неизвестен.', 'The tunnel check is inconclusive.')}</small>
+        )}
+        {failed && !setup && !site && (
+          <small>
+            {t(
+              'Сбой относится к этому маршруту. Отдельного результата для сайта нет.',
+              'This check failed on this route. No separate website result is available.',
+            )}
+          </small>
+        )}
       </div>
       {site && (
         <div data-probe-part="site">
-          <strong>{t('Сайт входа', 'Entry website')}</strong>
-          <span data-tone={check.site_http === -1 || check.site_http >= 500 ? 'warn' : 'muted'}>
-            {configText(site, t)}
-          </span>
-          <small>{siteExplanation(check.site_http, t)}</small>
+          <SiteReading status={check.site_http} label={site} />
         </div>
       )}
       {member && (
         <div data-probe-part="agent">
           <strong>{t('Связь с агентом', 'Agent connection')}</strong>
           <Indicator info={agent} />
-          <span className={s.probeNode} data-probe-node={member.node_id}>
-            <NodeName member={member} />
-          </span>
-          {agent[0] === 'warn' && (
-            <small>
-              {t(
-                'Нет свежего отчёта. Проверьте службу агента и связь с панелью.',
-                'No recent report. Check the agent service and its connection to the panel.',
-              )}
-            </small>
-          )}
+          <ProbeNode member={member} />
+          <small>{agentExplanation(agent, t)}</small>
         </div>
+      )}
+      {!member && !setup && (
+        <small>
+          {t(
+            'По этой пробе нельзя однозначно определить ноду. Откройте «Последние проверки маршрутов».',
+            'This result does not identify a node. Open “Recent route checks” to look for a binding.',
+          )}
+        </small>
       )}
       {traceLabel(check) && <small>{configText(traceLabel(check), t)}</small>}
     </section>
@@ -287,7 +339,7 @@ export function ProbeReading({ row, check }) {
 }
 function Tunnel({ tunnel, id, row }) {
   const t = useText();
-  const passed = tunnel?.checks?.filter((c) => c.status === 'ok' && c.latency_ms > 0) || [];
+  const passed = tunnel?.checks?.filter(passedProbe) || [];
   return (
     <>
       {tunnel && (
@@ -309,7 +361,7 @@ function Tunnel({ tunnel, id, row }) {
             <small>{when(tunnel.observed_at, t)}</small>
           </h3>
           {tunnel.checks
-            ?.filter((c) => c.status !== 'ok' || c.site_http === -1 || c.site_http >= 500)
+            ?.filter((c) => showProbe(row, c))
             .map((c, i) => (
               <ProbeReading key={i} row={row} check={c} />
             ))}

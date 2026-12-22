@@ -335,17 +335,34 @@ export function siteLabel(status) {
   return 'Главная страница · HEAD / · HTTP ' + status;
 }
 
+export function setupProbe(check) {
+  const { path, name, check_kind } = check.details || check;
+  return [path || name, check_kind].some((kind) => kind === 'template' || kind === 'connection');
+}
+
+export function passedProbe(check) {
+  return check.status === 'ok' && Number.isFinite(check.latency_ms) && check.latency_ms > 0;
+}
+
+export function showProbe(row, check) {
+  if (!passedProbe(check) || check.site_http === -1 || (siteLabel(check.site_http) && check.site_http >= 400))
+    return true;
+  const member = probeMember(row, check);
+  return !!member && agentReading(member)[0] === 'warn';
+}
+
 // Never infer a node from a route nickname. The current snapshot lacks
 // node IDs, so only a single main entry is unambiguous in that view.
 export function probeMember(row, check) {
-  if (!row.active_version_id || row.ready?.pending || !check) return null;
+  if (!row.active_version_id || row.ready?.pending || !check || setupProbe(check)) return null;
   const details = check.details || check;
   const path = details.path || details.name;
-  if (['template', 'connection'].includes(path) || ['template', 'connection'].includes(details.check_kind))
+  if ((check.details || details.active_revision !== undefined) && details.active_revision !== row.active_version_id)
     return null;
-  if (check.details && details.active_revision !== row.active_version_id) return null;
-  if (details.node_source === 'route_binding' && validNodeId(check.node_id))
+  if (details.node_source === 'route_binding') {
+    if (!validNodeId(check.node_id)) return null;
     return row.members.find((member) => member.node_id === check.node_id) || null;
+  }
   if (path !== 'entry' || row.entries.length !== 1) return null;
   const member = row.entries[0];
   if (!validNodeId(member.node_id) || (check.node_id && check.node_id !== member.node_id)) return null;

@@ -209,7 +209,7 @@ for (const lang of ['ru', 'en']) {
       ]);
       assert.doesNotMatch(text(root), /Ignored|Проверка/);
       const card = area(root, 'node')[1];
-      assert.match(text(card), /Xray · Peer/);
+      assert.match(text(card), ru ? /Xray · HTTPS с нод · Peer/ : /Xray · HTTPS from peers · Peer/);
       assert.ok(text(card).includes(names));
       assert.equal(elements(card, 'a')[0].props.href, '/new/nodes/n%2B2?tab=monitoring');
       const stats = elements(area(root, 'stats')[0], 'button');
@@ -1007,4 +1007,78 @@ test('missing detail readings cannot establish availability, and old relay sampl
   ui.loader.get = () =>
     detail({ management_mode: 'agentless', sources: { core: { ...sample, revision: 'relay:8' } } });
   assert.equal(state(source(await ui.tick(), 'core')), 'missing');
+});
+
+for (const lang of ['ru', 'en']) {
+  test(
+    lang + ' · group failing peer checks by exact origin across filters, ignoring recoveries',
+    async (t) => {
+      const target = (id, keys, extra = {}) =>
+        node({ id, signal: incident, incident_sources: keys, ...extra });
+      const data = report(
+        target('a', ['b', 'b']),
+        target('d', ['b', 'core']),
+        target('e', ['b', 'xray']),
+        target('f', ['b', 'c']),
+        target('g', ['b', 'xray'], { recovering_sources: ['b'] }),
+        target('h', ['c']),
+        target('i', ['b'], { stale: true }),
+        target('j', ['b'], { paused: true }),
+        target('k', ['b'], { relay: { port: 4443 } }),
+        target('l', ['b'], { management_mode: 'agentless' }),
+      );
+      data.names.c = data.names.b;
+      const ui = screen(t, data, { lang });
+      const group = (root) => area(root, 'origin-list').flatMap((el) => elements(el, 'button'));
+      const root = await ui.settle();
+      assert.deepEqual(
+        group(root).map((el) => el.props['data-origin']),
+        ['b', 'c'],
+      );
+      assert.match(text(group(root)[0]), lang === 'ru' ? /Целей · 4/ : /Targets · 4/);
+      const limited = choose(ui, 'scope', 'xray');
+      group(limited)[0].props.onClick();
+      assert.deepEqual(ids(ui.render()), ['a', 'd', 'e', 'f']);
+      assert.equal(group(ui.render())[0].props['aria-pressed'], true);
+      group(ui.render())[1].props.onClick();
+      assert.deepEqual(ids(ui.render()), ['f', 'h']);
+      assert.equal(ui.calls.length, 1);
+      ui.loader.get = () => ({ ...data, peers: false });
+      assert.equal(group(await ui.tick()).length, 0);
+      assert.deepEqual(ids(ui.render()), []);
+      assert.ok(ids(await ui.click(lang === 'ru' ? 'Все источники' : 'All origins')).includes('e'));
+    },
+  );
+}
+
+test('the earliest sample expires path counts alone while the active incident stays visible', async (t) => {
+  let wall = Date.parse(now);
+  t.mock.method(Date, 'now', () => wall);
+  const fields = { signal: incident, incident_sources: ['b'], expires_at: isoTime(40) };
+  const summary = report(
+    node({
+      ...fields,
+      path_counts: {
+        expires_at: isoTime(2),
+        core: { ok: 1, total: 1 },
+        peers: { ok: 12, total: 13 },
+        xray: { ok: 23, total: 24 },
+      },
+    }),
+    node({ ...fields, id: 'd', expires_at: isoTime(2) }),
+    node({ ...fields, id: 'e', path_counts: { expires_at: isoTime(45), core: { ok: 2, total: 1 } } }),
+  );
+  const ui = screen(t, summary, { lang: 'ru' });
+  const root = await ui.settle();
+  assert.equal(area(root, 'outcomes').length, 1);
+  assert.match(text(area(root, 'outcomes')[0]), /HTTPS с панели 1 \/ 1 HTTPS с нод 12 \/ 13 Xray 23 \/ 24/);
+  assert.match(text(area(root, 'origin-list')[0]), /Целей · 3/);
+  ui.hide(true);
+  wall += 3000;
+  ui.loader.get = () => new Promise(() => {});
+  ui.hide(false);
+  const current = await ui.settle();
+  assert.equal(area(current, 'outcomes').length, 0);
+  assert.match(text(area(current, 'origin-list')[0]), /Целей · 2/);
+  assert.deepEqual(area(current, 'node').map(state), ['incident', 'stale', 'incident']);
 });

@@ -528,10 +528,26 @@
 .probe > div > small {
   flex-basis: 100%;
 }
+.probe > div > span,
+.probeNode,
+.timings li > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.probe small,
+.record small {
+  color: var(--axo-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .probeNode a {
   display: inline-block;
+  max-width: 100%;
+  min-height: 38px;
   color: var(--axo-accent);
-  padding: 8px 12px;
+  padding: 10px 12px;
+  white-space: normal;
   background: var(--axo-accent-soft);
   border-radius: var(--axo-radius-sm);
   font-weight: 500;
@@ -565,6 +581,15 @@
 .timings li span:last-child {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.timings .record {
+  display: grid;
+  flex: 1 1 300px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.record strong:not(:first-child) {
+  margin-top: 6px;
 }
 .board .tools,
 .board .actions,

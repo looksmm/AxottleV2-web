@@ -67,9 +67,10 @@ function scenario(p = pool, c = capacity, extras = {}, stale = false) {
   return directory('p', [flow], [], [ready], [analytics], Date.now(), stale).flows[0];
 }
 
-function render(row, lang = 'ru', view = true, check) {
+function render(row, lang = 'ru', view = true, check, probes) {
   const fileName = require.resolve('../components/new/workspace/config-details.jsx');
-  const { outputText, diagnostics } = ts.transpileModule(fs.readFileSync(fileName, 'utf8'), {
+  const source = fs.readFileSync(fileName, 'utf8') + '\nexport { History };';
+  const { outputText, diagnostics } = ts.transpileModule(source, {
     fileName,
     reportDiagnostics: true,
     compilerOptions: {
@@ -86,6 +87,7 @@ function render(row, lang = 'ru', view = true, check) {
     './config-copy.mjs': require('../components/new/workspace/config-copy.mjs'),
     '@/lib/state': {
       useSession: () => ({ can: (key) => key === 'nodes.view' && view }),
+      useResource: () => ({ data: { connection_unit_id: row.id, probes } }),
       useText: () => (ru, en) => (lang === 'ru' ? ru : en),
     },
     '../section-nav': { StatusLabel: 'span' },
@@ -93,9 +95,8 @@ function render(row, lang = 'ru', view = true, check) {
   };
   const mod = {};
   new Function('exports', 'require', outputText)(mod, (key) => imports[key]);
-  return renderToStaticMarkup(
-    React.createElement(check ? mod.ProbeReading : mod.FlowEvidence, { row, check }),
-  );
+  const component = probes ? mod.History : check ? mod.ProbeReading : mod.FlowEvidence;
+  return renderToStaticMarkup(React.createElement(component, { row, check, id: row.id }));
 }
 
 test('site response, tunnel and agent are independent checks for the same entry', () => {
@@ -105,7 +106,8 @@ test('site response, tunnel and agent are independent checks for the same entry'
   const html = render(row, 'ru', true, check);
   assert.match(html, /data-probe-part="tunnel".*запрос через туннель не прошёл/);
   assert.match(html, /data-probe-part="site".*HTTP 200/);
-  assert.match(html, /data-probe-part="agent".*Агент не в сети.*href="\/new\/nodes\/live"/);
+  assert.match(html, /data-probe-part="agent".*Агент не в сети.*href="\/new\/nodes\/live#flow-checks"/);
+  assert.match(html, /Проверки ноды · AMS/);
   const other = render({ ...row, entries: [independent] }, 'en', true, { ...check, site_http: -1 });
   assert.match(other, /Home page did not respond over HTTPS/);
   assert.match(other, /Agentless/);
@@ -118,6 +120,86 @@ test('site response, tunnel and agent are independent checks for the same entry'
     render(row, 'en', true, { name: 'template', code: 'template_missing', status: 'unknown' }),
     /HTTPS through Xray|href=/,
   );
+});
+
+test('a successful tunnel cannot hide a website error or a missing agent report', () => {
+  const member = { ...managed, role: 'entry', online: true };
+  const row = { ...scenario(), members: [member], entries: [member] };
+  const passed = { name: 'entry', status: 'ok', latency_ms: 61 };
+  assert.equal(model.showProbe(row, passed), false);
+  for (const site_http of [-1, 403, 405, 502]) {
+    assert.equal(model.showProbe(row, { ...passed, site_http }), true);
+  }
+  const en = render(row, 'en', true, { ...passed, site_http: 503 });
+  assert.match(en, /Request succeeded.*HTTP 503.*Agent online.*Node checks · AMS/);
+  assert.doesNotMatch(en, /[а-яА-Я]|offline/i);
+  member.online = false;
+  assert.equal(model.showProbe(row, passed), true);
+  assert.match(render(row, 'en', true, passed), /Request succeeded.*Agent offline.*No recent report/);
+  member.management_mode = 'agentless';
+  assert.equal(model.showProbe(row, passed), false);
+  const incomplete = { ...passed, latency_ms: 0 };
+  assert.equal(model.showProbe(row, incomplete), true);
+  assert.match(render(row, 'ru', true, incomplete), /Результат проверки туннеля неизвестен/);
+});
+
+test('history links only a bound current route and never attaches the current agent state to an old sample', () => {
+  const row = scenario();
+  const probe = {
+    id: '1',
+    node_id: 'down',
+    checked_at: '2026-12-22T13:05:15Z',
+    status: 'failed',
+    error_code: 'ws_tunnel',
+    details: { active_revision: 'v', path: 'r_down', node_source: 'route_binding', site_http: 200 },
+  };
+  const history = (lang, view = true) => render(row, lang, view, null, [probe]);
+  assert.match(history('ru'), /href="\/new\/nodes\/down#flow-checks".*Проверки ноды · Exit/);
+  assert.match(history('en'), /HTTPS through Xray.*tunnel request failed.*Entry website.*HTTP 200/);
+  assert.doesNotMatch(history('en'), /[а-яА-Я]|Agent online|Agent offline/);
+  assert.doesNotMatch(history('ru', false), /href=/);
+  probe.details.active_revision = 'prior';
+  assert.doesNotMatch(history('en'), /href=/);
+  assert.match(history('ru'), /HTTP 200/);
+});
+
+test('a Flow link focuses the node diagnostic after mount, without carrying a stale result into the card', () => {
+  const member = { ...managed, role: 'entry', online: false };
+  const row = { ...scenario(), members: [member], entries: [member] };
+  const probe = { name: 'entry', status: 'failed', code: 'timeout', site_http: 503 };
+  const href = render(row, 'en', true, probe).match(/href="([^"]+)"/)[1];
+  const url = new URL(href, 'https://panel.test');
+  assert.equal(url.pathname, '/new/nodes/live');
+  assert.equal(url.search, '');
+  const fileName = require.resolve('../app/new/nodes/editor/overview.jsx');
+  const { outputText } = ts.transpileModule(fs.readFileSync(fileName, 'utf8') + '\nexport { Notice };', {
+    fileName,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2020 },
+  });
+  const calls = [];
+  const imports = {
+    react: {
+      useRef: () => ({ current: { focus: () => calls.push('focus'), scrollIntoView: () => calls.push('scroll') } }),
+      useEffect: (fn) => fn(),
+    },
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'lucide-react': { CircleCheck: 'i' },
+    './detail.module.css': { default: {} },
+    '@/lib/state': { useText: () => (_ru, en) => en },
+    './detail-model.mjs': require('../app/new/nodes/editor/detail-model.mjs'),
+  };
+  const mod = {};
+  new Function('exports', 'require', 'window', outputText)(mod, (name) => imports[name] || {}, { location: url });
+  const n = { id: member.node_id, agent: { tone: 'good', label: 'Online' }, notices: [], metrics: [] };
+  const card = () => renderToStaticMarkup(React.createElement(mod.Notice, { n, rows: [], items: [] }));
+  const html = card();
+  assert.ok(html.includes('id="' + url.hash.slice(1) + '"'));
+  assert.match(html, /Online.*latest node checks/);
+  assert.doesNotMatch(html, /503|timed out|offline/i);
+  assert.deepEqual(calls, ['focus', 'scroll']);
+  url.hash = '';
+  assert.doesNotMatch(card(), /latest node checks/);
+  assert.equal(calls.length, 2);
 });
 
 test('ambiguous routes and unrelated history never link an arbitrary node', () => {
@@ -135,6 +217,12 @@ test('ambiguous routes and unrelated history never link an arbitrary node', () =
   ])
     assert.equal(model.probeMember(row, other), null);
   assert.equal(model.probeMember({ ...row, ready: { pending: true } }, probe), null);
+  const unbound = render(row, 'en', true, { name: 'entry', code: 'timeout', status: 'failed' });
+  assert.match(unbound, /tunnel request timed out.*No separate website result.*does not identify a node/);
+  assert.doesNotMatch(unbound, /href=|Agent offline|[а-яА-Я]/);
+  row.entries = [managed];
+  assert.equal(model.probeMember(row, { name: 'entry', active_revision: 'old' }), null);
+  assert.equal(model.probeMember(row, { name: 'entry', node_source: 'route_binding', node_id: '' }), null);
 });
 
 test('one managed reading completes a mixed pool and WL-2 does not create an outage', () => {
