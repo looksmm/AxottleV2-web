@@ -338,8 +338,11 @@ function screen(
     useRef(initial) {
       return (slots[i++] ??= { current: initial });
     },
-    useCallback(callback) {
-      return (slots[i++] ??= callback);
+    useCallback(callback, deps) {
+      const n = i++;
+      if (!slots[n] || deps.some((d, j) => !Object.is(d, slots[n].deps[j])))
+        slots[n] = { callback, deps };
+      return slots[n].callback;
     },
     useEffect(cb, deps) {
       const n = i++;
@@ -363,11 +366,8 @@ function screen(
     timers.set(fn, delay);
     return fn;
   };
-  const doc = {
-    hidden: false,
-    addEventListener: noop,
-    removeEventListener: noop,
-  };
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const win = Object.assign(new EventTarget(), { scrollTo: noop });
   const objects = {
     react: hook,
     "@/lib/api": {
@@ -416,7 +416,7 @@ function screen(
       location,
       history,
       doc,
-      { scrollTo: noop },
+      win,
       onTimeout,
       (f) => timers.delete(f),
       noop,
@@ -479,6 +479,7 @@ function screen(
       answer = v;
     },
     doc,
+    win,
     poll() {
       const [fn] = timers.keys();
       assert.ok(fn);
@@ -535,6 +536,133 @@ const withDNS = (service, Targets, proof = "check-studio") => ({
   edge: { IP: "192.0.2.1", Targets, TXT: { studio: proof } },
 });
 const dnsField = (ui, value) => ui.find((p) => p.readOnly && p.value === value);
+const moveLink = (ui) => ui.find((p) => p.href?.includes("pool_move=1"));
+const moveDraft = () => ({
+  ...partnerItem("studio.test"),
+  Running: false,
+  Published: 0,
+});
+const movePool = (n, changes = {}) => ({
+  ...availablePool,
+  nodes: [{ id: "s" + n, name: "SUB-" + n, ip: "192.0.2." + n }],
+  domains: [
+    {
+      domain: "studio.test",
+      kind: "draft",
+      state: "dns",
+      node_id: "s" + n,
+      ip: "192.0.2." + n,
+      txt: "proof-" + n,
+      can_move: true,
+      ...changes,
+    },
+    availablePool.domains[0],
+  ],
+});
+const moveList = (service, n) =>
+  withDNS(service, { studio: "192.0.2." + n }, "proof-" + n);
+test("the owner can move an unpublished DNS draft and return without saving or discarding local edits", async () => {
+  const x = moveDraft();
+  const ui = screen("?franchise=studio", true, true);
+  await ui.reply(moveList(x, 2));
+  ui.edit("Unsaved brand name");
+  ui.click("Домен и сайт");
+  await ui.reply(movePool(2));
+  const link = moveLink(ui);
+  assert.ok(link.children.includes("Сменить ноду"));
+  assert.equal(
+    link.href,
+    "/new/subscription-page/?pane=agent&connection_id=server&pool_domain=studio.test&pool_move=1",
+  );
+  assert.equal(link.target, "_blank");
+  assert.equal(link.rel, "noopener");
+  assert.ok(dnsField(ui, "proof-2"));
+  link.onClick();
+  const before = ui.calls.length;
+  ui.doc.hidden = true;
+  ui.doc.dispatchEvent(new Event("visibilitychange"));
+  ui.render();
+  assert.equal(ui.calls.length, before);
+  ui.doc.hidden = false;
+  ui.doc.dispatchEvent(new Event("visibilitychange"));
+  ui.win.dispatchEvent(new Event("focus"));
+  ui.render();
+  assert.equal(ui.calls.length, before + 2);
+  assert.equal(dnsField(ui, "proof-2"), undefined);
+  const [dns, pool] = ui.calls.slice(before);
+  assert.equal(dns.path, "");
+  assert.ok(pool.path.includes("view=pool"));
+  await ui.reply(movePool(3), pool);
+  assert.equal(dnsField(ui, "192.0.2.2"), undefined);
+  await ui.reply(moveList(x, 3), dns);
+  assert.ok(ui.find((p) => p.children?.includes?.("SUB-3")));
+  assert.ok(dnsField(ui, "192.0.2.3"));
+  assert.ok(dnsField(ui, "proof-3"));
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+  assert.equal(
+    ui.calls.some((c) => c.body),
+    false,
+  );
+  ui.click("Обзор");
+  assert.equal(
+    ui.find((p) => p.name === "franchiseName").value,
+    "Unsaved brand name",
+  );
+});
+test("only a saved eligible partner draft with deploy permission offers a node move", async () => {
+  for (const [service, changes, deploy] of [
+    [{ Published: 1 }, {}, true],
+    [{ Bound: true }, {}, true],
+    [{}, { kind: "partner" }, true],
+    [{}, { can_move: false }, true],
+    [{}, { can_move: "true" }, true],
+    [{}, {}, false],
+  ]) {
+    const ui = screen(domainPage, true, deploy);
+    await ui.reply(moveList({ ...moveDraft(), ...service }, 2));
+    await ui.reply(movePool(2, changes));
+    assert.equal(moveLink(ui), undefined);
+  }
+  const ui = screen(domainPage, true, true);
+  await ui.reply(moveList(moveDraft(), 2));
+  await ui.reply(movePool(2, { state: "gateway" }));
+  assert.ok(moveLink(ui));
+  poolSelector(ui).onChange("free.test");
+  ui.render();
+  assert.equal(moveLink(ui), undefined);
+  ui.win.dispatchEvent(new Event("focus"));
+  ui.render();
+  assert.equal(ui.calls.length, 2);
+});
+test("partial or inconsistent replies after a move cannot expose stale DNS or allow binding", async () => {
+  const x = moveDraft();
+  const ui = screen(domainPage, true, true);
+  await ui.reply(moveList(x, 2));
+  await ui.reply(movePool(2));
+  moveLink(ui).onClick();
+  ui.win.dispatchEvent(new Event("focus"));
+  ui.render();
+  const [dns, pool] = ui.calls.slice(-2);
+  await ui.reply(moveList(x, 2), dns);
+  assert.equal(dnsField(ui, "proof-2"), undefined);
+  await ui.reply(movePool(3), pool);
+  assert.equal(dnsField(ui, "proof-2"), undefined);
+  assert.equal(
+    ui.find((p) => p.children === "Привязать и проверить HTTPS").disabled,
+    true,
+  );
+  ui.click("Обновить домены");
+  await ui.reply(moveList(x, 3), ui.calls.at(-2));
+  await ui.reply(movePool(3));
+  assert.ok(dnsField(ui, "proof-3"));
+  moveLink(ui).onClick();
+  ui.win.dispatchEvent(new Event("focus"));
+  ui.render();
+  await ui.reply(moveList({ ...x, Revision: 3 }, 4), ui.calls.at(-2));
+  await ui.reply(movePool(4));
+  assert.equal(dnsField(ui, "proof-3"), undefined);
+  assert.equal(dnsField(ui, "proof-4"), undefined);
+});
 test("DNS defaults to the project IP only when the franchise has no explicit target", async () => {
   for (const [targets, address] of [
     [undefined, "192.0.2.1"],

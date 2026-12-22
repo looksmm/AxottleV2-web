@@ -3,6 +3,7 @@ import { SectionIntro } from "@/components/new/section-intro";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowUpRight,
   Palette,
   ChartColumn,
   Bot,
@@ -166,13 +167,16 @@ const empty: Catalog = { Internal: [], External: [] };
 type DomainPool = {
   project_id: string;
   connection_id: string;
-  nodes?: { id: string; name: string }[];
+  nodes?: { id: string; name: string; ip?: string }[];
   domains: {
     domain: string;
     node_id?: string;
+    ip?: string;
+    txt?: string;
     state: string;
     kind: string;
     can_partner?: boolean;
+    can_move?: boolean;
   }[];
 };
 type DeliveryAddress = {
@@ -181,6 +185,9 @@ type DeliveryAddress = {
   gateway: boolean;
   state: string;
   available: boolean;
+  movable: boolean;
+  ip?: string;
+  txt?: string;
 };
 
 function useDeliveryDomains(
@@ -188,17 +195,41 @@ function useDeliveryDomains(
   connection: string,
   current: string,
   revision: string,
+  syncDNS: (signal: AbortSignal) => Promise<boolean>,
 ) {
-  const [attempt, retry] = useState(0);
+  const scope = JSON.stringify([pid, connection, current, revision]);
+  const [attempt, retry] = useState({ scope: "", number: 0 });
+  const refresh = useCallback(
+    () => retry((last) => ({ scope, number: last.number + 1 })),
+    [scope],
+  );
+  const moved = useRef(false);
+  useEffect(() => {
+    if (!connection || !current) return;
+    const resume = () => {
+      if (!moved.current || document.hidden) return;
+      moved.current = false;
+      refresh();
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      moved.current = false;
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("focus", resume);
+    };
+  }, [connection, current, refresh]);
   const [result, receive] = useState<{
     key: string;
     domains: DeliveryAddress[];
     status: "ready" | "failed" | "denied";
   }>();
   const [manual, setManual] = useState(false);
-  const key = JSON.stringify([pid, connection, current, revision, attempt]);
+  const [synced, setSynced] = useState<{ key: string; ok: boolean }>();
+  const key = JSON.stringify([scope, attempt.number]);
+  const refreshDNS = !!connection && !!current && attempt.scope === scope;
+  useEffect(() => setManual(false), [scope]);
   useEffect(() => {
-    setManual(false);
     if (!connection) {
       receive(undefined);
       return;
@@ -208,6 +239,10 @@ function useDeliveryDomains(
       request.signal,
       AbortSignal.timeout(20000),
     ]);
+    if (refreshDNS)
+      void syncDNS(signal).then((ok) => {
+        if (!request.signal.aborted) setSynced({ key, ok });
+      });
     readResource<DomainPool>(
       "subscription-page/server?view=pool&connection_id=" +
         encodeURIComponent(connection),
@@ -232,13 +267,23 @@ function useDeliveryDomains(
             row.can_partner === true &&
             row.state === "ready";
           if (!own && !available) continue;
-          const node = nodes.get(row.node_id || "");
+          const matches =
+            row.node_id === "gateway" && row.ip
+              ? pool.nodes?.filter((node) => node.ip === row.ip)
+              : undefined;
+          const node =
+            matches?.length === 1
+              ? matches[0].name
+              : nodes.get(row.node_id || "");
           domains.set(row.domain, {
             domain: row.domain,
             state: row.state,
             node: typeof node === "string" ? node : "",
             gateway: row.node_id === "gateway",
             available,
+            movable: own && row.kind === "draft" && row.can_move === true,
+            ip: row.ip,
+            txt: row.txt,
           });
         }
         receive({ key, domains: [...domains.values()], status: "ready" });
@@ -252,14 +297,19 @@ function useDeliveryDomains(
           });
       });
     return () => request.abort();
-  }, [pid, connection, current, key]);
+  }, [pid, connection, current, key, refreshDNS]);
   const pool = result?.key === key ? result : undefined;
   return {
     domains: pool?.domains || [],
     status: pool?.status,
     manual,
     setManual,
-    refresh: () => retry((n) => n + 1),
+    syncing: refreshDNS && (synced?.key !== key || !pool),
+    syncFailed: refreshDNS && synced?.key === key && !synced.ok,
+    watchMove: () => {
+      moved.current = true;
+    },
+    refresh,
   };
 }
 
@@ -367,6 +417,7 @@ function Workspace({
       ? item.Draft.Domain
       : "",
     selected + "-" + version,
+    syncDeliveryDNS,
   );
   const proposal = offer?.connection === deliveryConnection ? offer : undefined;
   const suggested =
@@ -386,14 +437,38 @@ function Workspace({
     !!candidate?.available && candidate.domain !== item?.Draft.Domain;
   const dns = partnerDNS(list?.edge, id);
   const sameAddress = sameDomain(item?.Draft, config);
+  const currentServer =
+    sameAddress && savedAddress && !savedAddress.available
+      ? savedAddress
+      : undefined;
+  const server = candidate || currentServer;
+  const canMove =
+    canAddDomain &&
+    !waiting &&
+    item?.Published === 0 &&
+    !item.Bound &&
+    server === currentServer &&
+    currentServer?.movable;
+  const dnsConflict =
+    pool.syncFailed ||
+    !!(
+      currentServer &&
+      !dns.pending &&
+      ((currentServer.ip && dns.ip && currentServer.ip !== dns.ip) ||
+        (currentServer.txt && dns.proof && currentServer.txt !== dns.proof))
+    );
+  const updatingDNS =
+    !changedAddress && sameAddress && (pool.syncing || dnsConflict);
   const needsGateway =
     !!config.Domain &&
     !!config.PartnerDomain &&
     !changedAddress &&
     sameAddress &&
     dns.pending;
-  const readyDomain = !needsGateway && candidate?.state === "ready";
+  const readyDomain =
+    !updatingDNS && !needsGateway && candidate?.state === "ready";
   const bound =
+    !updatingDNS &&
     !needsGateway &&
     !!item?.Bound &&
     sameAddress &&
@@ -676,22 +751,44 @@ function Workspace({
     select(x.ID);
     loadDraft(x);
   }
+  async function syncDeliveryDNS(signal: AbortSignal) {
+    if (!item) return false;
+    try {
+      await readDNS(item, signal);
+      return true;
+    } catch (e) {
+      if (!signal.aborted && lostAccess(e)) onDenied();
+      return false;
+    }
+  }
+  // A move changes the reservation without changing the franchise revision.
+  // Merge only this domain's DNS pair. Never replace local edits on return.
+  async function readDNS(current: Item, signal = life.current.signal) {
+    const data = await fetchList(signal);
+    const fresh = data.items.find((v) => v.ID === current.ID);
+    if (
+      !fresh ||
+      fresh.Deleting ||
+      fresh.Revision !== current.Revision ||
+      !sameDomain(fresh.Draft, current.Draft)
+    )
+      throw new FranchiseError(0);
+    setList((old) =>
+      old?.items.some(
+        (v) =>
+          v.ID === current.ID &&
+          v.Revision === current.Revision &&
+          sameDomain(v.Draft, current.Draft),
+      )
+        ? { ...old, edge: replaceDNS(old.edge, current.ID, data.edge) }
+        : old,
+    );
+  }
   async function refreshDNS(current: Item) {
     if (!current.Draft.PartnerDomain || sameDomain(item?.Draft, current.Draft))
       return;
     try {
-      const data = await fetchList();
-      const fresh = data.items.find((v) => v.ID === current.ID);
-      if (
-        !fresh ||
-        fresh.Revision !== current.Revision ||
-        !sameDomain(fresh.Draft, current.Draft)
-      )
-        throw new FranchiseError(0);
-      setList(
-        (old) =>
-          old && { ...old, edge: replaceDNS(old.edge, current.ID, data.edge) },
-      );
+      await readDNS(current);
     } catch (e) {
       if (lostAccess(e)) throw e;
       fail(
@@ -1140,25 +1237,29 @@ function Workspace({
     encodeURIComponent(deliveryConnection);
   const canOpenRegistry = deliveryConnection && pool.status !== "denied";
   const statusText =
-    candidate &&
-    (needsGateway
-      ? t("Шлюз не установлен", "Gateway not installed")
-      : candidate.state === "ready"
-        ? bound
-          ? t("DNS и HTTPS подтверждены", "DNS and HTTPS verified")
-          : t(
-              "DNS подтверждён · HTTPS при привязке",
-              "DNS verified · HTTPS on binding",
-            )
-        : candidate.state === "offline"
-          ? t("Нода недоступна", "Node unavailable")
-          : candidate.state === "dns"
-            ? t("Проверьте DNS", "Check DNS")
-            : candidate.state === "https"
-              ? t("Проверьте HTTPS", "Check HTTPS")
-              : candidate.state === "gateway"
-                ? t("Проверьте сервер выдачи", "Check the delivery server")
-                : t("Нет свежей проверки", "No recent check"));
+    server &&
+    (updatingDNS
+      ? pool.syncing
+        ? t("Обновляем DNS…", "Refreshing DNS…")
+        : t("Обновите данные", "Refresh required")
+      : needsGateway
+        ? t("Шлюз не установлен", "Gateway not installed")
+        : server.state === "ready"
+          ? bound
+            ? t("DNS и HTTPS подтверждены", "DNS and HTTPS verified")
+            : t(
+                "DNS подтверждён · HTTPS при привязке",
+                "DNS verified · HTTPS on binding",
+              )
+          : server.state === "offline"
+            ? t("Нода недоступна", "Node unavailable")
+            : server.state === "dns"
+              ? t("Проверьте DNS", "Check DNS")
+              : server.state === "https"
+                ? t("Проверьте HTTPS", "Check HTTPS")
+                : server.state === "gateway"
+                  ? t("Проверьте сервер выдачи", "Check the delivery server")
+                  : t("Нет свежей проверки", "No recent check"));
   const replacing = changedAddress && item?.Draft.Domain;
   function saveAddress() {
     if (!candidate || !changedAddress || assignmentLocked) return;
@@ -1976,21 +2077,45 @@ function Workspace({
                       )}
                     </small>
                   )}
-                  {candidate ? (
-                    <div
-                      className={d.status}
-                      data-delivery-state={
-                        needsGateway ? "gateway" : candidate.state
-                      }
-                    >
-                      <Server size={16} aria-hidden />
-                      <span>
-                        {candidate.node ||
-                          (candidate.gateway
-                            ? t("Шлюз", "Gateway")
-                            : t("Сервер выдачи", "Delivery server"))}{" "}
-                        · {statusText}
-                      </span>
+                  {server ? (
+                    <div className={d.server}>
+                      <div
+                        className={d.status}
+                        data-delivery-state={
+                          updatingDNS
+                            ? "unknown"
+                            : needsGateway
+                              ? "gateway"
+                              : server.state
+                        }
+                      >
+                        <Server size={16} aria-hidden />
+                        <span>
+                          {server.node ||
+                            (server.gateway
+                              ? t("Шлюз", "Gateway")
+                              : t("Сервер выдачи", "Delivery server"))}{" "}
+                          · {statusText}
+                        </span>
+                      </div>
+                      {canMove && (
+                        <a
+                          className={d.move}
+                          href={
+                            domainSettings +
+                            "&pool_domain=" +
+                            encodeURIComponent(server.domain) +
+                            "&pool_move=1"
+                          }
+                          target="_blank"
+                          rel="noopener"
+                          onClick={pool.watchMove}
+                          onAuxClick={pool.watchMove}
+                        >
+                          {t("Сменить ноду", "Change node")}
+                          <ArrowUpRight size={15} aria-hidden />
+                        </a>
+                      )}
                     </div>
                   ) : !canOpenRegistry || pool.manual ? (
                     <small>
@@ -2083,12 +2208,8 @@ function Workspace({
                           size="sm"
                           variant="ghost"
                           leftIcon={<RefreshCw size={14} />}
-                          disabled={!pool.status}
-                          onClick={() => {
-                            pool.refresh();
-                            if (!dirty && config.PartnerDomain)
-                              void run("refresh");
-                          }}
+                          disabled={!pool.status || pool.syncing}
+                          onClick={pool.refresh}
                         >
                           {t("Обновить домены", "Refresh domains")}
                         </Button>
@@ -2134,7 +2255,19 @@ function Workspace({
                         {t("Домен партнёра", "Partner domain")}
                       </label>
                     )}
-                    {needsGateway ? (
+                    {updatingDNS ? (
+                      <p role="status">
+                        {pool.syncing
+                          ? t(
+                              "Обновляем сервер и записи DNS…",
+                              "Refreshing the server and DNS records…",
+                            )
+                          : t(
+                              "Не удалось подтвердить актуальные записи DNS. Обновите домены.",
+                              "Could not verify the current DNS records. Refresh the domains.",
+                            )}
+                      </p>
+                    ) : needsGateway ? (
                       <p role="status" data-partner-gateway="pending">
                         {t(
                           "Для выбранной ноды ещё не установлен шлюз. Подготовьте шлюз в разделе «Выдача подписок», затем обновите домены.",
@@ -2178,18 +2311,14 @@ function Workspace({
                         )
                       )
                     ) : config.PartnerDomain ? (
-                      !dirty && sameAddress && !dns.ip ? (
+                      sameAddress && !dns.ip ? (
                         <p>
                           {t(
                             "Подключите сервер выдачи для доменов партнёров.",
                             "Connect the delivery server to enable partner domains.",
                           )}
                         </p>
-                      ) : dirty ||
-                        !sameAddress ||
-                        !id ||
-                        !dns.proof ||
-                        !dns.ip ? (
+                      ) : !sameAddress || !id || !dns.proof || !dns.ip ? (
                         <p>
                           {t(
                             "Введите домен и сохраните черновик, чтобы получить две записи для DNS.",
@@ -2246,6 +2375,7 @@ function Workspace({
                           !editable ||
                           !id ||
                           dirty ||
+                          updatingDNS ||
                           needsGateway ||
                           !config.Domain ||
                           !config.External
