@@ -67,6 +67,8 @@ function labels(t) {
 function Transition({ node, target, close }) {
   const t = useText();
   const [state, set] = useState('');
+  const address = typeof node.ip === 'string' ? node.ip.trim() : '';
+  const port = node.ssh_port;
   async function copy() {
     try {
       await navigator.clipboard.writeText(node.migration);
@@ -81,11 +83,28 @@ function Transition({ node, target, close }) {
       <p>
         {node.agent_version} → {target}
       </p>
+      <div className={s.destination} data-agent-destination="">
+        <strong>{t('Где выполнить команду', 'Where to run this command')}</strong>
+        {address ? (
+          <div className={s.line}>
+            <code dir="ltr">{address}</code>
+            {Number.isInteger(port) && port > 0 && port <= 65535 && <span>SSH · {port}</span>}
+          </div>
+        ) : (
+          <p>{t('Сверьте адрес сервера в карточке ноды.', 'Check the server address on the node page.')}</p>
+        )}
+        <p>
+          {t(
+            'Если панель на другом сервере, откройте отдельную консоль этой ноды.',
+            'If the panel runs on another server, open a separate console for this node.',
+          )}
+        </p>
+      </div>
       <ol>
         <li>
           {t(
-            'Откройте консоль выбранной ноды от root. Убедитесь, что у вас есть резервный доступ.',
-            'Open the selected node’s root console. Verify that you have backup access.',
+            'Войдите как root и проверьте резервный доступ.',
+            'Sign in as root and verify backup access.',
           )}
         </li>
         <li>

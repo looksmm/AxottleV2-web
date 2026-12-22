@@ -426,6 +426,20 @@
 .updateCard .select:has(input:checked) {
   color: var(--axo-accent);
 }
+.destination {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--axo-surface-1);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-sm);
+}
+.destination code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 16px;
+  color: var(--axo-accent);
+}
 .command {
   width: 100%;
   min-width: 0;
