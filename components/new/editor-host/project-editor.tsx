@@ -24,7 +24,7 @@ export function ProjectEditor({ page }: { page: keyof typeof pages }) {
   const title = status ? 'Statuspage' : t('Выдача подписок', 'Subscription delivery');
   const description = status
     ? t('Состояние сети и сообщения для клиентов.', 'Network status and service notices for customers.')
-    : t('Основной сервер, домены партнёров и оформление страниц.', 'Main server, partner domains and page design.');
+    : t('Серверы выдачи, домены и оформление страниц.', 'Delivery servers, domains and page design.');
   const state = !allowed ? 'denied' : !project ? 'empty' : script;
   const Icon = !allowed ? LockKeyhole : FolderOpen;
 
