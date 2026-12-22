@@ -120,10 +120,13 @@ function releases(result, inventory, project, edit) {
   const live = history.some(active);
   const options = nodes.map((n) => {
     const info = edit && Object.hasOwn(result.candidates || {}, n.id) ? result.candidates[n.id] : undefined;
+    const automatic = typeof info?.auto_update === 'boolean' ? info.auto_update : null;
+    const autoPaused = automatic === true && info.staged === true;
     const eligible =
       !!version &&
       info?.eligible === true &&
       !info.reason &&
+      (!automatic || autoPaused) &&
       (!info.agent_status || info.agent_status === 'online') &&
       info.version !== version;
     return {
@@ -131,7 +134,8 @@ function releases(result, inventory, project, edit) {
       agent_version: info?.version || n.agent_version,
       agent_status: info?.agent_status || n.agent_status,
       heartbeat: date(info?.last_heartbeat_at) ? info.last_heartbeat_at : '',
-      automatic: typeof info?.auto_update === 'boolean' ? info.auto_update : null,
+      automatic,
+      staged: eligible && autoPaused,
       migration:
         !live &&
         !!version &&
@@ -142,7 +146,7 @@ function releases(result, inventory, project, edit) {
         info.version !== version
           ? info.migration
           : '',
-      reason: info?.reason || (!info ? 'unchecked' : ''),
+      reason: info?.reason || (!info ? 'unchecked' : automatic && !autoPaused ? 'auto_update' : ''),
       eligible,
     };
   });
@@ -169,7 +173,12 @@ function unchanged(before, after, ids) {
   return (
     !!a.length &&
     a.length === b.length &&
-    a.every((n, i) => n.name === b[i].name && n.agent_version === b[i].agent_version)
+    a.every(
+      (n, i) =>
+        n.name === b[i].name &&
+        n.agent_version === b[i].agent_version &&
+        (before.version === undefined || n.staged === b[i].staged),
+    )
   );
 }
 function accepted(reply, version, ids) {

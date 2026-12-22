@@ -27,6 +27,7 @@
 .line p,
 .line time,
 .uuid,
+.host summary small,
 .field small {
   color: var(--axo-text-muted);
   font-size: 12px;
@@ -39,6 +40,11 @@
 .host summary {
   padding: 12px;
   line-height: 1.65;
+}
+.host summary small {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.5;
 }
 .host summary span::before {
   content: ' · ';

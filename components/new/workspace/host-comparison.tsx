@@ -130,8 +130,13 @@ function failure(code: number, t: Text) {
   }
 }
 
-function value(name: Field['name'], text: string | undefined, t: Text) {
-  if (text === undefined) return t('Нет данных', 'No data');
+function value(field: Field, side: 'expected' | 'actual', t: Text) {
+  const { name } = field;
+  const text = field[side];
+  if (text === undefined)
+    return side === 'actual'
+      ? t('Нет данных Remnawave', 'No data from Remnawave')
+      : t('Нет данных версии', 'No version data');
   if (text === '') return t('Без переопределения', 'No override');
   if (name === 'hidden' || name === 'disabled') return text === 'true' ? t('Да', 'Yes') : t('Нет', 'No');
   return <bdi>{text}</bdi>;
@@ -172,13 +177,25 @@ function ComparisonResult({ report, row }: { report: Report; row: Flow }) {
         .sort((a, b) => rank[a.status] - rank[b.status])
         .map((host) => {
           const node = row.members.find((m) => m.node_id === host.node_id)?.node_name;
+          const matches = host.fields.filter((f) => f.status === 'match').length;
+          const total = host.fields.length;
+          const unknownHost = host.fields.some((f) => f.name === 'host' && f.expected === undefined);
           const changes = host.fields.filter((f) => f.status === 'different').map((f) => fieldName(f, t));
           return (
             <details className={s.host} key={host.uuid}>
               <summary>
                 <strong>{node || host.uuid}</strong>
                 <span data-tone={tone[host.status]}>{status[host.status]}</span>
+                <span>{t(`Совпало ${matches} из ${total} полей`, `${matches} of ${total} fields match`)}</span>
                 {!!changes.length && <span>{changes.join(' · ')}</span>}
+                {unknownHost && (
+                  <small>
+                    {t(
+                      'В этой версии Flow нельзя подтвердить ожидаемое значение транспортного Host.',
+                      'The expected transport Host header cannot be verified for this Flow version.',
+                    )}
+                  </small>
+                )}
               </summary>
               {node && <div className={s.uuid}>UUID Host · {host.uuid}</div>}
               <dl>
@@ -192,11 +209,11 @@ function ComparisonResult({ report, row }: { report: Report; row: Flow }) {
                     </dt>
                     <dd>
                       <small>Flow v{report.version_number}</small>
-                      {value(f.name, f.expected, t)}
+                      {value(f, 'expected', t)}
                     </dd>
                     <dd>
                       <small>Remnawave</small>
-                      {value(f.name, f.actual, t)}
+                      {value(f, 'actual', t)}
                     </dd>
                   </div>
                 ))}

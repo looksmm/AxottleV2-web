@@ -217,13 +217,13 @@ const script = ts.transpileModule(
   },
 ).outputText;
 const turn = () => new Promise((r) => setImmediate(r));
-async function screen(type = 'fleet', store) {
+async function screen(type = 'fleet', store, updates = available) {
   const calls = [];
   const h = hooks();
   let project = 'p';
   const replies = {
     nodes: inventory,
-    read: type === 'fleet' ? free : available,
+    read: type === 'fleet' ? free : updates,
     write: type === 'fleet' ? group : rollout,
   };
   const request = async (path, options) => {
@@ -535,4 +535,165 @@ test('rollout • first V2 transition is local, scoped to live enrollment and ne
   for (const data of [page({}, false), page({agent_status:'offline'}),page({version}),page({},true,[rollout]),page({reason:'scheduled'})]) {
     assert.equal(data.nodes[0].migration, '');
   }
+});
+
+const stagedCandidate = { ...candidate, auto_update: true, staged: true };
+const stagedRelease = { ...available, candidates: { n: stagedCandidate } };
+
+test('rollout • only the confirmed pause of an eligible automatic update enters the queue', () => {
+  const page = (extra, edit = true) =>
+    model.releases({ ...available, candidates: { n: { ...stagedCandidate, ...extra } } }, inventory, 'p', edit);
+  const staged = page({});
+  assert.equal(staged.nodes[0].automatic, true);
+  assert.equal(staged.nodes[0].staged, true);
+  assert.equal(model.selected(staged, ['n']).length, 1);
+  assert.ok(model.unchanged(staged, page({}), ['n']));
+  for (const blocked of [
+    page({}, false),
+    page({ reason: 'scheduled' }),
+    page({ reason: 'migration_required', eligible: false, migration: 'local-action' }),
+    page({ reason: 'auto_update', eligible: false }),
+    page({ eligible: false }),
+    page({ agent_status: 'offline' }),
+    page({ version }),
+    page({ staged: false }),
+    page({ staged: 'true' }),
+    page({ staged: undefined }),
+  ]) {
+    assert.equal(blocked.nodes[0].staged, false);
+    assert.deepEqual(model.selected(blocked, ['n']), []);
+    assert.ok(!model.unchanged(staged, blocked, ['n']));
+  }
+  const ordinary = page({ auto_update: false });
+  assert.equal(ordinary.nodes[0].staged, false);
+  assert.equal(model.selected(ordinary, ['n']).length, 1);
+  assert.ok(!model.unchanged(staged, ordinary, ['n']));
+  assert.ok(!model.unchanged(ordinary, staged, ['n']));
+  assert.equal(page({}, false).nodes[0].automatic, null);
+  assert.equal(model.releases({ ...stagedRelease, items: [rollout] }, inventory, 'p', true).ready, false);
+});
+
+test('rollout • a changed pause or preference cancels confirmation before a write', async () => {
+  for (const [before, after] of [
+    [stagedRelease, available],
+    [available, stagedRelease],
+    [stagedRelease, { ...available, candidates: { n: { ...candidate, auto_update: true, staged: false } } }],
+  ]) {
+    const ui = await screen('updates', undefined, before);
+    ui.replies.read = after;
+    await ui.render().submit();
+    assert.equal(ui.writes().length, 0);
+    assert.equal(ui.render().review, null);
+    assert.deepEqual(ui.render().ids, []);
+    assert.match(ui.render().feedback.props.children, /list has changed/);
+    ui.close();
+  }
+});
+
+test('rollout • staged automatic candidates use the same canary and stop-on-failure contract', async () => {
+  const ui = await screen('updates', undefined, stagedRelease);
+  ui.replies.write = () => {
+    ui.replies.read = { ...stagedRelease, items: [rollout] };
+    return rollout;
+  };
+  await ui.render().submit();
+  assert.equal(ui.writes().length, 1);
+  assert.deepEqual(ui.writes()[0].body, {
+    node_ids: ['n'],
+    target_version: version,
+    max_parallel: 1,
+    canary_size: 1,
+    stop_on_failure: true,
+  });
+  assert.equal(ui.render().data.live, true);
+  assert.equal(ui.render().data.nodes[0].automatic, true);
+  ui.close();
+});
+
+const updatesPage = ts.transpileModule(
+  fs.readFileSync(require.resolve('../app/new/agent-updates/page.jsx'), 'utf8'),
+  {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  },
+).outputText;
+
+function updateMarkup({ en, readOnly, review, ids = ['n', 's'], candidates, live }) {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const data = model.releases(
+    {
+      ...available,
+      items: live ? [rollout] : [],
+      candidates: candidates || { n: stagedCandidate, s: { ...candidate, auto_update: false } },
+    },
+    { items: [node, second] },
+    'p',
+    !readOnly,
+  );
+  const deps = {
+    react: React,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'lucide-react': { ArrowLeft: 'i', CloudDownload: 'i', History: 'i', Server: 'i' },
+    '@/components/new/section-intro': { SectionIntro: ({ description }) => description },
+    '@/components/new/section-nav': { StatusLabel: ({ children }) => children },
+    '@/components/new/button': { Button: ({ children }) => React.createElement('button', null, children) },
+    '@/lib/state': {
+      useSession: () => ({ project: { id: 'p' }, can: (p) => p === 'nodes.view' || !readOnly }),
+      useText: () => (ru, english) => (en ? english : ru),
+    },
+    '@/components/new/operations/provision': { useProvision: () => ({ data, ids, review }), local: (v) => v },
+    '@/components/new/operations/provision.cjs': model,
+    '@/components/new/operations/provision.module.css': { default: {} },
+  };
+  const page = {};
+  new Function('exports', 'require', updatesPage)(page, (key) => deps[key]);
+  return renderToStaticMarkup(React.createElement(page.default));
+}
+
+for (const en of [false, true]) {
+  test(
+    'rollout • pause and saved preference appear on selection and mixed confirmation ' + (en ? 'EN' : 'RU'),
+    () => {
+      const list = updateMarkup({ en });
+      assert.match(list, en ? /Staged rollout · 1/ : /Поэтапное обновление · 1/);
+      assert.match(list, en ? /Eligible for rollout · 2/ : /Доступно для очереди · 2/);
+      assert.equal(list.match(/type="checkbox"/g).length, 2);
+      const card = list.split('data-agent-id="n"')[1].split('</article>')[0];
+      assert.match(card, en ? /paused for this version/ : /Для этой версии действует пауза/);
+      const other = list.split('data-agent-id="s"')[1].split('</article>')[0];
+      assert.match(other, en ? /Auto-update off/ : /Автообновление выключено/);
+      const confirm = updateMarkup({ en, review: 'update' }).split('data-rollout-confirm')[1];
+      assert.match(confirm, en ? /this version is paused/ : /этой версии на паузе/);
+      assert.match(confirm, en ? /first failure stops/ : /При первом сбое/);
+      assert.match(
+        confirm,
+        en ? /North<small>Auto-update will stay enabled/ : /North<small>Автообновление останется включённым/,
+      );
+      assert.match(confirm, /South<\/li>/);
+      assert.doesNotMatch(updateMarkup({ en, review: 'update', ids: ['s'] }), /data-staged-confirm/);
+      assert.doesNotMatch(
+        updateMarkup({ en, readOnly: true }),
+        /data-staged|type="checkbox"|data-rollout-confirm/,
+      );
+      assert.doesNotMatch(updateMarkup({ en, live: true }), /data-staged-updates|data-rollout-confirm/);
+    },
+  );
+}
+
+test('rollout • migration across channels remains separate from staged candidates', () => {
+  const html = updateMarkup({
+    ids: ['n'],
+    candidates: {
+      n: stagedCandidate,
+      s: { ...stagedCandidate, eligible: false, reason: 'migration_required', migration: 'local-action' },
+    },
+  });
+  assert.match(html, /Поэтапное обновление · 1/);
+  assert.match(html, /Переход на V2 · 1/);
+  assert.match(html, /Перейти на V2/);
+  assert.equal(html.match(/type="checkbox"/g).length, 1);
 });

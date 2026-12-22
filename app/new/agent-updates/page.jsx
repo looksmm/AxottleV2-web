@@ -153,6 +153,7 @@ function Updates({ project, name, edit }) {
   const format = labels(t);
   const label = (k) => (Object.hasOwn(format, k) ? format[k] : t('Нет данных', 'Unknown'));
   const eligible = data?.nodes.filter((n) => n.eligible) || [];
+  const stagedCount = eligible.filter((n) => n.staged).length;
   const chosen = selected(data, ids);
   return (
     <div data-agent-updates="" className={s.root}>
@@ -203,6 +204,19 @@ function Updates({ project, name, edit }) {
                     ? t('Доступно для очереди', 'Eligible for rollout') + ' · ' + eligible.length
                     : t('Нет нод для обновления через очередь', 'No nodes available for queued updates')}
                 </strong>
+                {stagedCount > 0 && (
+                  <div data-staged-updates="">
+                    <strong>
+                      {t('Поэтапное обновление', 'Staged rollout')} · {stagedCount}
+                    </strong>
+                    <p>
+                      {t(
+                        'Автоматическая установка этой версии на паузе. Выберите ноды для обновления через очередь. Настройки автообновления сохранятся.',
+                        'Automatic installation of this version is paused. Select nodes to update through the queue. Auto-update settings will be preserved.',
+                      )}
+                    </p>
+                  </div>
+                )}
                 {transfers > 0 ? (
                   <p>
                     {t('Переход на V2', 'V2 migration')} · {transfers}.{' '}
@@ -241,9 +255,12 @@ function Updates({ project, name, edit }) {
             ) : (
               <div className={s.options}>
                 {data.nodes.map((n) => {
+                  const ready = n.staged
+                    ? t('Поэтапное обновление', 'Staged rollout')
+                    : t('Готов к обновлению', 'Ready to update');
                   const state = edit
                     ? n.eligible
-                      ? t('Готов к обновлению', 'Ready to update')
+                      ? ready
                       : label(n.reason)
                     : label(n.agent_status === 'not_installed' ? 'missing' : n.agent_status);
                   return (
@@ -270,9 +287,14 @@ function Updates({ project, name, edit }) {
                           )}
                           {n.automatic !== null && (
                             <small>
-                              {n.automatic
-                                ? t('Автообновление включено', 'Auto-update on')
-                                : t('Автообновление выключено', 'Auto-update off')}
+                              {n.staged
+                                ? t(
+                                    'Автообновление включено. Для этой версии действует пауза.',
+                                    'Auto-update is enabled but paused for this version.',
+                                  )
+                                : n.automatic
+                                  ? t('Автообновление включено', 'Auto-update on')
+                                  : t('Автообновление выключено', 'Auto-update off')}
                             </small>
                           )}
                           {n.reason === 'migration_required' && !n.migration && !data.live && (
@@ -340,9 +362,22 @@ function Updates({ project, name, edit }) {
                       'The first agent updates as a canary. After confirmation, the rest update in order. The first failure stops the rollout.',
                     )}
                   </p>
+                  {chosen.some((n) => n.staged) && (
+                    <p data-staged-confirm="">
+                      {t(
+                        'Автоматическая установка этой версии на паузе. Очередь обновит только выбранные ноды. Настройки автообновления сохранятся.',
+                        'Automatic installation of this version is paused. Only selected nodes will update through the queue. Auto-update settings will be preserved.',
+                      )}
+                    </p>
+                  )}
                   <ol>
                     {chosen.map((n) => (
-                      <li key={n.id}>{n.name}</li>
+                      <li key={n.id}>
+                        {n.name}
+                        {n.staged && (
+                          <small>{t('Автообновление останется включённым', 'Auto-update will stay enabled')}</small>
+                        )}
+                      </li>
                     ))}
                   </ol>
                   <div className={s.buttons}>

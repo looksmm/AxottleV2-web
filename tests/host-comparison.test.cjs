@@ -188,6 +188,7 @@ for (const en of [false, true]) {
       assert.match(html, /2026-12-22T16:07:25.123456789Z/);
       assert.match(html, /AMS/);
       assert.match(html, en ? /Match/ : /Совпадает/);
+      assert.match(html, en ? /8 of 8 fields match/ : /Совпало 8 из 8 полей/);
       assert.equal(html.match(/<dt>/g).length, 8);
       assert.equal(html.split(en ? 'No override' : 'Без переопределения').length, 5);
     },
@@ -214,12 +215,57 @@ for (const en of [false, true]) {
     const html = page.html();
     assert.ok(html.indexOf(missing.uuid) < html.indexOf('AMS'));
     assert.match(html, en ? /Host missing in Remnawave/ : /Host не найден в Remnawave/);
+    const summaries = Array.from(html.matchAll(/<summary>(.*?)<\/summary>/g), (m) => m[1]);
+    assert.match(summaries[0], en ? /0 of 8 fields match/ : /Совпало 0 из 8 полей/);
+    assert.match(summaries[1], en ? /5 of 8 fields match/ : /Совпало 5 из 8 полей/);
     assert.match(html, en ? /SNI \(TLS\) · Transport Host header/ : /SNI \(TLS\) · Заголовок Host транспорта/);
     assert.match(html, /sni.example.com/);
     assert.match(html, /host.example.com:8443/);
     assert.match(html, en ? /No data/ : /Нет данных/);
     assert.match(html, en ? /No override/ : /Без переопределения/);
     assert.match(html, en ? /Yes/ : /Да/);
+  });
+
+  test('unknown transport Host, missing remote data and cleared override ' + (en ? 'EN' : 'RU'), async () => {
+    const page = screen(en);
+    const report = sample();
+    const [host] = report.hosts;
+    const hostField = host.fields.find((field) => field.name === 'host');
+    host.fields.reverse();
+    host.status = report.status = hostField.status = 'unknown';
+    delete hostField.expected;
+    page.next = () => report;
+    const note = en
+      ? /expected transport Host header cannot be verified for this Flow version/
+      : /В этой версии Flow нельзя подтвердить ожидаемое значение транспортного Host/;
+    const summary = () => page.html().match(/<summary>(.*?)<\/summary>/)[1];
+    const field = () => page.html().match(/<div data-state="unknown">(.*?)<\/div>/)[1];
+
+    await page.check();
+    assert.match(summary(), en ? /7 of 8 fields match/ : /Совпало 7 из 8 полей/);
+    assert.match(summary(), note);
+    assert.match(field(), en ? /No version data/ : /Нет данных версии/);
+    assert.match(field(), en ? /No override/ : /Без переопределения/);
+
+    hostField.actual = 'legacy.example.com';
+    await page.check();
+    assert.match(summary(), note);
+    assert.match(field(), /legacy\.example\.com/);
+    assert.match(field(), en ? /No version data/ : /Нет данных версии/);
+
+    hostField.expected = '';
+    delete hostField.actual;
+    await page.check();
+    assert.doesNotMatch(page.html(), note);
+    assert.match(field(), en ? /No data from Remnawave/ : /Нет данных Remnawave/);
+    assert.match(field(), en ? /No override/ : /Без переопределения/);
+
+    hostField.actual = '';
+    host.status = report.status = hostField.status = 'match';
+    await page.check();
+    assert.match(summary(), en ? /8 of 8 fields match/ : /Совпало 8 из 8 полей/);
+    assert.doesNotMatch(page.html(), note);
+    assert.doesNotMatch(page.html(), /data-state="unknown"/);
   });
 }
 
