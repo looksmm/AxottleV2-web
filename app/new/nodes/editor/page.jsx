@@ -98,13 +98,14 @@ function NodePage({ project, id, can }) {
     window.addEventListener('popstate', back);
     return () => window.removeEventListener('popstate', back);
   }, [tab]);
-  function go(key) {
+  function go(key, anchor = '') {
     if (busy || key === active || !items.some(([k]) => k === key)) return;
     const url = new URL(location.href);
     linkTask('');
     url.searchParams.delete('task');
     url.searchParams.delete('status');
     url.searchParams.set('tab', key);
+    url.hash = anchor;
     window.history.pushState(history.state, '', url);
     set(null);
     report('');
@@ -390,6 +391,7 @@ function NodePage({ project, id, can }) {
             <Overview
               api={api}
               readAvailability={canReadAvailability(can)}
+              readMutes={can('health.view')}
               node={current}
               now={now}
               row={node}

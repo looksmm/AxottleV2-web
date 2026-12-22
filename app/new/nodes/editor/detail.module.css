@@ -1,3 +1,31 @@
+.storage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.storage > div {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+  background: var(--axo-surface-2);
+  padding: 14px;
+}
+.storage dd {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+}
+.storage dd + dd {
+  font-size: 14px;
+  font-weight: 400;
+}
+.storage dd + dd,
+.storage dt {
+  color: var(--axo-text-muted);
+}
 .root,
 .modal {
   font-size: 14px;

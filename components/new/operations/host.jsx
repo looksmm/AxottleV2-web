@@ -24,6 +24,7 @@ import { TelegramForm } from './telegram.cjs';
 import { ProbeSettings } from './probes.cjs';
 import { SecurityCenter } from './security.cjs';
 import { Availability } from './availability.cjs';
+import { NotificationMutes } from './notification-mutes';
 import { operationsAccess, settingsTab } from './access.cjs';
 
 export function useProjectAPI(project) {
@@ -357,6 +358,8 @@ function Operation({ project, name, id, actions, canViewNodes, canViewTelegram, 
       {...ui}
       lang={lang}
       sessionCanCheck={canViewNodes && can('security.manage') && can('nodes.operate')}
+      NotificationMutes={name === 'monitoring' && canViewNodes && can('health.view') ? NotificationMutes : undefined}
+      canManageMutes={can('health.manage')}
       sessionViewEvents={can('abuse.view') || can('abuse.manage')}
       sessionManageEvents={can('abuse.manage')}
       sessionOwner={me?.is_bootstrap_superuser === true}

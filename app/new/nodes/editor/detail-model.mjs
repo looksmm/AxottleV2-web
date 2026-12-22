@@ -23,6 +23,29 @@ export const timeLabel = (ms) =>
   new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 export const number = (value, t = ru) =>
   value.toLocaleString(t('ru-RU', 'en-GB'), { maximumFractionDigits: 2 });
+
+export function diskWindow(data, hours) {
+  const s = data?.storage;
+  const now = Date.parse(data?.as_of);
+  const at = Date.parse(s?.at);
+  if (!s || data.hours !== hours || ![1, 6].includes(hours) || !Number.isFinite(now - at) ||
+      at > now || now - at > hours * 3600000 || !Number.isSafeInteger(s.total) ||
+      s.total <= 0 || !Number.isSafeInteger(s.used) || s.used < 0 || s.used > s.total) return null;
+  const first = Date.parse(s.first_at);
+  const comparable = s.stable === true && first >= now - hours * 3600000 && at - first >= 60000 &&
+    Number.isSafeInteger(s.first_used) && s.first_used >= 0 && s.first_used <= s.total;
+  return {
+    at, first, total: s.total, free: s.total - s.used,
+    stale: now - at > 900000,
+    change: comparable ? s.used - s.first_used : null,
+  };
+}
+
+export function diskSize(bytes, t = ru) {
+  const units = [t('Б', 'B'), t('КиБ', 'KiB'), t('МиБ', 'MiB'), t('ГиБ', 'GiB'), t('ТиБ', 'TiB')];
+  const i = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, Math.abs(bytes))) / 10));
+  return number(bytes / 1024 ** i, t) + ' ' + units[i];
+}
 export function tabName(search) {
   const key = new URLSearchParams(search).get('tab');
   return key === 'availability' ? 'monitoring' : key || 'overview';

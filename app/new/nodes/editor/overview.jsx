@@ -95,7 +95,7 @@ function Jump({ children, onClick }) {
     </button>
   );
 }
-function Checks({ rows, canHealth, health, go, canRelay }) {
+function Checks({ rows, canHealth, health, go, canRelay, readMutes }) {
   const t = useText();
   return (
     <Panel
@@ -136,6 +136,11 @@ function Checks({ rows, canHealth, health, go, canRelay }) {
             ? t('Мониторинг этой ноды не настроен', 'Monitoring is not configured for this node')
             : t('Не удалось получить результаты мониторинга', 'Monitoring results unavailable')}
         </p>
+      )}
+      {canHealth && readMutes && (
+        <Jump onClick={() => go('monitoring', 'telegram-pauses')}>
+          {t('Уведомления Telegram', 'Telegram alerts')}
+        </Jump>
       )}
     </Panel>
   );
@@ -276,7 +281,7 @@ export function Events({ items, sections, go, all = false, loading, error }) {
     </Panel>
   );
 }
-export function Overview({ api, row, node: n, now, active, go, canView, readAvailability, items, refresh }) {
+export function Overview({ api, row, node: n, now, active, go, canView, readAvailability, readMutes, items, refresh }) {
   const t = useText();
   const [hours, setHours] = useState(1),
     [series, setSeries] = useState('network');
@@ -348,12 +353,13 @@ export function Overview({ api, row, node: n, now, active, go, canView, readAvai
       <div className={s.side}>
         {metrics && resources}
         <Notice n={n} rows={rows} items={items} go={go} healthError={!!health.error} />
-        {(rows.length > 0 || health.error) && (
+        {(rows.length > 0 || health.error || (canHealth && readMutes)) && (
           <Checks
             rows={rows}
             health={health}
             canHealth={canHealth && items.some(([k]) => k === 'monitoring')}
             canRelay={items.some(([k]) => k === 'relay')}
+            readMutes={readMutes}
             go={go}
           />
         )}

@@ -306,6 +306,30 @@ for (const lang of ['ru', 'en']) {
   );
 }
 
+test('pause link targets a single node without reading every pause list', async (t) => {
+  const ui = screen(t, report(node({ id: 'n+2' })), { NotificationMutes: 'MuteView' });
+  const root = await ui.settle();
+  assert.equal(elements(root, 'MuteView').length, 0);
+  const link = elements(root, 'a').find((a) => text(a) === 'Паузы Telegram');
+  assert.equal(link.props.href, '/new/nodes/n%2B2?tab=monitoring#telegram-pauses');
+  assert.doesNotMatch(text(ui.render({ NotificationMutes: undefined })), /Паузы Telegram/);
+});
+
+for (const mode of ['axottle_managed', 'agentless']) {
+  test(mode + ' · detail scopes Telegram pauses by project, node and write access', async (t) => {
+    const ui = screen(t, detail({ management_mode: mode }), { id: 'a', NotificationMutes: 'MuteView' });
+    const [block] = elements(await ui.settle(), 'MuteView');
+    assert.equal(block.props.id, 'a');
+    assert.equal(block.props.name, 'Edge');
+    assert.equal(block.props.manage, false);
+    const [enabled] = elements(ui.render({ canManageMutes: true }), 'MuteView');
+    assert.equal(enabled.props.manage, true);
+    assert.notEqual(enabled.props.key, block.props.key);
+    assert.equal(elements(ui.render({ project: 'p2' }), 'MuteView').length, 0);
+    assert.equal(elements(ui.render({ NotificationMutes: undefined }), 'MuteView').length, 0);
+  });
+}
+
 test('unknown, missing, disabled and stale readings never inherit a former alarm', async (t) => {
   const ui = screen(
     t,

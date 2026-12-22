@@ -1,7 +1,7 @@
 'use client';
 import React, { useMemo, useState } from 'react';
 import { useText } from '@/lib/state';
-import { channels as source, chartWindow, number, segments, timeLabel } from './detail-model.mjs';
+import { channels as source, chartWindow, diskSize, diskWindow, number, segments, timeLabel } from './detail-model.mjs';
 import s from './detail.module.css';
 
 function Line({ points, axis, max, i }) {
@@ -127,6 +127,31 @@ function Plot({ window: { points, max }, channel, events }) {
     </>
   );
 }
+function DiskSummary({ report, hours }) {
+  const t = useText();
+  const disk = diskWindow(report, hours);
+  if (!disk) return null;
+  const { at, first, total, free, change, stale } = disk;
+  return (
+    <dl className={s.storage} data-disk-storage="">
+      <div>
+        <dt>{t('Свободно на диске', 'Free disk space')}</dt>
+        <dd>{diskSize(free, t)} <small>{t('из', 'of')} {diskSize(total, t)}</small></dd>
+        <dd><small>{stale ? t('Замер устарел', 'Stale reading') : t('Замер', 'Measured')} · {timeLabel(at)}</small></dd>
+      </div>
+      <div>
+        <dt>{t('Изменение занятого места', 'Change in used space')}</dt>
+        <dd>{change === null ? '—' : (change > 0 ? '+' : '') + diskSize(change, t)}</dd>
+        <dd><small>
+          {change === null
+            ? t('Нужны два замера при одинаковом размере диска', 'Two readings with the same disk capacity required')
+            : timeLabel(first) + ' – ' + timeLabel(at)}
+        </small></dd>
+      </div>
+    </dl>
+  );
+}
+
 export function Traffic({ chart, hours, setHours, series, setSeries, events }) {
   const t = useText();
   const channels = useMemo(
@@ -166,6 +191,7 @@ export function Traffic({ chart, hours, setHours, series, setSeries, events }) {
           </button>
         ))}
       </div>
+      {series === 'disk' && data?.hasSamples && <DiskSummary report={chart.data} hours={hours} />}
       {data?.hasSamples ? (
         <Plot key={series + hours} window={data} channel={channel} events={events} />
       ) : (

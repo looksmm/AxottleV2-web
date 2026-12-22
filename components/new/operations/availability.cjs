@@ -447,7 +447,10 @@ function outcome(v) {
   return v.code === 'ok' && !(v.http >= 500) ? 'passed' : 'unknown';
 }
 
-function Availability({ React, api, SectionIntro, Button, project, lang, id = '', canViewHealth = true }) {
+function Availability({
+  React, api, SectionIntro, Button, project, lang, id = '', canViewHealth = true,
+  NotificationMutes, canManageMutes = false,
+}) {
   const h = React.createElement;
   const ru = (lang || document.documentElement.lang || navigator.language).toLowerCase().startsWith('ru');
   const t = (r, e) => (ru ? r : e);
@@ -847,6 +850,14 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
                   },
                   t('Проверки и история', 'Checks and history'),
                 ),
+                NotificationMutes && h(
+                  'a',
+                  {
+                    href: '/new/nodes/' + encodeURIComponent(n.id) + '?tab=monitoring#telegram-pauses',
+                    'aria-label': t('Паузы Telegram · ', 'Telegram pauses · ') + (n.name || n.id),
+                  },
+                  t('Паузы Telegram', 'Telegram pauses'),
+                ),
               ),
             );
           }),
@@ -1177,6 +1188,10 @@ function Availability({ React, api, SectionIntro, Button, project, lang, id = ''
         h('p', { role: 'alert' }, t('Не удалось скачать отчёт.', 'Could not download the report.')),
       h('div', { className: 'av-sources' }, source('core'), source('xray')),
     ),
+    NotificationMutes && h(NotificationMutes, {
+      key: JSON.stringify([project, id, canManageMutes]),
+      api, project, id, name: n.name || id, ru, manage: canManageMutes,
+    }),
     peers,
     h(
       'section',
