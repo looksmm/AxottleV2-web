@@ -90,3 +90,26 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
 }
+.options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(134px, 100%), 1fr));
+  gap: 12px;
+}
+.options [aria-pressed='true'] {
+  border-color: var(--axo-accent);
+  color: var(--axo-text);
+  background: color-mix(in srgb, var(--axo-accent) 15%, var(--axo-surface));
+}
+.timer {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  background: var(--axo-surface-2);
+  border: 1px solid var(--axo-border);
+  padding: 14px;
+  border-radius: var(--axo-radius-sm);
+  font-variant-numeric: tabular-nums;
+}
+.timer p {
+  margin: 0;
+}

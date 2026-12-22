@@ -11,10 +11,12 @@ export const sshManaged = (n, project) =>
   n.node_type !== 'bot_runner' &&
   n.status === 'active';
 const port = (p) => Number.isSafeInteger(p) && p > 0 && p <= 65535;
-export function sshEligibility(n, project) {
+export const lockDurations = [300, 900, 3600];
+export function sshEligibility(n, project, lock = false) {
   if (!sshManaged(n, project)) return 'excluded';
   if (!port(n.ssh_port) || !port(n.node_port) || n.ssh_port === n.node_port) return 'ports';
   if (n.agent_status !== 'online' || n.directory?.has_agent === false) return 'offline';
+  if (lock) return n.capabilities?.can_pause_ssh === true ? 'eligible' : 'noTimer';
   if (n.capabilities?.can_guard_ssh !== true) return 'unsupported';
   return 'eligible';
 }
@@ -40,7 +42,8 @@ export function addresses(input) {
 
 const validID = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
 export function sshBody(node, project, previous, step, form) {
-  if (sshEligibility(node, project) !== 'eligible') throw Error();
+  const timed = step.startsWith('lock_');
+  if (sshEligibility(node, project, timed) !== 'eligible') throw Error();
   const body = {
     project,
     node_id: node.id,
@@ -48,9 +51,21 @@ export function sshBody(node, project, previous, step, form) {
     confirm: node.name,
     action: 'ssh_' + step,
   };
+  if (step === 'lock_plan' && !previous && lockDurations.includes(form.seconds))
+    return { ...body, seconds: form.seconds };
   if (step === 'plan' && !previous) return body;
   if (!validID(previous?.id) || previous.ssh_port !== node.ssh_port) throw Error();
   body.guard_id = previous.id;
+  if (timed) {
+    if (!previous.timed) throw Error();
+    if (step === 'lock_apply' && previous.phase === 'ready' && form.name === node.name &&
+        form.backup === true && lockDurations.includes(previous.seconds) && previous.seconds === form.seconds)
+      return { ...body, seconds: previous.seconds, backup_confirmed: true };
+    if (step === 'lock_cancel' && previous.phase === 'locked' && form.name === node.name) return body;
+    if (step === 'lock_status') return body;
+    throw Error();
+  }
+  if (previous.timed) throw Error();
   if (step === 'apply' && previous.phase === 'ready' && form.name === node.name && form.backup === true) {
     const sources = addresses(form.ips);
     if (sources) return { ...body, sources, backup_confirmed: true };
@@ -83,14 +98,21 @@ export function sshResult(body, reply) {
     ssh_apply: ['pending'],
     ssh_status: ['pending', 'confirmed', 'restored'],
     ssh_confirm: ['confirmed', 'restored'],
+    ssh_lock_plan: ['ready', 'locked'],
+    ssh_lock_apply: ['locked'],
+    ssh_lock_status: ['locked', 'restored'],
+    ssh_lock_cancel: ['restored'],
   };
   if (
     !phases[body.action]?.includes(g.phase) ||
+    (g.phase === 'locked' && (!Number.isSafeInteger(g.rollback_at) || g.rollback_at <= reply.now ||
+      g.rollback_at > reply.now + (body.action === 'ssh_lock_apply' ? body.seconds : 3600) + 30)) ||
     (g.phase === 'pending' &&
       (!Number.isSafeInteger(g.rollback_at) || g.rollback_at <= 0 || g.rollback_at > reply.now + 300))
   )
     throw Error();
   return {
+    ...(body.action.startsWith('ssh_lock_') && { timed: true, seconds: body.seconds }),
     id: g.id,
     ssh_port: g.ssh_port,
     phase: g.phase,
@@ -104,13 +126,14 @@ export function sshResult(body, reply) {
 // another visit, a failed call or a rollback can only be inspected.
 export function sshAdvance(queue, step, result) {
   if (step === 'next') {
-    if (queue.halted || queue.current?.phase !== 'confirmed' || queue.index + 1 >= queue.nodes.length)
+    if (queue.halted || !['confirmed', 'locked'].includes(queue.current?.phase) || queue.index + 1 >= queue.nodes.length)
       throw Error();
     return { ...queue, index: queue.index + 1, current: null };
   }
-  if (queue.halted && step !== 'status') throw Error();
+  if (queue.halted && !['status','lock_status','lock_cancel'].includes(step)) throw Error();
   const halted =
-    queue.halted || !result || result.phase === 'restored' || (step === 'plan' && result.phase === 'pending');
+    queue.halted || !result || result.phase === 'restored' || (step === 'plan' && result.phase === 'pending') ||
+    (step === 'lock_plan' && result.phase === 'locked');
   const current = result || queue.current;
   const states = [...queue.states];
   states[queue.index] = result ? result.phase : 'unknown';

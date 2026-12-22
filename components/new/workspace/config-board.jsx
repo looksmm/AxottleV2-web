@@ -513,7 +513,11 @@ export function ConfigBoard({ project, tab, listing, saved, create, feedback, ac
                   {expanded && (
                     <div className={s.detail}>
                       {row.description && <p>{row.description}</p>}
-                      {pool ? <PoolDetails row={row} /> : <FlowDetails row={row} health={health} />}
+                      {pool ? (
+                        <PoolDetails row={row} />
+                      ) : (
+                        <FlowDetails row={row} health={health} tab={tab} />
+                      )}
                       <div className={s.actions}>
                         <Scheme row={row} pool={pool} full overview={overview} />
                         {actions(row)}

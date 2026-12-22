@@ -19,6 +19,7 @@ import {
   routeHistory,
 } from './config-model.mjs';
 import { configText, failure } from './config-copy.mjs';
+import { HostComparison } from './host-comparison';
 import s from './configs.module.css';
 
 export function Indicator({ info: [tone, text] }) {
@@ -446,8 +447,9 @@ function Analytics({ cells }) {
     </>
   );
 }
-export function FlowDetails({ row, health }) {
+export function FlowDetails({ row, health, tab }) {
   const t = useText();
+  const { can, scope } = useSession();
   const applied = !!row.active_version_id,
     links = visiblePools(row);
   const transit = row.members.filter((m) => m.role !== 'entry');
@@ -472,6 +474,12 @@ export function FlowDetails({ row, health }) {
         <p data-tone="warn">
           {t('Нужно сверить результат незавершённого применения.', 'Review the incomplete deployment.')}
         </p>
+      )}
+      {applied && can('connection_units.view') && can('remnawave.view') && (
+        <HostComparison
+          key={JSON.stringify([scope, tab, row.project_id, row.id, row.active_version_id])}
+          row={row}
+        />
       )}
       {applied && row.entries.length > 0 && (
         <div className={s.route}>

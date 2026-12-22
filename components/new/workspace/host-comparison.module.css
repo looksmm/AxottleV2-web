@@ -1,0 +1,85 @@
+.wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.wrap .trigger {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  height: auto;
+  padding-block: 8px;
+  white-space: normal;
+}
+.line p {
+  flex: 1 1 22rem;
+  min-width: 0;
+}
+.line p,
+.line time,
+.uuid,
+.field small {
+  color: var(--axo-text-muted);
+  font-size: 12px;
+}
+.host {
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+}
+.host summary {
+  padding: 12px;
+  line-height: 1.65;
+}
+.host summary span::before {
+  content: ' · ';
+  color: var(--axo-text-muted);
+}
+.uuid {
+  margin: 0 12px 12px;
+}
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) repeat(2, minmax(0, 1fr));
+  align-items: center;
+  border-top: 1px solid var(--axo-divider);
+  padding: 10px 12px;
+  gap: 8px 12px;
+}
+.field dt {
+  font-weight: 500;
+}
+.field small {
+  display: block;
+}
+.field[data-state='different'] {
+  background: var(--axo-surface-2);
+}
+@container (max-width: 620px) {
+  .field {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .field dt {
+    grid-column: 1 / -1;
+  }
+}
+@container (max-width: 385px) {
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .host summary span {
+    display: block;
+  }
+  .host summary span::before {
+    content: none;
+  }
+}

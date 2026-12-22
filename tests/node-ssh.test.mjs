@@ -140,3 +140,48 @@ test('rollback, loss of confirmation or a previously pending change halt a batch
     assert.throws(() => sshAdvance(sshAdvance(stopped, 'status', approved), 'next'));
   }
 });
+
+const pausable = { ...host, capabilities: { can_pause_ssh: true } };
+test('Timed SSH requires independent support, an approved duration and the same plan', () => {
+  assert.equal(sshEligibility(host, 'p', true), 'noTimer');
+  assert.equal(sshEligibility(pausable, 'p'), 'unsupported');
+  assert.equal(sshEligibility(pausable, 'p', true), 'eligible');
+  const plan = (seconds) => sshBody(pausable, 'p', null, 'lock_plan', { seconds });
+  for (const n of [undefined, '300', 0, 60, 301, 86400]) assert.throws(() => plan(n));
+  for (const seconds of [300, 900, 3600]) {
+    const body = plan(seconds);
+    assert.equal(body.action, 'ssh_lock_plan');
+    const ready = sshResult(body, response(body, guard));
+    const apply = (values) => sshBody(pausable, 'p', ready, 'lock_apply', { ...form, seconds, ...values });
+    for (const values of [{ name: '' }, { backup: false }, { seconds: seconds === 300 ? 900 : 300 }])
+      assert.throws(() => apply(values));
+    assert.throws(() => sshBody(pausable, 'p', ready, 'apply', form));
+    const change = apply({});
+    assert.equal(change.guard_id, id);
+    assert.equal(change.seconds, seconds);
+    assert.equal('sources' in change, false);
+    const locked = { ...guard, phase: 'locked', rollback_at: 1000 + seconds };
+    for (const rollback_at of [undefined, 1000, 1031 + seconds])
+      assert.throws(() => sshResult(change, response(change, { ...locked, rollback_at })));
+    const result = sshResult(change, response(change, locked));
+    const active = sshAdvance(queued, 'lock_apply', result);
+    assert.equal(sshAdvance(active, 'next').index, 1);
+    const inspect = sshBody(pausable, 'p', result, 'lock_status', {});
+    assert.equal(inspect.guard_id, id);
+    assert.equal('seconds' in inspect, false);
+    assert.throws(() => sshBody(pausable, 'p', result, 'lock_cancel', {}));
+    const cancel = sshBody(pausable, 'p', result, 'lock_cancel', form);
+    const done = sshResult(cancel, response(cancel, { ...guard, phase: 'restored' }));
+    assert.equal(sshAdvance(active, 'lock_cancel', done).halted, true);
+  }
+});
+
+test('A rediscovered SSH pause allows status and early release but stops batch progression', () => {
+  const plan = sshBody(pausable, 'p', null, 'lock_plan', { seconds: 300 });
+  const result = sshResult(plan, response(plan, { ...guard, phase: 'locked', rollback_at: 4470 }));
+  const stopped = sshAdvance(queued, 'lock_plan', result);
+  assert.throws(() => sshAdvance(stopped, 'next'));
+  assert.equal(sshAdvance(stopped, 'lock_status', result).halted, true);
+  assert.equal(sshAdvance(stopped, 'lock_cancel', { ...result, phase: 'restored' }).halted, true);
+  assert.throws(() => sshBody(pausable, 'p', result, 'lock_apply', { ...form, seconds: 300 }));
+});
