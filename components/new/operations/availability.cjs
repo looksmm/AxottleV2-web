@@ -46,13 +46,29 @@ function agentState(n, view) {
   return n.capable === false ? 'outdated' : 'online';
 }
 
+// Only Core can distinguish an isolated peer failure from a general outage.
+// The list intentionally omits readings. Never infer this from path counts.
+function partialPeers(n, view) {
+  if (
+    n.signal?.status !== 'partial' ||
+    n.stale ||
+    paused(n, view) ||
+    independent(n) ||
+    relay(n) ||
+    !view.peers ||
+    n.supported === false
+  )
+    return [];
+  return array(n.partial_sources).filter((k) => text(k) && k !== n.id && sourceGroup(k) === 'peers');
+}
+
 function status(n, view) {
   if (independent(n)) {
     const states = ['core', 'xray'].map((key) => availabilityReadingState(n, key, view));
     return ['incident', 'recovering', 'pending'].find((key) => states.includes(key)) || 'agentless';
   }
   if (paused(n, view)) return 'paused';
-  if (n.stale) return 'stale';
+  if (n.stale || n.partialExpired) return 'stale';
   const alarms = activeAlarms(n, view);
   if (alarms.length) {
     const recovering = array(n.recovering_sources);
@@ -62,9 +78,20 @@ function status(n, view) {
       ? 'recovering'
       : 'incident';
   }
+  const partial = partialPeers(n, view);
+  const keys = Object.keys(n.sources || {});
+  if (partial.length && !keys.length) return 'partial';
   if (n.sources) {
-    const states = Object.keys(n.sources).map((key) => availabilityReadingState(n, key, view));
+    const states = keys.map((key) => availabilityReadingState(n, key, view));
     if (states.includes('pending')) return 'pending';
+    // A third, stale peer must not invalidate two fresh, independent origins.
+    // A passing Xray tunnel alone cannot establish HTTPS reachability.
+    if (
+      partial.length &&
+      states.includes('partial') &&
+      keys.some((key, i) => key !== 'xray' && key !== n.id && states[i] === 'ok')
+    )
+      return 'partial';
     if (states.includes('stale')) return 'stale';
     if (!states.includes('ok') || states.includes('unknown') || n.signal?.status === 'incident')
       return 'unknown';
@@ -133,6 +160,15 @@ function availabilityReadingState(n, key, view, now = Date.parse(view.now)) {
   const age = now - v.at * 1000;
   if (n.stale || v.stale || age < -60000 || age > sourceLifetime(n, key, view)) return 'stale';
   if (!ratio(v) || !text(v.code) || ['unknown', 'unsupported'].includes(v.code)) return 'unknown';
+  if (
+    n.signal?.status === 'partial' &&
+    key !== n.id &&
+    sourceGroup(key) === 'peers' &&
+    array(n.partial_sources).includes(key)
+  ) {
+    if (n.partialExpired || (n.expires_at !== undefined && !(Date.parse(n.expires_at) > now))) return 'stale';
+    return 'partial';
+  }
   const confirmed = Array.isArray(n.incident_sources)
     ? n.signal?.status === 'incident' && n.incident_sources.includes(key)
     : !saved;
@@ -174,7 +210,7 @@ function validResponse(data, project, id) {
       ['stale', 'paused', 'has_agent', 'live', 'capable', 'supported'].some(
         (k) => n[k] != null && typeof n[k] !== 'boolean',
       ) ||
-      ['history', 'daily', 'peer_ids', 'incident_sources', 'recovering_sources'].some(
+      ['history', 'daily', 'peer_ids', 'incident_sources', 'recovering_sources', 'partial_sources'].some(
         (k) => n[k] != null && !Array.isArray(n[k]),
       ) ||
       (n.sources != null && (Array.isArray(n.sources) || typeof n.sources !== 'object'))
@@ -231,14 +267,17 @@ function useReport(React, api, project, id, forget) {
         if (n.live && n.heartbeat_at !== undefined && expired('heartbeat:' + n.id, 120000))
           n = { ...n, heartbeatExpired: true };
         if (paused(n, snapshot) || n.stale) return n;
-        // The list does not include readings. Core supplies the first
-        // confirmation deadline there. In detail let each source expire alone.
-        const deadline =
-          !id && n.expires_at !== undefined
-            ? Date.parse(text(n.expires_at)) - Math.min(serverTime, Date.parse(n.updated_at)) - 1
-            : lifetime;
-        if (aged || !Number.isFinite(deadline) || expired('node:' + n.id, Math.min(lifetime, deadline)))
+        if (aged || expired('node:' + n.id))
           return { ...n, stale: true };
+        // Partial status also depends on the successful HTTPS origin. Retire
+        // the summary at its deadline while keeping independent readings.
+        if ((!id || n.signal?.status === 'partial') && n.expires_at !== undefined) {
+          const deadline = Date.parse(text(n.expires_at)) - Math.min(serverTime, Date.parse(n.updated_at)) - 1;
+          if (!Number.isFinite(deadline) || expired('node:' + n.id, deadline)) {
+            if (!id) return { ...n, stale: true };
+            n = { ...n, partialExpired: true };
+          }
+        }
         if (!id) {
           if (!n.path_counts) return n;
           const until = Date.parse(text(n.path_counts.expires_at));
@@ -434,6 +473,11 @@ function reason(n, state, view, t) {
       'Сбой пока не подтверждён. Нужен следующий замер.',
       'The failure needs another measurement for confirmation.',
     );
+  if (state === 'partial')
+    return t(
+      'HTTPS отвечает из другой точки. Отдельные маршруты не прошли проверку или восстанавливаются.',
+      'HTTPS responded from another location. Some routes failed a check or are recovering.',
+    );
   if (state === 'recovering')
     return t(
       'Есть успешный замер. Ждём подтверждения восстановления.',
@@ -580,6 +624,7 @@ function Availability({
     ok: t('Доступна', 'Available'),
     incident: t('Сбой', 'Incident'),
     pending: t('Перепроверка', 'Rechecking'),
+    partial: t('Часть маршрутов', 'Some routes'),
     stale: t('Нет свежих данных', 'No fresh data'),
     unknown: t('Недостаточно данных', 'Insufficient data'),
     paused: t('Пауза', 'Paused'),
@@ -639,7 +684,14 @@ function Availability({
     );
   const incidentKeys = (n) => activeAlarms(n, view);
   const signalDetail = (n, state) => {
-    if (!['incident', 'recovering'].includes(state)) return null;
+    if (!['incident', 'recovering', 'partial'].includes(state)) return null;
+    const summary = (keys) =>
+      keys
+        .slice(0, 4)
+        .map((key) => label(key, n))
+        .join(' · ') + (keys.length > 4 ? ' +' + (keys.length - 4) : '');
+    if (state === 'partial')
+      return note(t('HTTPS с нод · ', 'HTTPS from peers · '), summary(partialPeers(n, view)));
     const sources = incidentKeys(n);
     const recovering =
       state === 'incident'
@@ -651,11 +703,6 @@ function Availability({
         : [];
     const confirmed = new Set(recovering);
     const main = sources.filter((key) => !confirmed.has(key));
-    const summary = (keys) =>
-      keys
-        .slice(0, 4)
-        .map((key) => label(key, n))
-        .join(' · ') + (keys.length > 4 ? ' +' + (keys.length - 4) : '');
     return group(
       seconds(n.signal?.since) &&
         n.signal.since <= Date.parse(view.now) / 1000 + 60 &&
@@ -703,6 +750,7 @@ function Availability({
       pending: labels.pending,
       unknown: t('Нет данных', 'No data'),
       paused: labels.paused,
+      partial: labels.partial,
     };
     const counts = Object.fromEntries(Object.keys(categories).map((k) => [k, 0]));
     const origins = new Map();
@@ -719,6 +767,7 @@ function Availability({
       if (origin && !failures?.has(origin)) continue;
       if (filter && group !== filter) continue;
       const alarms = group === 'incident' ? incidentKeys(n) : [];
+      const partial = state === 'partial' ? partialPeers(n, view) : [];
       const agent = agentState(n, view);
       if (
         scope &&
@@ -741,6 +790,8 @@ function Availability({
           agentLabels[agent],
           ...alarms,
           ...alarms.map((key) => label(key, n)),
+          ...partial,
+          ...partial.map((key) => label(key, n)),
         ]
           .join(' ')
           .toLowerCase();
@@ -748,7 +799,7 @@ function Availability({
       }
       matches.push({ n, state });
     }
-    const rank = { incident: 0, recovering: 1, pending: 2, stale: 3, unknown: 4, paused: 5, ok: 6 };
+    const rank = { incident: 0, recovering: 1, pending: 2, stale: 3, unknown: 4, partial: 5, paused: 6, ok: 7 };
     if (order === 'attention') matches.sort((a, b) => rank[a.state] - rank[b.state]);
     if (order === 'oldest')
       matches.sort((a, b) => (Date.parse(a.n.updated_at) || 0) - (Date.parse(b.n.updated_at) || 0));
@@ -813,6 +864,7 @@ function Availability({
               'aria-label': t('Фильтр по состоянию', 'Filter by status'),
             },
             Object.entries(categories).map(([key, title]) =>
+              (key !== 'partial' || counts.partial > 0 || filter === key) &&
               h(
                 'button',
                 {
@@ -1045,15 +1097,18 @@ function Availability({
     const valid = ratio(v);
     const measured = v && seconds(v.at);
     const confirmation = state === 'pending' && count(v.failed) && v.failed > 0 && v.failed < view.confirm;
-    const recovery = state === 'recovering' && count(v.passed) && v.passed < view.recover;
-    const title =
-      state === 'ok'
-        ? description(v, t)
-        : state === 'off' && panel && relay(n) && !port(n)
-          ? t('Мост не подтверждён', 'Relay not verified')
-          : state === 'off' && view.https && !n.supported
-            ? t('Цель недоступна для проверки', 'Ineligible target')
-            : labels[state];
+    const recovering = state === 'recovering' || (state === 'partial' && v.passed > 0 && outcome(v) === 'passed');
+    const recovery = recovering && count(v.passed) && v.passed < view.recover;
+    let title = labels[state];
+    if (state === 'partial')
+      title = recovering
+        ? t('Маршрут восстанавливается', 'Route recovering')
+        : t('Проверка маршрута не прошла', 'Route check failed');
+    else if (state === 'ok') title = description(v, t);
+    else if (state === 'off' && panel && relay(n) && !port(n))
+      title = t('Мост не подтверждён', 'Relay not verified');
+    else if (state === 'off' && view.https && !n.supported)
+      title = t('Цель недоступна для проверки', 'Ineligible target');
     return h(
       'article',
       { key, className: 'av-source', 'data-source': key, 'data-state': state },
@@ -1144,7 +1199,9 @@ function Availability({
     );
   }
 
-  const peerIDs = new Set([...array(n.peer_ids), ...Object.keys(sources)].filter((k) => text(k)));
+  const peerIDs = new Set(
+    [...array(n.peer_ids), ...partialPeers(n, view), ...Object.keys(sources)].filter((k) => text(k)),
+  );
   peerIDs.delete('core');
   peerIDs.delete('xray');
   peerIDs.delete(id);
@@ -1152,6 +1209,7 @@ function Availability({
     incident: 0,
     pending: 1,
     recovering: 2,
+    partial: 2,
     stale: 3,
     unknown: 4,
     missing: 5,

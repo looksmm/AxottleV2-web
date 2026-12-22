@@ -498,6 +498,60 @@ test('directory issues include availability once, respect scope and expire by th
   assert.deepEqual(filtered.display, [issue]);
 });
 
+for (const lang of ['ru', 'en']) {
+  const ru = lang === 'ru';
+  const t = (r, e) => (ru ? r : e);
+  test(lang + ' · isolated peer routes do not change the directory or its issue count', () => {
+    const data = (status) => ({ status, updated_at: iso(), expires_at: iso(30) });
+    const display = (fields) => nodeRow({ ...report(), ...fields }, false, lang, origin, false, true);
+    // Core omits availability when other HTTPS origins still confirm access.
+    const normal = display({});
+    const partial = display({ availability: data('partial') });
+    assert.equal(partial.availability, null);
+    assert.equal(partial.problem, false);
+    assert.deepEqual(normal.status, partial.status);
+    const lost = display({ agent_status: 'offline' });
+    assert.equal(lost.agent.tone, 'bad');
+    assert.equal(lost.problem, true);
+    const incident = display({ availability: data('incident') });
+    const pending = display({ availability: data('pending') });
+    assert.equal(incident.status.label, ru ? 'Сбой доступности' : 'Availability incident');
+    const rows = selectNodes([normal, partial, incident, pending, lost], {
+      filter: 'issues', query: '', order: 'issues',
+    });
+    assert.deepEqual(rows.display, [incident, lost, pending]);
+  });
+
+  test(lang + ' · a partial peer result stays neutral in the card, independent alarms remain actionable', () => {
+    const n = nodeRow(report(), false, lang, origin);
+    const pass = { at: origin / 1000, ok: 1, total: 1, code: 'ok' };
+    const failed = { ...pass, ok: 0, code: 'tcp', alarm: true, failed: 3 };
+    const row = {
+      id: n.id, management_mode: 'axottle_managed', supported: true, updated_at: iso(),
+      signal: { status: 'partial' }, partial_sources: ['other'], incident_sources: [],
+      peer_ids: ['other'], sources: { core: pass, other: failed }, expires_at: iso(9),
+    };
+    const view = { now: iso(), scheduler: true, https: true, peers: true, nodes: [row] };
+    const rows = (delay = 0) => detail.checkRows(n, view, iso(delay), t);
+    const peer = (delay) => rows(delay).find((r) => r.source === 'peers');
+    assert.equal(peer().label, ru ? 'Часть маршрутов' : 'Some routes');
+    assert.equal(peer().tone, 'muted');
+    assert.equal(peer().incomplete, false);
+    assert.equal(detail.nextCheckExpiry(view, origin), origin + 9000);
+    assert.equal(peer(9).state, 'stale');
+    row.signal.status = 'incident';
+    row.incident_sources = ['xray'];
+    row.sources.xray = failed;
+    assert.equal(detail.diagnosis(n, rows(), t).tone, 'bad');
+    assert.match(detail.diagnosis(n, rows(), t).title, /Xray/);
+    assert.equal(peer().state, 'pending');
+    row.incident_sources = ['core'];
+    row.sources = { core: failed, other: pass };
+    assert.equal(detail.diagnosis(n, rows(), t).tone, 'bad');
+    assert.match(detail.diagnosis(n, rows(), t).title, /HTTPS/);
+  });
+}
+
 test('wrongly shaped availability data never confirms a successful result', () => {
   const accept = (data) =>
     detail.validAvailability(

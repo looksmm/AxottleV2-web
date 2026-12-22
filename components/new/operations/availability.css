@@ -172,6 +172,9 @@
   color: var(--axo-status-ok);
   background: var(--axo-status-ok-soft);
 }
+.av-chip[data-state='partial'] {
+  color: var(--axo-text);
+}
 .av-chip:is([data-state='pending'], [data-state='recovering']) {
   color: var(--axo-status-warn);
   background: var(--axo-status-warn-soft);
@@ -197,7 +200,10 @@
   margin-top: 4px;
 }
 .av-stats {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--av-columns, 5), minmax(0, 1fr));
+}
+.av-stats:has(button[data-state='partial']) {
+  --av-columns: 6;
 }
 .av-stats button,
 .av-source {
@@ -476,6 +482,6 @@
 .av-outcomes dd {
   font-variant-numeric: tabular-nums;
 }
-.av-outcomes [data-partial='true'] {
+.av-node:not([data-state='partial']) .av-outcomes [data-partial='true'] {
   color: var(--axo-status-warn);
 }

@@ -131,7 +131,7 @@ export function validAvailability(data, id, project, mode) {
     (!node.management_mode || node.management_mode === mode) &&
     ['scheduler', 'https', 'peers'].every((key) => data[key] == null || typeof data[key] === 'boolean') &&
     ['paused', 'stale', 'supported'].every((key) => node[key] == null || typeof node[key] === 'boolean') &&
-    ['peer_ids', 'incident_sources', 'recovering_sources', 'history'].every(
+    ['peer_ids', 'incident_sources', 'recovering_sources', 'partial_sources', 'history'].every(
       (key) => node[key] == null || Array.isArray(node[key]),
     ) &&
     (node.sources == null || (typeof node.sources === 'object' && !Array.isArray(node.sources))) &&
@@ -149,6 +149,8 @@ export function nextCheckExpiry(health, now) {
   const updated = node.updated_at === undefined ? recorded : Date.parse(node.updated_at);
   let deadline = Math.min(recorded, updated) + 180001;
   if (!(deadline > now)) return Infinity;
+  const partialUntil = Date.parse(node.expires_at);
+  if (node.signal?.status === 'partial' && partialUntil > now) deadline = Math.min(deadline, partialUntil);
   for (const [key, r] of Object.entries(node.sources || {})) {
     if (r?.stale || !Number.isSafeInteger(r?.at) || r.at <= 0) continue;
     const expires = r.at * 1000 + sourceLifetime(node, key, health) + 1;
@@ -191,6 +193,7 @@ export function checkRows(n, health, asOf, t = ru) {
     off: t('Отключено', 'Disabled'),
     paused: health.scheduler === false ? t('Отключено', 'Disabled') : t('На паузе', 'Paused'),
     pending: t('Перепроверка', 'Rechecking'),
+    partial: t('Часть маршрутов', 'Some routes'),
     recovering: t('Восстановление', 'Recovery'),
   };
   function reading(key) {
@@ -216,7 +219,7 @@ export function checkRows(n, health, asOf, t = ru) {
         tone,
         source,
         progress: progress ? state : null,
-        incomplete: tone === 'muted' && !['paused', 'off'].includes(state),
+        incomplete: tone === 'muted' && !['paused', 'off', 'partial'].includes(state),
       },
       age,
       'monitoring',
@@ -260,7 +263,7 @@ export function checkRows(n, health, asOf, t = ru) {
     const peers = new Set([...(v.peer_ids || []), ...Object.keys(v.sources || {})]);
     const states = [...peers].filter((key) => key && ![n.id, 'core', 'xray'].includes(key)).map(reading);
     if (states.length) {
-      const state = ['incident', 'recovering', 'pending', 'stale', 'unknown', 'missing', 'ok'].find((s) =>
+      const state = ['incident', 'recovering', 'pending', 'partial', 'stale', 'unknown', 'missing', 'ok'].find((s) =>
         states.includes(s),
       );
       const failures = states.filter((s) => s === 'incident').length;

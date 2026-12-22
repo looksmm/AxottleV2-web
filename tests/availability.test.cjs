@@ -1051,6 +1051,112 @@ for (const lang of ['ru', 'en']) {
   );
 }
 
+const partial = {
+  signal: { status: 'partial' },
+  partial_sources: ['b'],
+  incident_sources: [],
+  recovering_sources: [],
+  expires_at: isoTime(25),
+};
+const failedPeer = { at, total: 1, ok: 0, code: 'tls_timeout', failed: 1 };
+for (const lang of ['ru', 'en']) {
+  const ru = lang === 'ru';
+  test(lang + ' · isolated peer routes remain searchable outside incident and agent filters', async (t) => {
+    const data = report(
+      node({ ...partial, path_counts: { expires_at: isoTime(10), peers: { ok: 1, total: 2 } } }),
+      node({ ...partial, id: 'offline', live: false }),
+      node({ id: 'x', signal: incident, incident_sources: ['xray'] }),
+      node({ id: 'web', signal: incident, incident_sources: ['core'] }),
+      node({ id: 'none', signal: incident, incident_sources: ['c'] }),
+      node({ id: 'pending', signal: { status: 'pending' } }),
+    );
+    const ui = screen(t, data, { lang });
+    const root = await ui.settle();
+    const cards = area(root, 'node');
+    assert.deepEqual(cards.map(state), ['partial', 'partial', 'incident', 'incident', 'incident', 'pending']);
+    assert.match(text(cards[0]), ru ? /Часть маршрутов.*HTTPS с нод · Peer/ : /Some routes.*HTTPS from peers · Peer/);
+    assert.match(text(cards[0]), /1 \/ 2/);
+    assert.equal(area(cards[0], 'alarm').length, 0);
+    assert.equal(area(cards[1], 'agent')[0].props['data-agent-state'], 'offline');
+    assert.match(text(cards[1]), ru ? /Нет связи/ : /Offline/);
+    const stats = elements(area(root, 'stats')[0], 'button');
+    const incidents = stats.find((e) => state(e) === 'incident');
+    const routes = stats.find((e) => state(e) === 'partial');
+    assert.equal(text(elements(incidents, 'strong')[0]), '3');
+    assert.equal(text(elements(routes, 'strong')[0]), '2');
+    incidents.props.onClick();
+    assert.deepEqual(ids(ui.render()), ['x', 'web', 'none']);
+    routes.props.onClick();
+    assert.deepEqual(ids(ui.render()), ['a', 'offline']);
+    await ui.click(ru ? 'Сбросить' : 'Clear');
+    assert.deepEqual(ids(choose(ui, 'scope', 'peers')), ['none']);
+    assert.deepEqual(ids(choose(ui, 'scope', 'agent')), ['offline']);
+    assert.deepEqual(ids(choose(ui, 'scope', 'xray')), ['x']);
+    assert.deepEqual(ids(choose(ui, 'scope', 'core')), ['web']);
+    choose(ui, 'scope', '');
+    elements(ui.render(), 'input')[0].props.onChange({ target: { value: 'Peer' } });
+    assert.deepEqual(ids(ui.render()), ['a', 'offline']);
+    assert.equal(ui.calls.length, 1);
+  });
+
+  test(lang + ' · partial routes keep exact readings, recovery, history and the corroborating deadline', async (t) => {
+    let wall = Date.parse(now);
+    t.mock.method(Date, 'now', () => wall);
+    const fields = {
+      ...partial,
+      peer_ids: ['b', 'c'],
+      history: [{ ...failedPeer, source: 'b' }],
+      sources: { b: failedPeer, c: sample },
+    };
+    const ui = screen(t, detail(fields), { id: 'a', lang });
+    const root = await ui.settle();
+    assert.equal(state(area(root, 'target')[0]), 'partial');
+    assert.equal(state(source(root, 'b')), 'partial');
+    assert.match(text(source(root, 'b')), ru ? /Тайм-аут TLS/ : /TLS timeout/);
+    assert.equal(state(source(root, 'c')), 'ok');
+    assert.match(text(area(root, 'recent')[0]), ru ? /Тайм-аут TLS/ : /TLS timeout/);
+    for (const b of [{ ...failedPeer, alarm: true, failed: 4 }, { ...sample, alarm: true, passed: 1 }]) {
+      ui.loader.get = () => detail({ ...fields, sources: { b, core: sample } });
+      const current = await ui.tick();
+      assert.equal(state(area(current, 'target')[0]), 'partial');
+      assert.equal(state(source(current, 'b')), 'partial');
+      if (b.passed) assert.match(text(source(current, 'b')), ru ? /Маршрут восстанавливается/ : /Route recovering/);
+    }
+    ui.hide(true);
+    wall += 26000;
+    ui.loader.get = () => new Promise(() => {});
+    ui.hide(false);
+    const expired = await ui.settle();
+    assert.equal(state(area(expired, 'target')[0]), 'stale');
+    assert.equal(state(source(expired, 'b')), 'stale');
+    assert.equal(state(source(expired, 'core')), 'ok');
+    assert.match(text(area(expired, 'recent')[0]), ru ? /Тайм-аут TLS/ : /TLS timeout/);
+  });
+}
+
+test('partial status requires explicit peer IDs, honors scoped summaries and never replaces an independent alarm', async (t) => {
+  const ui = screen(t, detail({ ...partial, sources: null }), { id: 'a', lang: 'en' });
+  const summary = await ui.settle();
+  assert.equal(state(area(summary, 'target')[0]), 'partial');
+  assert.equal(state(source(summary, 'b')), 'missing');
+  ui.loader.get = () => detail({ ...partial, sources: { b: failedPeer, xray: sample } });
+  assert.equal(state(area(await ui.tick(), 'target')[0]), 'unknown');
+  ui.loader.get = () => detail({ ...partial, sources: { b: failedPeer, core: sample, c: { ...sample, stale: true } } });
+  const mixed = await ui.tick();
+  assert.equal(state(area(mixed, 'target')[0]), 'partial');
+  assert.equal(state(source(mixed, 'c')), 'stale');
+  for (const key of ['core', 'xray']) {
+    ui.loader.get = () => detail({ ...partial, sources: { [key]: alarm }, signal: incident, incident_sources: [key] });
+    const current = await ui.tick();
+    assert.equal(state(area(current, 'target')[0]), 'incident');
+    assert.equal(state(source(current, key)), 'incident');
+  }
+  for (const partial_sources of [[], ['core'], ['xray'], ['a']]) {
+    ui.loader.get = () => detail({ ...partial, partial_sources, sources: null });
+    assert.equal(state(area(await ui.tick(), 'target')[0]), 'unknown');
+  }
+});
+
 test('the earliest sample expires path counts alone while the active incident stays visible', async (t) => {
   let wall = Date.parse(now);
   t.mock.method(Date, 'now', () => wall);
