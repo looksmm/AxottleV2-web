@@ -76,6 +76,9 @@ import {
   message,
   readCatalog,
   readList,
+  partnerDNS,
+  replaceDNS,
+  sameDomain,
   readReport,
   readSummary,
   readySteps,
@@ -379,11 +382,22 @@ function Workspace({
       (!proposal && !config.Domain && !dirty && id
         ? pool.domains.find((x) => x.available)
         : undefined);
-  const readyDomain = candidate?.state === "ready";
   const changedAddress =
     !!candidate?.available && candidate.domain !== item?.Draft.Domain;
+  const dns = partnerDNS(list?.edge, id);
+  const sameAddress = sameDomain(item?.Draft, config);
+  const needsGateway =
+    !!config.Domain &&
+    !!config.PartnerDomain &&
+    !changedAddress &&
+    sameAddress &&
+    dns.pending;
+  const readyDomain = !needsGateway && candidate?.state === "ready";
   const bound =
-    !!item?.Bound && item.Draft.Domain === (candidate?.domain || config.Domain);
+    !needsGateway &&
+    !!item?.Bound &&
+    sameAddress &&
+    item.Draft.Domain === (candidate?.domain || config.Domain);
   const assignmentLocked =
     !editable || waiting || cashDraft || !config.Name.trim();
   const business = useReading(
@@ -651,6 +665,9 @@ function Workspace({
       (old) =>
         old && {
           ...old,
+          edge: sameDomain(old.items.find((v) => v.ID === x.ID)?.Draft, x.Draft)
+            ? old.edge
+            : replaceDNS(old.edge, x.ID),
           items: old.items.some((v) => v.ID === x.ID)
             ? old.items.map((v) => (v.ID === x.ID ? x : v))
             : [x, ...old.items],
@@ -658,6 +675,32 @@ function Workspace({
     );
     select(x.ID);
     loadDraft(x);
+  }
+  async function refreshDNS(current: Item) {
+    if (!current.Draft.PartnerDomain || sameDomain(item?.Draft, current.Draft))
+      return;
+    try {
+      const data = await fetchList();
+      const fresh = data.items.find((v) => v.ID === current.ID);
+      if (
+        !fresh ||
+        fresh.Revision !== current.Revision ||
+        !sameDomain(fresh.Draft, current.Draft)
+      )
+        throw new FranchiseError(0);
+      setList(
+        (old) =>
+          old && { ...old, edge: replaceDNS(old.edge, current.ID, data.edge) },
+      );
+    } catch (e) {
+      if (lostAccess(e)) throw e;
+      fail(
+        t(
+          "Черновик сохранён. Обновите записи DNS.",
+          "Draft saved. Refresh the DNS records.",
+        ),
+      );
+    }
   }
   async function run(
     action: string,
@@ -800,15 +843,6 @@ function Workspace({
           accept(saved);
           if (Token) setChecks({ telegram: { at: "" } });
           persisted = true;
-          if (
-            saved.Draft.PartnerDomain &&
-            saved.Draft.Domain !== item?.Draft.Domain
-          ) {
-            setList(
-              (old) =>
-                old && { ...old, edge: old.edge && { ...old.edge, TXT: {} } },
-            );
-          }
         }
         if (action === "publish" && current) {
           const reply = await post(action, {
@@ -828,24 +862,7 @@ function Workspace({
               "Draft saved. Publish the bot to apply changes.",
             ),
           );
-        if (
-          current?.Draft.PartnerDomain &&
-          (!item?.Draft.PartnerDomain ||
-            current.Draft.Domain !== item.Draft.Domain)
-        ) {
-          try {
-            const data = await fetchList();
-            setList((old) => old && { ...old, edge: data.edge });
-          } catch (e) {
-            if (lostAccess(e)) throw e;
-            fail(
-              t(
-                "Черновик сохранён. Обновите записи DNS.",
-                "Draft saved. Refresh the DNS records.",
-              ),
-            );
-          }
-        }
+        if (current) await refreshDNS(current);
         return true;
       }
       if (!item) return false;
@@ -864,7 +881,12 @@ function Workspace({
         return true;
       }
       if (["pause", "provision", "bind", "restore"].includes(action)) {
-        accept(checkReply(action, res.item, pid, item));
+        const saved = checkReply(action, res.item, pid, item);
+        accept(saved);
+        if (action === "restore") {
+          suggest(undefined);
+          await refreshDNS(saved);
+        }
         if (action === "provision") bump((n) => n + 1);
         tell(
           (
@@ -1119,22 +1141,24 @@ function Workspace({
   const canOpenRegistry = deliveryConnection && pool.status !== "denied";
   const statusText =
     candidate &&
-    (candidate.state === "ready"
-      ? bound
-        ? t("DNS и HTTPS подтверждены", "DNS and HTTPS verified")
-        : t(
-            "DNS подтверждён · HTTPS при привязке",
-            "DNS verified · HTTPS on binding",
-          )
-      : candidate.state === "offline"
-        ? t("Нода недоступна", "Node unavailable")
-        : candidate.state === "dns"
-          ? t("Проверьте DNS", "Check DNS")
-          : candidate.state === "https"
-            ? t("Проверьте HTTPS", "Check HTTPS")
-            : candidate.state === "gateway"
-              ? t("Проверьте сервер выдачи", "Check the delivery server")
-              : t("Нет свежей проверки", "No recent check"));
+    (needsGateway
+      ? t("Шлюз не установлен", "Gateway not installed")
+      : candidate.state === "ready"
+        ? bound
+          ? t("DNS и HTTPS подтверждены", "DNS and HTTPS verified")
+          : t(
+              "DNS подтверждён · HTTPS при привязке",
+              "DNS verified · HTTPS on binding",
+            )
+        : candidate.state === "offline"
+          ? t("Нода недоступна", "Node unavailable")
+          : candidate.state === "dns"
+            ? t("Проверьте DNS", "Check DNS")
+            : candidate.state === "https"
+              ? t("Проверьте HTTPS", "Check HTTPS")
+              : candidate.state === "gateway"
+                ? t("Проверьте сервер выдачи", "Check the delivery server")
+                : t("Нет свежей проверки", "No recent check"));
   const replacing = changedAddress && item?.Draft.Domain;
   function saveAddress() {
     if (!candidate || !changedAddress || assignmentLocked) return;
@@ -1955,7 +1979,9 @@ function Workspace({
                   {candidate ? (
                     <div
                       className={d.status}
-                      data-delivery-state={candidate.state}
+                      data-delivery-state={
+                        needsGateway ? "gateway" : candidate.state
+                      }
                     >
                       <Server size={16} aria-hidden />
                       <span>
@@ -2058,7 +2084,11 @@ function Workspace({
                           variant="ghost"
                           leftIcon={<RefreshCw size={14} />}
                           disabled={!pool.status}
-                          onClick={pool.refresh}
+                          onClick={() => {
+                            pool.refresh();
+                            if (!dirty && config.PartnerDomain)
+                              void run("refresh");
+                          }}
                         >
                           {t("Обновить домены", "Refresh domains")}
                         </Button>
@@ -2067,14 +2097,8 @@ function Workspace({
                     {config.Domain && (
                       <div className={d.status}>
                         <span>{config.Domain}</span>
-                        <StatusLabel
-                          tone={
-                            item?.Bound && item.Draft.Domain === config.Domain
-                              ? "ok"
-                              : "muted"
-                          }
-                        >
-                          {item?.Bound && item.Draft.Domain === config.Domain
+                        <StatusLabel tone={bound ? "ok" : "muted"}>
+                          {bound
                             ? t("Привязан", "Bound")
                             : t("Нужна привязка", "Binding needed")}
                         </StatusLabel>
@@ -2096,22 +2120,41 @@ function Workspace({
                         />
                       </label>
                     )}
-                    {!readyDomain &&
-                      (list.edge?.IP || config.PartnerDomain) && (
-                        <label className={s.check}>
-                          <input
-                            type="checkbox"
-                            checked={!!config.PartnerDomain}
-                            onChange={(e) => {
-                              suggest(undefined);
-                              pool.setManual(true);
-                              update({ PartnerDomain: e.target.checked });
-                            }}
-                          />{" "}
-                          {t("Домен партнёра", "Partner domain")}
-                        </label>
-                      )}
-                    {readyDomain ? (
+                    {!readyDomain && (dns.ip || config.PartnerDomain) && (
+                      <label className={s.check}>
+                        <input
+                          type="checkbox"
+                          checked={!!config.PartnerDomain}
+                          onChange={(e) => {
+                            suggest(undefined);
+                            pool.setManual(true);
+                            update({ PartnerDomain: e.target.checked });
+                          }}
+                        />{" "}
+                        {t("Домен партнёра", "Partner domain")}
+                      </label>
+                    )}
+                    {needsGateway ? (
+                      <p role="status" data-partner-gateway="pending">
+                        {t(
+                          "Для выбранной ноды ещё не установлен шлюз. Подготовьте шлюз в разделе «Выдача подписок», затем обновите домены.",
+                          "The selected node has no gateway yet. Set it up in Subscription delivery, then refresh domains.",
+                        )}
+                        {canOpenRegistry && (
+                          <>
+                            {" "}
+                            <a
+                              className={s.highlight}
+                              href={domainSettings}
+                              target="_blank"
+                              rel="noopener"
+                            >
+                              {t("Агенты и домены", "Agents and domains")}
+                            </a>
+                          </>
+                        )}
+                      </p>
+                    ) : readyDomain ? (
                       changedAddress ? (
                         <p>
                           {t(
@@ -2135,14 +2178,18 @@ function Workspace({
                         )
                       )
                     ) : config.PartnerDomain ? (
-                      !list.edge?.IP ? (
+                      !dirty && sameAddress && !dns.ip ? (
                         <p>
                           {t(
                             "Подключите сервер выдачи для доменов партнёров.",
                             "Connect the delivery server to enable partner domains.",
                           )}
                         </p>
-                      ) : dirty || !id || !list.edge.TXT?.[id] ? (
+                      ) : dirty ||
+                        !sameAddress ||
+                        !id ||
+                        !dns.proof ||
+                        !dns.ip ? (
                         <p>
                           {t(
                             "Введите домен и сохраните черновик, чтобы получить две записи для DNS.",
@@ -2161,7 +2208,7 @@ function Workspace({
                             A · {config.Domain}
                             <Input
                               readOnly
-                              value={list.edge.IP}
+                              value={dns.ip}
                               onFocus={(e) => e.target.select()}
                             />
                           </label>
@@ -2169,7 +2216,7 @@ function Workspace({
                             TXT · _axottle.{config.Domain}
                             <Input
                               readOnly
-                              value={list.edge.TXT[id]}
+                              value={dns.proof}
                               onFocus={(e) => e.target.select()}
                             />
                           </label>
@@ -2199,6 +2246,7 @@ function Workspace({
                           !editable ||
                           !id ||
                           dirty ||
+                          needsGateway ||
                           !config.Domain ||
                           !config.External
                         }

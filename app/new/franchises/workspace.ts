@@ -17,6 +17,50 @@ import {
 } from "./model";
 
 export type Text = (ru: string, en: string) => string;
+
+export function sameDomain(a: Config | undefined, b: Config) {
+  return (
+    !!a &&
+    a.Domain === b.Domain &&
+    a.Connection === b.Connection &&
+    !!a.PartnerDomain === !!b.PartnerDomain
+  );
+}
+
+// Only an absent override inherits the project gateway. An explicit empty
+// target means this server still needs its own gateway.
+export function partnerDNS(edge: List["edge"], id?: string) {
+  const targets = edge?.Targets;
+  const override = !!id && !!targets && Object.hasOwn(targets, id);
+  const address = override ? targets[id] : edge?.IP;
+  const proof =
+    id && edge?.TXT && Object.hasOwn(edge.TXT, id) ? edge.TXT[id] : "";
+  const ip = typeof address === "string" ? address.trim() : "";
+  return {
+    ip,
+    proof: typeof proof === "string" ? proof : "",
+    pending: override && !ip,
+  };
+}
+
+// A refreshed list may also contain newer revisions of unrelated services.
+// Only copy the verified owner's records into the current draft snapshot.
+export function replaceDNS(
+  edge: List["edge"],
+  id: string,
+  next?: List["edge"],
+) {
+  if (!edge && !next) return;
+  const TXT = { ...edge?.TXT };
+  const Targets = { ...edge?.Targets };
+  delete TXT[id];
+  delete Targets[id];
+  if (next?.TXT && Object.hasOwn(next.TXT, id)) TXT[id] = next.TXT[id];
+  if (next?.Targets && Object.hasOwn(next.Targets, id))
+    Targets[id] = next.Targets[id];
+  return { IP: next?.IP ?? edge?.IP ?? "", TXT, Targets };
+}
+
 export const sections = [
   "overview",
   "plans",

@@ -524,6 +524,116 @@ const manualDomain = (ui) =>
   ui.find((p) => p.placeholder === "sub.example.org");
 const domainSettings = (ui) => ui.find((p) => p.href?.includes("pane=agent"));
 
+const partnerItem = (domain, Revision = 2) => {
+  const x = item({ Revision, Bound: false });
+  x.Draft.PartnerDomain = true;
+  x.Draft.Domain = domain;
+  return x;
+};
+const withDNS = (service, Targets, proof = "check-studio") => ({
+  ...list([service]),
+  edge: { IP: "192.0.2.1", Targets, TXT: { studio: proof } },
+});
+const dnsField = (ui, value) => ui.find((p) => p.readOnly && p.value === value);
+test("DNS defaults to the project IP only when the franchise has no explicit target", async () => {
+  for (const [targets, address] of [
+    [undefined, "192.0.2.1"],
+    [{ other: "192.0.2.7" }, "192.0.2.1"],
+    [{ studio: "192.0.2.2" }, "192.0.2.2"],
+  ]) {
+    const ui = screen(domainPage);
+    await ui.reply(withDNS(partnerItem("manual.test"), targets));
+    assert.ok(dnsField(ui, address));
+    assert.ok(dnsField(ui, "check-studio"));
+    if (targets?.studio) assert.equal(dnsField(ui, "192.0.2.1"), undefined);
+  }
+});
+test("a missing gateway hides old A and TXT, blocks binding and still allows a different SUB address", async () => {
+  const ui = screen(domainPage, true, true);
+  await ui.reply(withDNS(partnerItem("manual.test"), { studio: "" }));
+  await ui.reply({
+    ...availablePool,
+    nodes: [{ id: "s2", name: "SUB-2", ip: "192.0.2.2" }],
+    domains: [
+      { domain: "manual.test", kind: "draft", state: "ready" },
+      {
+        domain: "another.test",
+        kind: "free",
+        state: "ready",
+        node_id: "s2",
+        ip: "192.0.2.2",
+        can_partner: true,
+      },
+    ],
+  });
+  assert.equal(dnsField(ui, "192.0.2.1"), undefined);
+  assert.equal(dnsField(ui, "check-studio"), undefined);
+  assert.ok(ui.find((p) => p["data-partner-gateway"] === "pending"));
+  assert.equal(
+    ui.find((p) => p.children === "Привязать и проверить HTTPS").disabled,
+    true,
+  );
+  poolSelector(ui).onChange("another.test");
+  ui.render();
+  assert.equal(poolSelector(ui).value, "another.test");
+  assert.equal(
+    ui.find((p) => p["data-partner-gateway"] === "pending"),
+    undefined,
+  );
+  assert.equal(ui.calls.length, 2);
+  ui.click("Подтвердить замену");
+  await tick();
+  assert.equal(ui.last().body.Draft.Domain, "another.test");
+  assert.equal(ui.last().body.Draft.PartnerDomain, true);
+});
+test("changes, delayed saves and stale list responses cannot pair an old IP with a new domain", async () => {
+  for (const stale of [false, true]) {
+    const ui = screen(domainPage);
+    const old = withDNS(partnerItem("old.test"), { studio: "192.0.2.4" });
+    await ui.reply(old);
+    assert.ok(dnsField(ui, "192.0.2.4"));
+    manualDomain(ui).onChange({ target: { value: "new.test" } });
+    ui.render();
+    assert.equal(dnsField(ui, "192.0.2.4"), undefined);
+    ui.click("Сохранить черновик");
+    await tick();
+    const saved = partnerItem("new.test", 3);
+    await ui.reply({ item: saved });
+    assert.equal(ui.last().path, "");
+    assert.equal(dnsField(ui, "192.0.2.4"), undefined);
+    assert.equal(dnsField(ui, "check-studio"), undefined);
+    await ui.reply(
+      stale ? old : withDNS(saved, { studio: "192.0.2.5" }, "new-check"),
+    );
+    assert.equal(dnsField(ui, "192.0.2.4"), undefined);
+    assert.equal(dnsField(ui, "192.0.2.1"), undefined);
+    assert.equal(!!dnsField(ui, "192.0.2.5"), !stale);
+    assert.equal(!!dnsField(ui, "new-check"), !stale);
+  }
+});
+test("restoring a different domain from history reloads the assignment for that revision", async () => {
+  const ui = screen("?franchise=studio&section=history");
+  await ui.reply(withDNS(partnerItem("old.test"), { studio: "192.0.2.6" }));
+  await ui.reply({
+    report: {
+      Days: [],
+      Orders: [],
+      History: [{ Revision: 1, Action: "save", At: "2026-01-01T10:00:00Z" }],
+    },
+  });
+  ui.click("В черновик");
+  await tick();
+  assert.equal(ui.last().body.Restore, 1);
+  const restored = partnerItem("restored.test", 3);
+  await ui.reply({ item: restored });
+  assert.equal(ui.last().path, "");
+  await ui.reply(withDNS(restored, { studio: "192.0.2.8" }, "restored-proof"));
+  ui.click("Домен и сайт");
+  assert.equal(manualDomain(ui).value, "restored.test");
+  assert.ok(dnsField(ui, "192.0.2.8"));
+  assert.ok(dnsField(ui, "restored-proof"));
+  assert.equal(dnsField(ui, "192.0.2.6"), undefined);
+});
 test("registry links require a franchise on the same connection and an eligible pool reply", async () => {
   const ui = screen(
     "?delivery_domain=FREE.test&connection_id=server&keep=ok",

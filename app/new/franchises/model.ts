@@ -106,7 +106,11 @@ export type List = {
   partnerIP?: string;
   nodes: { ID: string; Name: string; Ready: boolean; Bots: boolean }[];
   connections: { id: string; name: string }[];
-  edge?: { IP: string; TXT: Record<string, string> };
+  edge?: {
+    IP: string;
+    TXT: Record<string, string>;
+    Targets?: Record<string, string>;
+  };
   zones: Record<string, string[]>;
   icons: Record<string, { Name: string; ID: string; Glyph: string }>;
   canBill: boolean;
