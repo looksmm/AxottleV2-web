@@ -939,6 +939,10 @@ button.event:hover {
 .content .panel :is(.event, .check, .measure) + :is(.event, .check, .measure) {
   margin-top: 12px;
 }
+.content .panel > :is(.check, .empty) + .link {
+  margin-top: 16px;
+  min-height: 36px;
+}
 .taskBar {
   grid-template-columns: minmax(0, 1fr) minmax(165px, 0.5fr) auto;
   align-items: center;
