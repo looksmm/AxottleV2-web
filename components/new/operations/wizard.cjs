@@ -1,9 +1,10 @@
 'use strict';
-const { managed, uncertain, sourcesOK } = require('./provision.cjs');
+const { managed, uncertain, sourcesOK, subscriptionIP, subscriptionURL } = require('./provision.cjs');
 function installation(form, domain, fingerprint, active) {
   const attach = form.remnawave_attach_mode === 'attach_existing';
   const bot = form.remnawave_attach_mode === 'bot_runner';
   const relay = form.remnawave_attach_mode === 'relay';
+  const sub = form.remnawave_attach_mode === 'subscription';
   const location = {};
   for (const k of [
     'country',
@@ -29,7 +30,7 @@ function installation(form, domain, fingerprint, active) {
     location,
     connection_id: bot ? '' : form.connection_id,
     remnawave_attach_mode: form.remnawave_attach_mode,
-    ...(bot
+    ...(bot || sub
       ? {}
       : relay
         ? {
@@ -61,8 +62,8 @@ function installation(form, domain, fingerprint, active) {
               ),
             }),
     domain: bot ? '' : domain,
-    dns_mode: !bot && !relay && domain ? form.dns_mode : 'manual',
-    cert_mode: !bot && !relay && domain ? form.cert_mode : 'none',
+    dns_mode: !bot && !relay && !sub && domain ? form.dns_mode : 'manual',
+    cert_mode: !bot && !relay && !sub && domain ? form.cert_mode : 'none',
   };
 }
 
@@ -154,6 +155,8 @@ function Wizard({ onClose, onCreated, ui }) {
     attach = form.remnawave_attach_mode === 'attach_existing';
   const bot = !resume && form.remnawave_attach_mode === 'bot_runner';
   const relay = !resume && form.remnawave_attach_mode === 'relay';
+  const sub = !resume && form.remnawave_attach_mode === 'subscription';
+  const subAllowed = viewPanels && ui.subscription === true;
   const domain = form.use_domain ? domainTools.NV(form.domain) : '',
     ip = form.ip.trim(),
     port = Number(form.ssh_port),
@@ -165,10 +168,17 @@ function Wizard({ onClose, onCreated, ui }) {
   const profile = profiles.find((p) => p.uuid === form.config_profile_uuid),
     existing = nodes.find((n) => n.uuid === form.remnawave_node_id);
   const issue = form.use_domain && form.cert_mode === 'auto_issue';
-  const create = !resume && !attach && !relay && !bot;
+  const create = !resume && !attach && !relay && !bot && !sub;
   const cdn = create && form.cdn;
   const [sites, setSites] = useState(null);
   const [siteAttempt, retrySites] = useState(0);
+  const [delivery, setDelivery] = useState(null);
+  const setup = sub && subAllowed && delivery?.connection_id === conn && delivery.project_id === ui.project
+    ? delivery
+    : null;
+  const blockedIP = setup && ip && (
+    ip === setup.origin || (ip === setup.target && (setup.active !== false || setup.target_reserved || setup.domain !== domain))
+  );
   useEffect(() => {
     if (!cdn) return;
     let live = true;
@@ -256,6 +266,14 @@ function Wizard({ onClose, onCreated, ui }) {
     );
   const setForm = (value) => {
     let next = typeof value === 'function' ? value(form) : value;
+    const nextSub = next.remnawave_attach_mode === 'subscription';
+    if (sub !== nextSub || (sub && next.connection_id !== conn)) {
+      // Never carry a reviewed host or credentials into another installation.
+      next = { ...next, domain: '', ssh_password: '', ssh_key: '' };
+      setDelivery(null);
+      confirm(false);
+      showKey(null);
+    }
     if (next.ssh_auth_mode !== form.ssh_auth_mode) next = { ...next, ssh_password: '', ssh_key: '' };
     if (next.connection_id !== conn)
       next = {
@@ -301,7 +319,10 @@ function Wizard({ onClose, onCreated, ui }) {
         if (!live) return;
         const list = data.connections || [];
         saveConns(list);
-        if (list.length) set((f) => ({ ...f, connection_id: f.connection_id || list[0].id }));
+        if (list.length) set((f) => ({
+          ...f,
+          connection_id: list.some((c) => c.id === f.connection_id) ? f.connection_id : list[0].id,
+        }));
       })
       .catch((e) => {
         if (live) {
@@ -313,6 +334,30 @@ function Wizard({ onClose, onCreated, ui }) {
       live = false;
     };
   }, [again]);
+  // Read only the current connection's inventory. DNS and role changes are
+  // separate, explicit operations in the subscription editor.
+  useEffect(() => {
+    if (!sub || !subAllowed || !conn) return;
+    let live = true;
+    setDelivery(null);
+    api.get('/api/v1/subscription-page/server?view=setup&connection_id=' + encodeURIComponent(conn))
+      .then((result) => {
+        if (!live) return;
+        if (result?.connection_id !== conn || result.project_id !== ui.project ||
+            typeof result.available !== 'boolean' || ![true, false, null].includes(result.active) ||
+            !['target', 'origin', 'domain'].every((key) => typeof result[key] === 'string'))
+          throw Error('invalid_response');
+        setDelivery(result);
+        if (result.domain)
+          set((f) => f.connection_id === conn && !f.domain
+            ? { ...f, domain: result.domain }
+            : f);
+      })
+      .catch(() => {
+        if (live) setDelivery({ project_id: ui.project, connection_id: conn, failed: true });
+      });
+    return () => { live = false; };
+  }, [sub, subAllowed, conn, ui.project, api, again]);
   const [sources, sourceState] = useState('idle'),
     [sourceTry, retrySources] = useState(0);
   useEffect(() => {
@@ -346,7 +391,7 @@ function Wizard({ onClose, onCreated, ui }) {
     };
   }, [conn, create, again, sourceTry]);
   useEffect(() => {
-    if (!conn || bot) return;
+    if (!conn || bot || sub) return;
     let live = true;
     save(null);
     if (relay) {
@@ -397,7 +442,7 @@ function Wizard({ onClose, onCreated, ui }) {
     return () => {
       live = false;
     };
-  }, [conn, attach, relay, bot, again]);
+  }, [conn, attach, relay, bot, sub, again]);
   useEffect(() => {
     if (step !== 'dns' || !domain || !ip) return;
     let live = true;
@@ -510,13 +555,22 @@ function Wizard({ onClose, onCreated, ui }) {
       'name',
       t('Как назовём ноду?', 'Name your node'),
       t('От 3 до 30 символов.', '3 to 30 characters.'),
-      ui.nameOK(form.name) && (!cdn || cdnAllowed),
+      ui.nameOK(form.name) && (!cdn || cdnAllowed) && (!sub || subAllowed),
     ],
+    ...(sub
+      ? [[
+          'subscription',
+          t('Где настроить выдачу?', 'Subscription delivery'),
+          t('Выберите подключение Remnawave и основной домен.', 'Select a Remnawave connection and main domain.'),
+          setup?.available === true && connections?.some((c) => c.id === conn) && domainTools.Es(domain),
+        ]]
+      : []),
     [
       'access',
       t('Как подключиться к серверу?', 'Server access'),
       t('Вход по SSH понадобится только для установки.', 'SSH is used for installation only.'),
       ui.ipOK(ip) &&
+        (!sub || (subscriptionIP(ip) && !blockedIP && ![80, 443].includes(port))) &&
         (!cdn || (!ip.includes(':') && ![80, 443, 9003, 1234].includes(port))) &&
         ui.userOK(user) &&
         ui.portOK(form.ssh_port) &&
@@ -610,7 +664,7 @@ function Wizard({ onClose, onCreated, ui }) {
           (!!form.api_sources?.trim() || (!cdn && form.confirmOpenAPI === true))),
     ],
   ].filter(([id]) =>
-    bot
+    bot || sub
       ? !['panel', 'domain', 'dns', 'profile'].includes(id)
       : relay
         ? !['domain', 'dns', 'profile'].includes(id)
@@ -823,13 +877,13 @@ function Wizard({ onClose, onCreated, ui }) {
             mode: 'standard',
             disabled: !viewPanels,
             title: t('Обычная нода', 'Standard node'),
-            selected: !relay && !cdn && !bot,
+            selected: !relay && !cdn && !bot && !sub,
             hint: t(
               'Агент Axottle и Remnanode с профилем Remnawave.',
               'Axottle agent and Remnanode with a Remnawave profile.',
             ),
             onSelect: () => {
-              if (relay || cdn || bot)
+              if (relay || cdn || bot || sub)
                 setForm({
                   ...form,
                   cdn: false,
@@ -850,6 +904,21 @@ function Wizard({ onClose, onCreated, ui }) {
             ),
             onSelect: () =>
               setForm({ ...form, remnawave_attach_mode: 'bot_runner', cdn: false, use_domain: false }),
+          }),
+          subAllowed && h(Choice, {
+            mode: 'subscription',
+            title: t('Сервер подписок (SUB)', 'Subscription server (SUB)'),
+            selected: sub,
+            hint: t(
+              'Подготовка сервера для выдачи ссылок и страниц Remnawave.',
+              'Prepare a server for Remnawave subscription links and pages.',
+            ),
+            onSelect: () => setForm({
+              ...form,
+              remnawave_attach_mode: 'subscription',
+              cdn: false,
+              use_domain: true,
+            }),
           }),
           h(Choice, {
             mode: 'cdn',
@@ -912,7 +981,71 @@ function Wizard({ onClose, onCreated, ui }) {
               ),
       );
       break;
+    case 'subscription':
+      body = stack(
+        connections?.length > 0 && h(Select, {
+          ariaLabel: 'Remnawave',
+          value: conn,
+          options: connections.map((c) => ({ value: c.id, label: c.name })),
+          onChange: (id) => setForm({ ...form, connection_id: id }),
+        }),
+        connections?.length === 0 || setup?.failed
+          ? stack(
+              note(t(
+                'Не удалось получить настройки выдачи. Проверьте подключение Remnawave.',
+                'Could not load delivery settings. Check the Remnawave connection.',
+              ), 'alert'),
+              retry,
+            )
+          : !setup
+            ? note(t('Проверяем настройки выдачи…', 'Checking delivery settings…'))
+            : stack(
+                setup.target && h(
+                  'div',
+                  { className: styles.note },
+                  stack(
+                    h('strong', null, setup.active
+                      ? t('Выдача активна', 'Delivery active')
+                      : setup.active === false
+                        ? t('Сервер в резерве', 'Standby server')
+                        : t('Состояние DNS не подтверждено', 'DNS status unconfirmed')),
+                    h('span', null, [setup.domain, setup.target].filter(Boolean).join(' · ')),
+                    (setup.active !== false || setup.target_reserved) && note(t(
+                      'Для подготовки резерва используйте другой IP. Текущая выдача сохранится.',
+                      'Use another IP to prepare a standby server. Existing delivery stays in place.',
+                    )),
+                    h('a', { href: subscriptionURL(conn), className: 'underline' }, setup.active
+                      ? t('Открыть действующую выдачу', 'Open active delivery')
+                      : t('Открыть сервер выдачи', 'Open delivery server')),
+                  ),
+                ),
+                setup.available
+                  ? h(Domain, input)
+                  : stack(
+                      note(t(
+                        'Подготовка нового сервера для этого подключения недоступна.',
+                        'Cannot prepare a new server for this connection.',
+                      ), 'alert'),
+                      retry,
+                    ),
+              ),
+      );
+      break;
     case 'access':
+      if (sub) {
+        body = stack(
+          note(t(
+            'Нужна чистая Ubuntu 24.04 с публичным IPv4 и свободными портами TCP 80 и 443.',
+            'Use a clean Ubuntu 24.04 server with a public IPv4 address and free TCP ports 80 and 443.',
+          )),
+          h(Access, input),
+          blockedIP && note(t(
+            'Этот адрес уже используется для выдачи или возврата. Укажите IP нового сервера.',
+            'This address is reserved for delivery or rollback. Enter the new server’s IP.',
+          ), 'alert'),
+        );
+        break;
+      }
       body = cdn
         ? stack(
             h(Access, input),
@@ -1172,6 +1305,28 @@ function Wizard({ onClose, onCreated, ui }) {
       );
       break;
     case 'review': {
+      if (sub) {
+        body = stack(
+          h(Summary, {
+            rows: [
+              [t('Сервер подписок (SUB)', 'Subscription server (SUB)'), form.name],
+              ['Remnawave', connections?.find((c) => c.id === conn)?.name],
+              [t('Основной домен', 'Main domain'), domain],
+              ['SSH', user + '@' + ip + ' · ' + port],
+              [t('Ключ SSH', 'Host key'), pin?.fingerprint],
+            ].map(([label, value], i) => ({ label, value, id: String(i) })),
+          }),
+          note(t(
+            'Установим Docker Engine, Compose и агент Axottle. DNS и ссылки клиентов останутся без изменений.',
+            'Install Docker Engine, Compose and the Axottle agent. DNS and customer links stay unchanged.',
+          )),
+          note(t(
+            'После подготовки перейдите из карточки ноды к привязке агента и установке роли.',
+            'After setup, open the node card to bind the agent and install the role.',
+          )),
+        );
+        break;
+      }
       if (bot) {
         body = stack(
           h(Summary, {
@@ -1475,7 +1630,9 @@ function Wizard({ onClose, onCreated, ui }) {
                     ? t('Подключаемся…', 'Connecting…')
                     : resume
                       ? t('Зарегистрировать ноду', 'Register node')
-                      : t('Запустить установку', 'Start installation'),
+                      : sub
+                        ? t('Подготовить сервер', 'Prepare server')
+                        : t('Запустить установку', 'Start installation'),
                   start,
                   !valid,
                   'primary',

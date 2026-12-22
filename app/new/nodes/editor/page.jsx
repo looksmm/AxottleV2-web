@@ -381,6 +381,7 @@ function NodePage({ project, id, can }) {
               base={base}
               node={id}
               agent={current.agent}
+              subscription={current.subscription ? node : null}
             />
           )}
           {active === 'tasks' && data && (

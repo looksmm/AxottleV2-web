@@ -291,7 +291,7 @@ function Workspace({ project, id, pool, can }) {
       original,
       inventory: {
         missing,
-        nodes: rows(nodes),
+        nodes: rows(nodes).filter((row) => row.node_type !== 'subscription'),
         pools: rows(groups),
         ha: ha.resources || [],
         proxy: proxy.items || [],

@@ -304,6 +304,15 @@ function diagnose(n, t) {
               'No agent is installed. Remnawave connectivity is unconfirmed.',
             ),
       );
+    else if (n.subscription)
+      add(
+        'good',
+        t('Агент в сети', 'Agent online'),
+        t(
+          'Состояние сервера и ссылок проверяется в разделе «Выдача подписок».',
+          'Check server and link status in Subscription delivery.',
+        ),
+      );
     else if (standby)
       add('good', t('В резерве', 'Standby'), t('Нода находится в резерве.', 'The node is on standby.'));
     else if (!n.expectService && !n.expectRW)
@@ -339,7 +348,8 @@ export function nodeRow(row, canViewFlows, lang = 'ru', now = 0, unavailable = f
   const asOf = Date.parse(row.directory?.as_of);
   const delay = Number.isFinite(asOf) ? Math.max(0, now - asOf) / 1000 : 0;
   const e = { ...row.directory, delay, unavailable },
-    isRelay = row.node_type === 'relay';
+    isRelay = row.node_type === 'relay',
+    subscription = row.node_type === 'subscription';
   const managed = row.management_mode === 'axottle_managed';
   const agentless = row.management_mode === 'agentless';
   // A mode change can leave previous agent observations in the directory.
@@ -362,17 +372,17 @@ export function nodeRow(row, canViewFlows, lang = 'ru', now = 0, unavailable = f
         reason: t('Без агента по выбору владельца', 'Agentless by owner choice'),
       }
     : agentStatus(row, e, t);
-  const rw = expectRelay ? unknown(t) : snapshot(row, e, t);
+  const rw = expectRelay || subscription ? unknown(t) : snapshot(row, e, t);
   const disabled =
     row.traffic_status === 'disabled' ||
     row.status === 'disabled' ||
-    (expectRelay ? e.relay?.state === 'disabled' : row.remnawave_status === 'disabled');
+    (expectRelay ? e.relay?.state === 'disabled' : !subscription && row.remnawave_status === 'disabled');
   const draining = row.traffic_status === 'draining';
-  const standby = !disabled && !draining && row.traffic_status === 'standby' && !flows.length;
+  const standby = !subscription && !disabled && !draining && row.traffic_status === 'standby' && !flows.length;
   const routed = flows.length > 0 || row.in_use === true;
-  const expectRW = !expectRelay && Boolean(row.remnawave_node_id);
+  const expectRW = !subscription && !expectRelay && Boolean(row.remnawave_node_id);
   const expectService =
-    !isRelay && managed && Boolean(expectRW || routed || (e.remnanode && e.remnanode.state !== 'absent'));
+    !subscription && !isRelay && managed && Boolean(expectRW || routed || (e.remnanode && e.remnanode.state !== 'absent'));
   const relay = isRelay ? e.relay : null;
   const service = isRelay
     ? inspect(observations, t)
@@ -393,17 +403,17 @@ export function nodeRow(row, canViewFlows, lang = 'ru', now = 0, unavailable = f
     code.toUpperCase() ||
     (lang === 'ru' ? 'Страна неизвестна' : 'Unknown country');
   const role =
-    row.node_type === 'bot_runner'
-      ? lang === 'en'
-        ? 'Bots only'
-        : 'Только боты'
-      : isRelay
-        ? t('Ретранслятор', 'Relay')
-        : roles.join(' / ') ||
-          (standby
-            ? t('Резерв', 'Standby')
-            : roleNames[row.node_type] ||
-              (routed ? t('В трафике', 'Serving traffic') : t('Не назначена', 'Unassigned')));
+    subscription
+      ? t('Сервер подписок (SUB)', 'Subscription server (SUB)')
+      : row.node_type === 'bot_runner'
+        ? t('Только боты', 'Bots only')
+        : isRelay
+          ? t('Ретранслятор', 'Relay')
+          : roles.join(' / ') ||
+            (standby
+              ? t('Резерв', 'Standby')
+              : roleNames[row.node_type] ||
+                (routed ? t('В трафике', 'Serving traffic') : t('Не назначена', 'Unassigned')));
   const n = {
     id: row.id,
     project: row.project_id,
@@ -430,6 +440,7 @@ export function nodeRow(row, canViewFlows, lang = 'ru', now = 0, unavailable = f
     managed,
     agentless,
     isRelay,
+    subscription,
     relay,
     flows,
     disabled,
@@ -442,7 +453,7 @@ export function nodeRow(row, canViewFlows, lang = 'ru', now = 0, unavailable = f
     fresh,
     heartbeat: age(e, observations.heartbeat_at),
     checked: age(e, isRelay ? observations.relay?.checked_at : observations.remnanode?.at),
-    snapshot: age(e, row.remnawave_status_updated_at),
+    snapshot: subscription ? null : age(e, row.remnawave_status_updated_at),
   };
   n.search = [
     name,

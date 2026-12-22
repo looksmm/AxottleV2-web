@@ -128,6 +128,7 @@ function Readiness({ React, api, project, manage, ui }) {
     universal: t('Универсальная', 'Universal'), entry: t('Вход', 'Entry'),
     transit: t('Транзит', 'Transit'), exit: t('Выход', 'Exit'), standby: t('Резерв', 'Standby'),
   };
+  const roleLabel = role => role === 'subscription' ? t('Сервер подписок', 'Subscription server') : roles[role];
   const labels = {
     refresh: t('Обновить данные', 'Refresh data'),
     front: 'HTTPS IPv4', ipv6: 'HTTPS IPv6',
@@ -218,7 +219,7 @@ function Readiness({ React, api, project, manage, ui }) {
           const keep = {};
           if (manage && data.canCheck && data.edit) for (const { node, settings } of data.nodes) {
             const draft = old[node.id];
-            if (draft?.value && draft.value !== settings.role)
+            if (settings.role !== 'subscription' && draft?.value && draft.value !== settings.role)
               keep[node.id] = { ...draft, blocked: false };
           }
           return keep;
@@ -552,6 +553,7 @@ function Readiness({ React, api, project, manage, ui }) {
 
   function host({ item, paths, peers, recent, good, bound, codes, mismatch, iwState, signal, state, reason, hint }) {
     const { node: n, settings: d, region, iw, history, bad, total } = item;
+    const subscription = d.role === 'subscription';
     const relay = n.relay;
     const target = !n.paused && bound && item.front_available === true;
     const extra = !relay && !!d.ipv6;
@@ -565,7 +567,7 @@ function Readiness({ React, api, project, manage, ui }) {
     const check = (action, disabled = false) => btn(label(action, n), () => run(action, item), locked || disabled);
     return h('article', { className: 'sr-node', key: n.id, 'data-node-id': n.id, 'data-signal': signal, 'data-state': state, 'aria-label': n.name },
       h('header', { className: 'sr-line sr-identity' },
-        h('div', null, line(h('h3', null, n.name), chip(roles[d.role] || t('Роль не задана', 'Role missing')),
+        h('div', null, line(h('h3', null, n.name), chip(roleLabel(d.role) || t('Роль не задана', 'Role missing')),
           draft?.value && chip(t('Черновик', 'Draft'), conflict ? 'warn' : 'neutral')),
           muted([n.host, n.ip, d.ipv6].filter(Boolean).join(' · ') || t('Нет адреса', 'No address'))),
         n.live == null ? chip(t('Связь неизвестна', 'Connection unknown'))
@@ -579,7 +581,7 @@ function Readiness({ React, api, project, manage, ui }) {
           n.paused ? chip(t('На паузе', 'Paused'))
             : !bound ? chip(t('Мост не подтверждён', 'Relay unverified'), 'warn') : sample(paths.core),
           bound && !n.paused && !paths.core?.stale && metrics(paths.core), bound && !n.paused && stamp(paths.core?.at)),
-        cell('xray', 'Xray', d.used === false && chip(t('Нет активного Flow', 'No active Flow')),
+        !subscription && cell('xray', 'Xray', d.used === false && chip(t('Нет активного Flow', 'No active Flow')),
           n.paused && d.used && chip(t('На паузе', 'Paused')),
           !n.paused && d.used === false && paths.xray && muted(t('Последний замер', 'Last sample')),
           !n.paused && (d.used !== false || paths.xray) && sample(paths.xray),
@@ -603,30 +605,31 @@ function Readiness({ React, api, project, manage, ui }) {
           check('front', !target),
           extra && check('ipv6', n.paused || item.ipv6_available !== true),
           check('region', !n.live || ['pending', 'no_agent', 'unavailable'].includes(region?.state)),
-          check('inspect', !n.live || !validPorts)),
+          !subscription && check('inspect', !n.live || !validPorts)),
         !n.paused && (!target || (extra && !item.ipv6_available)) && muted(
           t('Для проверки HTTPS нужен публичный адрес и корректная привязка. Проверьте карточку ноды.',
             'HTTPS requires a public address and a valid binding. Check the node details.')),
-        !validPorts && muted(t('Для проверки доступов нужны разные порты API и SSH.', 'Inspection requires distinct API and SSH ports.')),
+        !subscription && !validPorts && muted(t('Для проверки доступов нужны разные порты API и SSH.', 'Inspection requires distinct API and SSH ports.')),
         ...['front', 'ipv6'].filter(key => result[key]).map(key =>
           h('div', { key, className: 'sr-line' }, h('strong', null, label(key, n)), sample(result[key], true), metrics(result[key]), stamp(new Date(result[key].receivedAt.wall).toISOString())))),
       message(n.id),
-      canCheck && result.inspect && accessPanel(item, result.inspect),
+      canCheck && !subscription && result.inspect && accessPanel(item, result.inspect),
       h('details', { open: draft?.value ? true : undefined },
-        h('summary', null, t('Направления и роль в Flow', 'Paths and Flow role')),
+        h('summary', null, subscription ? t('Направления', 'Paths') : t('Направления и роль в Flow', 'Paths and Flow role')),
         h('div', { className: 'sr-paths' },
           ...peers.map(([id, r]) => h('div', { key: id, className: 'sr-line' },
             h('strong', null, names.get(id)), line(sample(r), stamp(r?.at)))),
-          muted(t('Роль помогает проверить совместимость при сборке Flow. Действующие маршруты сохраняются.',
+          subscription ? muted(t('Сервер выдачи не участвует в маршрутах Flow.', 'Delivery servers are excluded from Flow routes.'))
+            : muted(t('Роль помогает проверить совместимость при сборке Flow. Действующие маршруты сохраняются.',
             'Roles help check compatibility during Flow compilation. Live routes stay unchanged.')),
-          canEdit && draft?.value && h('div', { className: conflict ? 'sr-role-conflict' : 'sr-role-draft' },
+          !subscription && canEdit && draft?.value && h('div', { className: conflict ? 'sr-role-conflict' : 'sr-role-draft' },
             conflict ? h('p', { role: 'alert' },
               t('Роль изменилась. Сохранено · ', 'Role changed. Saved · '), roles[d.role] || d.role,
               t(' · ваш выбор · ', ' · your choice · '), roles[draft.value])
               : muted(t('Не сохранено · ', 'Unsaved · '), roles[draft.value]),
             actions(conflict && btn(t('Вернуть черновик', 'Restore draft'), () => changeRole(draft.value), locked),
               btn(t('Сбросить выбор', 'Discard changes'), () => changeRole(null), locked))),
-          canEdit && actions(
+          !subscription && canEdit && actions(
             h('select', { 'aria-label': n.name + ' · Flow', disabled: locked, value: role,
               onChange: e => changeRole(e.target.value) },
               Object.entries(roles).map(([id, name]) => h('option', { key: id, value: id }, name))),
@@ -647,7 +650,7 @@ function Readiness({ React, api, project, manage, ui }) {
     if (!eligible(info, filter)) return false;
     const { node, settings } = info.item;
     return !needle || [node.name, node.id, node.ip, node.host, settings.ipv6, settings.country,
-      roles[settings.role], roles[drafts[node.id]?.value], info.reason]
+      roleLabel(settings.role), roles[drafts[node.id]?.value], info.reason]
       .some(value => typeof value === 'string' && value.toLowerCase().includes(needle));
   });
   const pages = Math.ceil(matches.length / pageSize);

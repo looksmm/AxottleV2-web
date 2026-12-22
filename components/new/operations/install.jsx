@@ -7,8 +7,8 @@ import { Select } from '../select';
 import { WizardDialog } from '../wizard-dialog';
 import { Wizard } from './wizard.cjs';
 import s from './provision.module.css';
-import { Server, Cloud, Network, Bot, CheckCircle2, Circle } from 'lucide-react';
-import { domainOK, ipOK, portOK, userOK, nameOK, denied } from './provision.cjs';
+import { Server, Cloud, Network, Bot, PanelsTopLeft, CheckCircle2, Circle } from 'lucide-react';
+import { domainOK, ipOK, portOK, userOK, nameOK, denied, canManageSubscription, subscriptionIP } from './provision.cjs';
 import { useResource, useText, useSession } from '@/lib/state';
 import { useProjectAPI } from './host';
 import { useI18n } from '@/lib/i18n';
@@ -85,15 +85,19 @@ function Name(props) {
 function Access(props) {
   const { form } = props;
   const t = useText();
-  const badIP = form.ip && !ipOK(form.ip.trim());
-  const badPort = form.ssh_port && !portOK(form.ssh_port);
+  const sub = form.remnawave_attach_mode === 'subscription';
+  const badIP = form.ip && !(sub ? subscriptionIP : ipOK)(form.ip.trim());
+  const occupied = sub && [80, 443].includes(Number(form.ssh_port));
+  const badPort = occupied || (form.ssh_port && !portOK(form.ssh_port));
   const badUser = form.ssh_user && !userOK(form.ssh_user.trim());
   return (
     <div className={s.form}>
       {field(props, 'ip', t('IP-адрес', 'IP address'), { invalid: !!badIP, spellCheck: false })}
       {badIP && (
         <p role="alert">
-          {t('Укажите IPv4 или IPv6 без порта.', 'Enter an IPv4 or IPv6 address without the port.')}
+          {sub
+            ? t('Укажите публичный IPv4 сервера выдачи.', 'Enter the public IPv4 address of the delivery server.')
+            : t('Укажите IPv4 или IPv6 без порта.', 'Enter an IPv4 or IPv6 address without the port.')}
         </p>
       )}
       <div className={s.fields}>
@@ -102,9 +106,11 @@ function Access(props) {
       </div>
       {(badPort || badUser) && (
         <p role="alert">
-          {badPort
-            ? t('Порт от 1 до 65535.', 'Use a port between 1 and 65535.')
-            : t('Проверьте имя пользователя SSH.', 'Check the SSH user name.')}
+          {occupied
+            ? t('Порты 80 и 443 нужны для выдачи.', 'Delivery requires ports 80 and 443.')
+            : badPort
+              ? t('Порт от 1 до 65535.', 'Use a port between 1 and 65535.')
+              : t('Проверьте имя пользователя SSH.', 'Check the SSH user name.')}
         </p>
       )}
       {pick(props, 'ssh_auth_mode', t('Доступ', 'Authentication'), [
@@ -188,6 +194,18 @@ function Domain(props) {
   const t = useText();
   const host = (key, title) =>
     field(props, key, title, { spellCheck: false, invalid: !!form[key] && !domainOK(form[key]) });
+  if (form.remnawave_attach_mode === 'subscription')
+    return (
+      <div className={s.form}>
+        {host('domain', t('Основной домен выдачи', 'Main subscription domain'))}
+        <p role={form.domain && !domainOK(form.domain) ? 'alert' : undefined}>
+          {t(
+            'Введите домен без протокола и пути. Поддомены партнёров настраиваются отдельно.',
+            'Enter a domain without protocol or path. Configure partner subdomains separately.',
+          )}
+        </p>
+      </div>
+    );
   if (form.cdn)
     return (
       <div className={s.form}>
@@ -250,7 +268,7 @@ function Domain(props) {
   );
 }
 function Choice({ mode, title, selected, hint, onSelect, disabled }) {
-  const Icon = { standard: Server, bots: Bot, cdn: Cloud, relay: Network }[mode] || Server;
+  const Icon = { standard: Server, bots: Bot, subscription: PanelsTopLeft, cdn: Cloud, relay: Network }[mode] || Server;
   const Mark = selected ? CheckCircle2 : Circle;
   return (
     <button
@@ -300,46 +318,42 @@ const controls = {
   portOK,
   userOK,
 };
-export function Installation({ project }) {
-  const { project: current, can } = useSession();
+export function useInstallation(project) {
+  const { project: current, can, me } = useSession();
+  const [draft, show] = useState(null),
+    [lost, revoke] = useState(false);
   const allowed =
     current?.id === project && ['nodes.create', 'nodes.view', 'nodes.operate', 'remnawave.manage'].every(can);
   const { data } = useResource(allowed ? 'engine/capabilities' : null);
-  const security = can('security.manage'),
-    sites = can('selfsteal.manage'),
-    viewPanels = can('remnawave.view');
-  if (!allowed || !data?.node_wizard) return null;
-  return (
-    <Launcher
-      key={project + ':' + security + ':' + sites + ':' + viewPanels}
-      project={project}
-      security={security}
-      sites={sites}
-      viewPanels={viewPanels}
-    />
-  );
+  const enabled = allowed && data?.node_wizard === true;
+  const viewPanels = can('remnawave.view');
+  return {
+    project, draft, show, lost, revoke, enabled, viewPanels,
+    security: can('security.manage'),
+    sites: can('selfsteal.manage'),
+    subscription: enabled && !lost && viewPanels && canManageSubscription(me, can),
+  };
 }
-function Launcher({ project, security, sites, viewPanels }) {
-  const [open, show] = useState(false),
-    [lost, revoke] = useState(false);
+export function Installation({ project, draft, show, lost, revoke, enabled, security, sites, viewPanels, subscription }) {
   const t = useText();
   const { lang } = useI18n();
   const api = useProjectAPI(project);
   const guarded = useMemo(() => {
     const call = async (method, path, body) => {
       try {
-        if (method === 'get') return await api.get(path, { timeout: 16000 });
+        if (method === 'get') return await api.get(path, { timeout: path.includes('?view=setup&') ? 30000 : 16000 });
         return await api.post(path, body, { timeout: path.includes('start?') ? 90000 : 30000 });
       } catch (e) {
         if (denied(e)) {
-          show(false);
+          show(null);
           revoke(true);
         }
         throw e;
       }
     };
     return { get: (path) => call('get', path), post: (path, body) => call('post', path, body) };
-  }, [api]);
+  }, [api, show, revoke]);
+  if (!enabled) return null;
   if (lost)
     return (
       <p role="alert" className={s.warning}>
@@ -351,29 +365,32 @@ function Launcher({ project, security, sites, viewPanels }) {
     );
   return (
     <>
-      <Button type="button" onClick={() => show(true)}>
+      <Button type="button" onClick={() => show({})}>
         {t('Установить по SSH', 'Install via SSH')}
       </Button>
-      {open && (
+      {draft && (
         <Wizard
+          key={project + ':' + security + ':' + sites + ':' + viewPanels + ':' + subscription}
           ui={{
             ...controls,
             project,
             defaults: {
               ...defaults,
+              ...draft,
               setup_ufw: security,
               publish_inkdown: sites,
               ...(!viewPanels ? { remnawave_attach_mode: 'bot_runner', use_domain: false } : {}),
             },
             viewPanels,
+            subscription,
             security,
             sites,
             translate: lang,
             api: guarded,
           }}
-          onClose={() => show(false)}
+          onClose={() => show(null)}
           onCreated={(id) => {
-            show(false);
+            show(null);
             location.assign('/new/nodes/' + encodeURIComponent(id));
           }}
         />

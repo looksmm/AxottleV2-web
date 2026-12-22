@@ -233,6 +233,31 @@ function ipOK(value) {
   const parts = value.split('.');
   return parts.length === 4 && parts.every((x) => /^(0|[1-9]\d{0,2})$/.test(x) && Number(x) <= 255);
 }
+// Match the delivery agent's public IPv4 check. The server repeats this
+// validation before connecting, including a check against the live origin.
+function subscriptionIP(ip) {
+  if (!ipOK(ip) || ip.includes(':')) return false;
+  const [a, b, c] = ip.split('.').map(Number);
+  return !(
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b < 128) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b < 32) ||
+    (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113)
+  );
+}
+function canManageSubscription(me, can) {
+  return me?.is_bootstrap_superuser === true &&
+    ['subscription_page.view', 'subscription_page.deploy', 'settings.manage', 'remnawave.manage', 'nodes.operate', 'nodes.view'].every(can);
+}
+function subscriptionURL(connection, node) {
+  if (!validID(connection) || (node !== undefined && !validID(node))) return '';
+  const params = new URLSearchParams({ pane: 'server', connection_id: connection });
+  if (node) params.set('node_id', node);
+  return '/new/subscription-page/?' + params;
+}
 function sourcesOK(value) {
   if (!value?.trim()) return true;
   const list = value.trim().split(/[\s,]+/);
@@ -253,4 +278,6 @@ const nameOK = (value) => {
   const n = [...value.trim()].length;
   return n >= 3 && n <= 30 && !/[\r\n\x00]/.test(value);
 };
-Object.assign(module.exports, { ipOK, sourcesOK, domainOK, userOK, portOK, nameOK });
+Object.assign(module.exports, {
+  ipOK, sourcesOK, domainOK, userOK, portOK, nameOK, subscriptionIP, canManageSubscription, subscriptionURL,
+});

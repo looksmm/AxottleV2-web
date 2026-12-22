@@ -171,6 +171,7 @@ function screen({ list = false, hidden = false, health = false } = {}) {
     '@/components/new/workspace/node-model.mjs': { nodeRow },
     '@/components/new/workspace/node-workspace.mjs': workspace,
     './node-workspace.mjs': workspace,
+    '../operations/install': { useInstallation: () => ({ enabled: false, subscription: false }) },
     './detail-model.mjs': detail,
     './detail.module.css': { default: {} },
     './node-header': { sections: () => [['overview'], ['metrics'], ['events']] },

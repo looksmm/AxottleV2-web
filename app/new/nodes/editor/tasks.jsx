@@ -2,13 +2,14 @@
 import React, { useEffect, useState } from 'react';
 import { Button } from '@/components/new/button';
 import { Input } from '@/components/new/input';
-import { useText } from '@/lib/state';
+import { useSession, useText } from '@/lib/state';
 import { StatusLabel } from '@/components/new/section-nav';
 import { unavailable } from '@/components/new/workspace/node-workspace.mjs';
 import { taskRows, taskFilter } from './detail-model.mjs';
 import s from './detail.module.css';
 import { Select } from '@/components/new/select';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
+import { canManageSubscription, subscriptionURL } from '@/components/new/operations/provision.cjs';
 
 const labelsFor = (t) => ({
   pending: t('В очереди', 'Queued'),
@@ -32,7 +33,30 @@ export function TaskLink({ node, id }) {
     </a>
   );
 }
-export function InstallStatus({ api, base, node, agent, onDenied }) {
+function SubscriptionSetup({ row, recipe, agent }) {
+  const { me, can, project } = useSession();
+  const t = useText();
+  const url = subscriptionURL(row.connection_id, row.id);
+  if (!url || row.project_id !== project?.id || recipe.node_id !== row.id ||
+      row.status !== 'active' || row.management_mode !== 'axottle_managed' || !canManageSubscription(me, can))
+    return null;
+  return (
+    <section className={s.install} data-subscription-setup="">
+      <header>
+        <h2>{t('Сервер подписок (SUB)', 'Subscription server (SUB)')}</h2>
+        <StatusLabel tone={agent.tone}>{t('Агент · ', 'Agent · ')}{agent.label}</StatusLabel>
+      </header>
+      <p>
+        {t(
+          'Подготовка завершена. В разделе «Выдача подписок» проверьте привязку агента и установку роли.',
+          'Preparation complete. Open Subscription delivery to check the agent binding and role installation.',
+        )}
+      </p>
+      <a className={s.link} href={url}>{t('Перейти к выдаче подписок', 'Open subscription delivery')}</a>
+    </section>
+  );
+}
+export function InstallStatus({ api, base, node, agent, onDenied, subscription }) {
   const t = useText(),
     labels = labelsFor(t);
   const [recipe, set] = useState(null),
@@ -68,6 +92,8 @@ export function InstallStatus({ api, base, node, agent, onDenied }) {
     };
   }, [api, base]);
   const step = recipe?.steps?.find((s) => s.status === 'failed' || s.status === 'running');
+  if (!error && subscription && recipe?.status === 'success')
+    return <SubscriptionSetup row={subscription} recipe={recipe} agent={agent} />;
   if (!error && (!recipe || recipe.status === 'success')) return null;
   const remnanode = step?.type === 'remnanode.install';
   return (

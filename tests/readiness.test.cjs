@@ -78,6 +78,17 @@ function screen(initial = report(item()), { lang = 'ru', manage = true } = {}) {
   return { settle, render, click, handlers, calls, stop: () => cleanup?.() };
 }
 
+test('SUB keeps a fixed role and does not offer VPN controls or a role selection', async () => {
+  for (const lang of ['ru', 'en']) {
+    const ui = screen(report(item({}, { role: 'subscription', used: false, api_port: 0 })), { lang });
+    const root = await ui.settle();
+    assert.match(text(root), lang === 'ru' ? /Сервер подписок/ : /Subscription server/);
+    assert.doesNotMatch(text(root), /Сохранить роль|Save role|Проверить доступы|Inspect access|Порт API|API and SSH ports|Xray/);
+    assert.equal(elements(root, 'select').length, 0);
+    ui.stop();
+  }
+});
+
 test('the tab uses the extracted component and only loads the selected project', async () => {
   assert.strictEqual(Readiness, integrated);
   const old = Promise.withResolvers();

@@ -57,6 +57,17 @@ test('legacy availability links select the monitoring tab', () => {
   assert.equal(tabName('?tab=services'), 'services');
 });
 
+test('subscription server keeps the install journal and omits unrelated VPN controls', () => {
+  const node = { management_mode: 'axottle_managed', node_type: 'subscription' };
+  assert.equal(showInstallStatus(node, 'overview'), true);
+  for (const key of ['services', 'site', 'relay', 'warp']) assert.equal(supportsTab(node, key), false);
+  for (const key of ['agent', 'metrics', 'monitoring', 'events', 'tasks']) assert.equal(supportsTab(node, key), true);
+  const n = nodeRow({ ...node, id: 'sub', directory: { as_of } }, true);
+  const health = { now: as_of, nodes: [{ id: 'sub', sources: { xray: { at: ts, ok: 0, total: 1 } } }] };
+  const rows = checkRows(n, health, as_of);
+  assert.deepEqual(rows.map((r) => r.name), ['Агент Axottle', 'HTTPS с панели']);
+});
+
 test('overview reads the install journal before registration and skips explicit agentless nodes', () => {
   const pending = { status: 'active', management_mode: 'managed', agent_status: 'not_installed' };
   assert.equal(showInstallStatus(pending, 'overview'), true);

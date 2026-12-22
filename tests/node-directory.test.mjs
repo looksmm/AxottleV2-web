@@ -35,6 +35,22 @@ function row(item = {}, directory = {}, permission = true) {
 }
 const choose = (rows, changes = {}) =>
   selectNodes(rows, { order: 'issues', filter: 'all', query: '', ...changes }).display;
+test('SUB keeps host metrics without reporting standby or obsolete VPN observations', () => {
+  const sub = row({
+    node_type: 'subscription',
+    traffic_status: 'standby',
+    remnawave_status: 'disconnected',
+  }, { remnanode: { state: 'failed', at: at(1) } });
+  assert.equal(sub.role, 'Сервер подписок (SUB)');
+  assert.equal(sub.standby, false);
+  assert.equal(sub.expectService, false);
+  assert.equal(sub.expectRW, false);
+  assert.equal(sub.snapshot, null);
+  assert.equal(sub.problem, false);
+  assert.equal(sub.metrics[0].value, 0);
+  assert.equal(sub.agent.tone, 'good');
+  assert.equal(row({ node_type: 'subscription' }, { heartbeat_at: at(200) }).agent.tone, 'bad');
+});
 test('zero, incomplete and expired observations stay distinct', () => {
   const idle = row();
   assert.equal(idle.missing, false);

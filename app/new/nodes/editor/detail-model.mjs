@@ -53,6 +53,7 @@ export function tabName(search) {
 
 // Independent availability results and history survive a change to agentless.
 export function supportsTab(node, key) {
+  if (node?.node_type === 'subscription' && ['services', 'warp', 'relay', 'site'].includes(key)) return false;
   if (key === 'monitoring' && node?.management_mode === 'axottle_managed' && node.node_type === 'bot_runner')
     return false;
   return (
@@ -232,7 +233,7 @@ export function checkRows(n, health, asOf, t = ru) {
   ]) {
     const r = v.sources?.[key];
     if (n.agentless && (!r || (key === 'core' && r.revision?.startsWith?.('relay:')))) continue;
-    if (key === 'xray' && !r && (n.standby || n.isRelay || n.routed === false)) continue;
+    if (key === 'xray' && (n.subscription || (!r && (n.standby || n.isRelay || n.routed === false)))) continue;
     const age = Number.isSafeInteger(r?.at) && r.at > 0 ? Math.floor(now / 1000 - r.at) : null;
     const state = reading(key);
     let value;
@@ -363,7 +364,7 @@ export function diagnosis(n, rows, t = ru, healthError = false) {
     tone: issue.tone,
     title: issue.label,
     body: issue.reason,
-    tab: n.agentless ? null : n.isRelay ? 'relay' : n.missing ? 'agent' : 'services',
+    tab: n.agentless ? null : n.isRelay ? 'relay' : n.missing || n.subscription ? 'agent' : 'services',
   };
 }
 

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { CloudDownload, Plus } from 'lucide-react';
 import { useSession, useText } from '@/lib/state';
 import { request, readResource } from '@/lib/api';
-import { Installation } from '../operations/install';
+import { Installation, useInstallation } from '../operations/install';
 import { FleetPanel } from './embedded';
 import { clockSample, useNodeClock } from './node-clock.mjs';
 import { NodeBoard } from './node-board';
@@ -36,6 +36,7 @@ const blank = { name: '', ip: '', domain: '', country: '' };
 function NodeDirectory({ project }) {
   const { can } = useSession(),
     t = useText();
+  const installation = useInstallation(project);
   const [state, set] = useState({ loading: true }),
     [revision, bump] = useState(0);
   const [draft, edit] = useState(null),
@@ -198,7 +199,7 @@ function NodeDirectory({ project }) {
               >
                 {t('Обновления агентов', 'Agent updates')}
               </Button>
-              <Installation project={project} />
+              <Installation {...installation} />
               <FleetPanel />
               <NodeSSHAccess
                 project={project}
@@ -225,6 +226,20 @@ function NodeDirectory({ project }) {
                 'Register an existing server. To install an agent, use “Install via SSH” in the directory.',
               )}
             </p>
+            {installation.subscription && !uncertain && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  if (pending.current) return;
+                  installation.show({ ...draft, remnawave_attach_mode: 'subscription' });
+                  edit(null);
+                }}
+              >
+                {t('Сервер подписок (SUB)', 'Subscription server (SUB)')}
+              </Button>
+            )}
             <fieldset disabled={busy || uncertain}>
               <FormField required label={t('Название', 'Name')}>
                 <Input
