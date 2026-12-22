@@ -155,7 +155,7 @@
 }
 .fonts {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 .fonts button {
@@ -177,15 +177,14 @@
   width: 32px;
   border-radius: 0;
 }
-@container (max-width: 224px) {
-  .fonts {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .fonts button {
-    grid-template-columns: 36px 1fr;
-    justify-items: start;
-    padding: 6px 12px;
-    font-size: 13px;
+@media (min-width: 741px) {
+  @container (min-width: 216px) {
+    .fonts {
+      grid-template-columns: repeat(4, minmax(max-content, 1fr));
+    }
+    .fonts button {
+      font-size: clamp(10px, 4.2cqi, 11px);
+    }
   }
 }
 .variants canvas {

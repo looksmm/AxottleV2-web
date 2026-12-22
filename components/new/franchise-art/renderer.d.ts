@@ -1,4 +1,4 @@
-export type MarkFont = "" | "rubik" | "unbounded";
+export type MarkFont = "" | "rubik" | "unbounded" | "lobster";
 export const markFonts: readonly {
   id: MarkFont;
   family: string;

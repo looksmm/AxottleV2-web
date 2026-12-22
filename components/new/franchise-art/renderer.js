@@ -461,6 +461,7 @@ const markFonts = [
   { id: "", family: "Manrope", weight: 800 },
   { id: "rubik", family: "Rubik", weight: 900 },
   { id: "unbounded", family: "Unbounded", weight: 900 },
+  { id: "lobster", family: "Lobster", weight: 400 },
 ];
 function isMarkFont(value) {
   return markFonts.some(({ id }) => id === value);

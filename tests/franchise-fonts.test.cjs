@@ -54,12 +54,13 @@ test("the classic H outline survives old projects and is replaced in every brand
     for (const letter of ["H", "Н"]) {
       assert.ok(draw(key, letter).paths.length);
       assert.ok(draw(key, letter, "").paths.length);
-      for (const family of ["Rubik", "Unbounded"]) {
+      for (const family of ["Rubik", "Unbounded", "Lobster"]) {
         const font = family.toLowerCase();
+        const weight = font === "lobster" ? 400 : 900;
         const result = draw(key, letter, font);
         assert.deepEqual(result.paths, []);
         assert.deepEqual(result.text, [
-          [letter, "900 116px " + family + ", system-ui, sans-serif"],
+          [letter, weight + " 116px " + family + ", system-ui, sans-serif"],
         ]);
         assert.deepEqual(draw(key, letter, font, png), {
           text: [],
@@ -83,7 +84,7 @@ test("font choices require both Latin and Cyrillic, optional failures stay isola
     },
   };
   t.after(() => delete global.document);
-  assert.deepEqual(await renderer.loadMarkFonts(), [""]);
+  assert.deepEqual(await renderer.loadMarkFonts(), ["", "lobster"]);
   for (const invalid of ["Arial", null, 0, "__proto__", ["rubik"]])
     assert.equal(renderer.isMarkFont(invalid), false);
 });
@@ -100,7 +101,7 @@ const artwork = ts.transpileModule(
   },
 ).outputText;
 
-function editor(config, available = ["", "rubik", "unbounded"]) {
+function editor(config, available = ["", "rubik", "unbounded", "lobster"]) {
   const elements = [],
     frames = [],
     changes = [],
@@ -175,17 +176,17 @@ function editor(config, available = ["", "rubik", "unbounded"]) {
 test("franchise edits, ZIP, new and legacy JSON preserve the requested artwork", async () => {
   const config = { Name: "Studio", Business: { BrandMark: "Н" }, Screens: {} };
   const original = editor(config);
-  original.select("unbounded");
+  original.select("lobster");
   const { data, draft } = original.changes[0];
   assert.equal(draft.changed, true);
-  assert.deepEqual(data.Business, { BrandMark: "Н", BrandFont: "unbounded" });
+  assert.deepEqual(data.Business, { BrandMark: "Н", BrandFont: "lobster" });
   const selected = editor({ ...config, ...data });
   const project = await selected.download();
-  assert.equal(project.font, "unbounded");
+  assert.equal(project.font, "lobster");
   assert.ok(selected.assets.length >= 4);
-  assert.ok(selected.assets.every(([, font]) => font === "unbounded"));
+  assert.ok(selected.assets.every(([, font]) => font === "lobster"));
   await original.restore(project);
-  assert.equal(original.changes[1].data.Business.BrandFont, "unbounded");
+  assert.equal(original.changes[1].data.Business.BrandFont, "lobster");
   await selected.restore({ ...project, font: "unknown" });
   assert.equal(selected.changes.length, 0);
   delete project.font;
