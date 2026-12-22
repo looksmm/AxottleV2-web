@@ -1,6 +1,6 @@
 'use client';
 import { NodeCountry } from '../workspace/node-country';
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
@@ -8,7 +8,10 @@ import { WizardDialog } from '../wizard-dialog';
 import { Wizard } from './wizard.cjs';
 import s from './provision.module.css';
 import { Server, Cloud, Network, Bot, PanelsTopLeft, CheckCircle2, Circle } from 'lucide-react';
-import { domainOK, ipOK, portOK, userOK, nameOK, denied, canManageSubscription, subscriptionIP } from './provision.cjs';
+import {
+  domainOK, ipOK, portOK, userOK, nameOK, denied, canManageSubscription, subscriptionIP,
+  subscriptionInstallDraft, subscriptionDomainOK,
+} from './provision.cjs';
 import { useResource, useText, useSession } from '@/lib/state';
 import { useProjectAPI } from './host';
 import { useI18n } from '@/lib/i18n';
@@ -194,18 +197,24 @@ function Domain(props) {
   const t = useText();
   const host = (key, title) =>
     field(props, key, title, { spellCheck: false, invalid: !!form[key] && !domainOK(form[key]) });
-  if (form.remnawave_attach_mode === 'subscription')
+  if (form.remnawave_attach_mode === 'subscription') {
+    const invalid = !subscriptionDomainOK(form.domain);
     return (
       <div className={s.form}>
-        {host('domain', t('Основной домен выдачи', 'Main subscription domain'))}
-        <p role={form.domain && !domainOK(form.domain) ? 'alert' : undefined}>
-          {t(
-            'Введите домен без протокола и пути. Поддомены партнёров настраиваются отдельно.',
-            'Enter a domain without protocol or path. Configure partner subdomains separately.',
-          )}
+        {field(props, 'domain', t('Домен выдачи (необязательно)', 'Delivery domain (optional)'), {
+          spellCheck: false, invalid, placeholder: 'sub.example.com',
+        })}
+        <p role={invalid ? 'alert' : undefined}>
+          {invalid
+            ? t('Укажите полный домен без протокола и пути.', 'Enter a full domain without protocol or path.')
+            : t(
+                'Оставьте поле пустым, чтобы добавить сервер в пул. Основной домен или поддомен партнёра можно подключить позже.',
+                'Leave blank to add this server to the pool. You can connect a main domain or partner subdomain later.',
+              )}
         </p>
       </div>
     );
+  }
   if (form.cdn)
     return (
       <div className={s.form}>
@@ -338,6 +347,15 @@ export function Installation({ project, draft, show, lost, revoke, enabled, secu
   const t = useText();
   const { lang } = useI18n();
   const api = useProjectAPI(project);
+  useEffect(() => {
+    const url = new URL(location.href);
+    const requested = subscriptionInstallDraft(url.searchParams, subscription);
+    if (!requested) return;
+    url.searchParams.delete('install');
+    url.searchParams.delete('connection_id');
+    history.replaceState(history.state, '', url);
+    if (!draft) show(requested);
+  }, [subscription, draft, show]);
   const guarded = useMemo(() => {
     const call = async (method, path, body) => {
       try {

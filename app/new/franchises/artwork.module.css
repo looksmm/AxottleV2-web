@@ -128,6 +128,7 @@
 .variants {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.fonts button,
 .variants button {
   border: 1px solid var(--axo-border);
   border-radius: 12px;
@@ -135,14 +136,57 @@
   color: inherit;
   background: var(--axo-surface);
 }
+.fonts button:enabled:hover,
 .variants button:hover,
 .design .picker:hover {
   border-color: var(--axo-accent);
 }
+.fonts button[aria-pressed="true"],
 .variants button[aria-pressed="true"] {
   border-color: var(--axo-accent);
   box-shadow: inset 0 0 0 1px var(--axo-accent);
   color: var(--axo-accent);
+}
+.fontChoice {
+  container-type: inline-size;
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+}
+.fonts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.fonts button {
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  min-width: 0;
+  padding: 8px 1px;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 550;
+}
+.fonts button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.fonts canvas {
+  width: 32px;
+  border-radius: 0;
+}
+@container (max-width: 224px) {
+  .fonts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fonts button {
+    grid-template-columns: 36px 1fr;
+    justify-items: start;
+    padding: 6px 12px;
+    font-size: 13px;
+  }
 }
 .variants canvas {
   border-radius: 8px;

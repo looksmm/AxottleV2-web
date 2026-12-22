@@ -457,6 +457,34 @@ function landscape(t, variation) {
   drawHorizon(c, seed(3388 + variation * 471), tintPalette(t), t, variation);
   return art;
 }
+const markFonts = [
+  { id: "", family: "Manrope", weight: 800 },
+  { id: "rubik", family: "Rubik", weight: 900 },
+  { id: "unbounded", family: "Unbounded", weight: 900 },
+];
+function isMarkFont(value) {
+  return markFonts.some(({ id }) => id === value);
+}
+function fontSpec({ family, weight }) {
+  return weight + " 116px " + family;
+}
+async function loadMarkFonts() {
+  const loaded = await Promise.all(
+    markFonts.map(async (font) => {
+      try {
+        // The new families ship basic and extended subsets of both alphabets.
+        const samples = font.id ? ["H", "Я", "Ł", "Қ"] : ["H", "Я"];
+        const faces = await Promise.all(
+          samples.map((letter) => document.fonts.load(fontSpec(font), letter)),
+        );
+        if (faces.every((match) => match.length)) return font.id;
+      } catch {
+        // A missing optional font must not block other designs.
+      }
+    }),
+  );
+  return loaded.filter(isMarkFont);
+}
 function drawMark(state, custom, c, kind, x, y, size, flat = false) {
   c.save();
   c.translate(x, y);
@@ -486,6 +514,7 @@ function drawMark(state, custom, c, kind, x, y, size, flat = false) {
       c.stroke(new Path2D(d));
     };
   if (kind === "start") {
+    const font = markFonts.find(({ id }) => id === state.font) || markFonts[0];
     if (custom) {
       let scale = 104 / Math.max(custom.width, custom.height);
       c.drawImage(
@@ -495,18 +524,18 @@ function drawMark(state, custom, c, kind, x, y, size, flat = false) {
         custom.width * scale,
         custom.height * scale,
       );
-    } else if (state.letter === "H" || state.letter === "Н") {
+    } else if (!font.id && (state.letter === "H" || state.letter === "Н")) {
       c.scale(2.72, 2.77);
       c.translate(-20, -18);
       for (const d of markH) path(d);
     } else {
-      c.font = "800 116px Manrope, system-ui, sans-serif";
+      c.font = fontSpec(font) + ", system-ui, sans-serif";
       c.textBaseline = "alphabetic";
       c.textAlign = "left";
       const m = c.measureText(state.letter);
       let w = m.actualBoundingBoxLeft + m.actualBoundingBoxRight,
         h = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
-      c.transform(1, 0, -0.16, 1, 0, 0);
+      if (!font.id) c.transform(1, 0, -0.16, 1, 0, 0);
       let ratio = Math.min(110 / (w || 100), 94 / (h || 100));
       c.scale(ratio, ratio);
       c.fillText(
@@ -742,6 +771,9 @@ function asData(file) {
 }
 
 export {
+  markFonts,
+  isMarkFont,
+  loadMarkFonts,
   scenes,
   themes,
   canvas,

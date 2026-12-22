@@ -126,7 +126,7 @@ export function Directory({
         data-franchises
         data-franchise-section="directory"
       >
-        <link rel="stylesheet" href="/assets/franchise/typography.css" />
+        <link rel="stylesheet" href="/assets/franchise/typography.css?v=117" />
         <SectionIntro
           art="shop"
           compact

@@ -252,10 +252,21 @@ function canManageSubscription(me, can) {
   return me?.is_bootstrap_superuser === true &&
     ['subscription_page.view', 'subscription_page.deploy', 'settings.manage', 'remnawave.manage', 'nodes.operate', 'nodes.view'].every(can);
 }
-function subscriptionURL(connection, node) {
+function subscriptionInstallDraft(params, allowed) {
+  const connection = params.get('connection_id');
+  if (!allowed || params.get('install') !== 'subscription' || params.getAll('install').length !== 1 ||
+      params.getAll('connection_id').length !== 1 || !validID(connection)) return null;
+  return { remnawave_attach_mode: 'subscription', connection_id: connection };
+}
+function subscriptionDomainOK(value) {
+  const host = value.trim().toLowerCase();
+  return host === '' || (domainOK(host) && /\.[a-z]{2,63}$/.test(host));
+}
+function subscriptionURL(connection, node, domain) {
   if (!validID(connection) || (node !== undefined && !validID(node))) return '';
-  const params = new URLSearchParams({ pane: 'server', connection_id: connection });
-  if (node) params.set('node_id', node);
+  const pool = node && domain === '';
+  const params = new URLSearchParams({ pane: pool ? 'agent' : 'server', connection_id: connection });
+  if (node) params.set(pool ? 'pool_node' : 'node_id', node);
   return '/new/subscription-page/?' + params;
 }
 function sourcesOK(value) {
@@ -280,4 +291,5 @@ const nameOK = (value) => {
 };
 Object.assign(module.exports, {
   ipOK, sourcesOK, domainOK, userOK, portOK, nameOK, subscriptionIP, canManageSubscription, subscriptionURL,
+  subscriptionInstallDraft, subscriptionDomainOK,
 });

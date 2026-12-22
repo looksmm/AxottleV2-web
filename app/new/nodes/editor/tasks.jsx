@@ -36,7 +36,8 @@ export function TaskLink({ node, id }) {
 function SubscriptionSetup({ row, recipe, agent }) {
   const { me, can, project } = useSession();
   const t = useText();
-  const url = subscriptionURL(row.connection_id, row.id);
+  const pool = row.domain === '';
+  const url = subscriptionURL(row.connection_id, row.id, row.domain);
   if (!url || row.project_id !== project?.id || recipe.node_id !== row.id ||
       row.status !== 'active' || row.management_mode !== 'axottle_managed' || !canManageSubscription(me, can))
     return null;
@@ -47,12 +48,16 @@ function SubscriptionSetup({ row, recipe, agent }) {
         <StatusLabel tone={agent.tone}>{t('Агент · ', 'Agent · ')}{agent.label}</StatusLabel>
       </header>
       <p>
-        {t(
-          'Подготовка завершена. В разделе «Выдача подписок» проверьте привязку агента и установку роли.',
-          'Preparation complete. Open Subscription delivery to check the agent binding and role installation.',
-        )}
+        {pool
+          ? t('Сервер добавлен в пул. Подключите домен в разделе «Агенты и домены».', 'Server added to the pool. Connect a domain in Agents and domains.')
+          : t(
+              'Подготовка завершена. В разделе «Выдача подписок» проверьте привязку агента и установку роли.',
+              'Preparation complete. Open Subscription delivery to check the agent binding and role installation.',
+            )}
       </p>
-      <a className={s.link} href={url}>{t('Перейти к выдаче подписок', 'Open subscription delivery')}</a>
+      <a className={s.link} href={url}>
+        {pool ? t('Подключить домен', 'Connect a domain') : t('Перейти к выдаче подписок', 'Open subscription delivery')}
+      </a>
     </section>
   );
 }

@@ -1,5 +1,7 @@
 'use strict';
-const { managed, uncertain, sourcesOK, subscriptionIP, subscriptionURL } = require('./provision.cjs');
+const {
+  managed, uncertain, sourcesOK, subscriptionIP, subscriptionURL, subscriptionDomainOK,
+} = require('./provision.cjs');
 function installation(form, domain, fingerprint, active) {
   const attach = form.remnawave_attach_mode === 'attach_existing';
   const bot = form.remnawave_attach_mode === 'bot_runner';
@@ -157,6 +159,7 @@ function Wizard({ onClose, onCreated, ui }) {
   const relay = !resume && form.remnawave_attach_mode === 'relay';
   const sub = !resume && form.remnawave_attach_mode === 'subscription';
   const subAllowed = viewPanels && ui.subscription === true;
+  const subConnection = sub && !!conn && connections?.some((c) => c.id === conn);
   const domain = form.use_domain ? domainTools.NV(form.domain) : '',
     ip = form.ip.trim(),
     port = Number(form.ssh_port),
@@ -173,11 +176,11 @@ function Wizard({ onClose, onCreated, ui }) {
   const [sites, setSites] = useState(null);
   const [siteAttempt, retrySites] = useState(0);
   const [delivery, setDelivery] = useState(null);
-  const setup = sub && subAllowed && delivery?.connection_id === conn && delivery.project_id === ui.project
+  const setup = subConnection && subAllowed && delivery?.connection_id === conn && delivery.project_id === ui.project
     ? delivery
     : null;
   const blockedIP = setup && ip && (
-    ip === setup.origin || (ip === setup.target && (setup.active !== false || setup.target_reserved || setup.domain !== domain))
+    ip === setup.origin || (ip === setup.target && (!domain || setup.active !== false || setup.target_reserved || setup.domain !== domain))
   );
   useEffect(() => {
     if (!cdn) return;
@@ -319,10 +322,13 @@ function Wizard({ onClose, onCreated, ui }) {
         if (!live) return;
         const list = data.connections || [];
         saveConns(list);
-        if (list.length) set((f) => ({
-          ...f,
-          connection_id: list.some((c) => c.id === f.connection_id) ? f.connection_id : list[0].id,
-        }));
+        if (list.length) set((f) => {
+          // A link from delivery is scoped to one connection. If it has
+          // disappeared, require an explicit choice instead of switching.
+          if (f.remnawave_attach_mode === 'subscription' && f.connection_id) return f;
+          if (list.some((c) => c.id === f.connection_id)) return f;
+          return { ...f, connection_id: list[0].id };
+        });
       })
       .catch((e) => {
         if (live) {
@@ -337,7 +343,7 @@ function Wizard({ onClose, onCreated, ui }) {
   // Read only the current connection's inventory. DNS and role changes are
   // separate, explicit operations in the subscription editor.
   useEffect(() => {
-    if (!sub || !subAllowed || !conn) return;
+    if (!subConnection || !subAllowed) return;
     let live = true;
     setDelivery(null);
     api.get('/api/v1/subscription-page/server?view=setup&connection_id=' + encodeURIComponent(conn))
@@ -348,16 +354,12 @@ function Wizard({ onClose, onCreated, ui }) {
             !['target', 'origin', 'domain'].every((key) => typeof result[key] === 'string'))
           throw Error('invalid_response');
         setDelivery(result);
-        if (result.domain)
-          set((f) => f.connection_id === conn && !f.domain
-            ? { ...f, domain: result.domain }
-            : f);
       })
       .catch(() => {
         if (live) setDelivery({ project_id: ui.project, connection_id: conn, failed: true });
       });
     return () => { live = false; };
-  }, [sub, subAllowed, conn, ui.project, api, again]);
+  }, [subConnection, subAllowed, conn, ui.project, api, again]);
   const [sources, sourceState] = useState('idle'),
     [sourceTry, retrySources] = useState(0);
   useEffect(() => {
@@ -560,9 +562,9 @@ function Wizard({ onClose, onCreated, ui }) {
     ...(sub
       ? [[
           'subscription',
-          t('Где настроить выдачу?', 'Subscription delivery'),
-          t('Выберите подключение Remnawave и основной домен.', 'Select a Remnawave connection and main domain.'),
-          setup?.available === true && connections?.some((c) => c.id === conn) && domainTools.Es(domain),
+          t('Подключение Remnawave', 'Remnawave connection'),
+          t('Выберите подключение для новой SUB. Домен можно добавить позже.', 'Select a connection for the new SUB. You can add a domain later.'),
+          setup?.available === true && subConnection && subscriptionDomainOK(domain),
         ]]
       : []),
     [
@@ -981,7 +983,8 @@ function Wizard({ onClose, onCreated, ui }) {
               ),
       );
       break;
-    case 'subscription':
+    case 'subscription': {
+      const missing = connections?.length > 0 && !subConnection;
       body = stack(
         connections?.length > 0 && h(Select, {
           ariaLabel: 'Remnawave',
@@ -989,12 +992,17 @@ function Wizard({ onClose, onCreated, ui }) {
           options: connections.map((c) => ({ value: c.id, label: c.name })),
           onChange: (id) => setForm({ ...form, connection_id: id }),
         }),
-        connections?.length === 0 || setup?.failed
+        missing || connections?.length === 0 || setup?.failed
           ? stack(
-              note(t(
-                'Не удалось получить настройки выдачи. Проверьте подключение Remnawave.',
-                'Could not load delivery settings. Check the Remnawave connection.',
-              ), 'alert'),
+              note(missing
+                ? t(
+                    'Выбранное подключение недоступно в проекте. Выберите другое подключение Remnawave.',
+                    'The selected connection is unavailable in this project. Choose another Remnawave connection.',
+                  )
+                : t(
+                    'Не удалось получить настройки выдачи. Проверьте подключение Remnawave.',
+                    'Could not load delivery settings. Check the Remnawave connection.',
+                  ), 'alert'),
               retry,
             )
           : !setup
@@ -1011,9 +1019,13 @@ function Wizard({ onClose, onCreated, ui }) {
                         : t('Состояние DNS не подтверждено', 'DNS status unconfirmed')),
                     h('span', null, [setup.domain, setup.target].filter(Boolean).join(' · ')),
                     (setup.active !== false || setup.target_reserved) && note(t(
-                      'Для подготовки резерва используйте другой IP. Текущая выдача сохранится.',
-                      'Use another IP to prepare a standby server. Existing delivery stays in place.',
+                      'Для новой SUB используйте другой IP. Текущая выдача сохранится.',
+                      'Use another IP for the new SUB. Existing delivery stays in place.',
                     )),
+                    setup.available && setup.domain && !domain && btn(
+                      t('Использовать этот домен', 'Use this domain'),
+                      () => setForm({ ...form, domain: setup.domain }),
+                    ),
                     h('a', { href: subscriptionURL(conn), className: 'underline' }, setup.active
                       ? t('Открыть действующую выдачу', 'Open active delivery')
                       : t('Открыть сервер выдачи', 'Open delivery server')),
@@ -1031,6 +1043,7 @@ function Wizard({ onClose, onCreated, ui }) {
               ),
       );
       break;
+    }
     case 'access':
       if (sub) {
         body = stack(
@@ -1311,7 +1324,7 @@ function Wizard({ onClose, onCreated, ui }) {
             rows: [
               [t('Сервер подписок (SUB)', 'Subscription server (SUB)'), form.name],
               ['Remnawave', connections?.find((c) => c.id === conn)?.name],
-              [t('Основной домен', 'Main domain'), domain],
+              [t('Основной домен', 'Main domain'), domain || t('Подключить позже', 'Connect later')],
               ['SSH', user + '@' + ip + ' · ' + port],
               [t('Ключ SSH', 'Host key'), pin?.fingerprint],
             ].map(([label, value], i) => ({ label, value, id: String(i) })),
@@ -1320,10 +1333,15 @@ function Wizard({ onClose, onCreated, ui }) {
             'Установим Docker Engine, Compose и агент Axottle. DNS и ссылки клиентов останутся без изменений.',
             'Install Docker Engine, Compose and the Axottle agent. DNS and customer links stay unchanged.',
           )),
-          note(t(
-            'После подготовки перейдите из карточки ноды к привязке агента и установке роли.',
-            'After setup, open the node card to bind the agent and install the role.',
-          )),
+          note(domain
+            ? t(
+                'После подготовки перейдите из карточки ноды к привязке агента и установке роли.',
+                'After setup, open the node card to bind the agent and install the role.',
+              )
+            : t(
+                'Сервер появится в пуле. Чтобы запустить выдачу и получить сертификат, подключите домен из карточки ноды.',
+                'The server will join the pool. Connect a domain from the node card to start delivery and issue a certificate.',
+              )),
         );
         break;
       }

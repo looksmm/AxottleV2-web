@@ -1,3 +1,5 @@
+import type { MarkFont } from "@/components/new/franchise-art/renderer";
+
 export type Plan = {
   Product?: string;
   Name: string;
@@ -39,6 +41,7 @@ export type Business = {
   Theme: string;
   PageTitle?: string;
   BrandMark?: string;
+  BrandFont?: MarkFont;
   ArtVariation?: number;
   Accent: string;
 };

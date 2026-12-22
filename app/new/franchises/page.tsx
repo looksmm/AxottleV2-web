@@ -24,6 +24,7 @@ import { Button } from "@/components/new/button";
 import { SectionNav, StatusLabel } from "@/components/new/section-nav";
 import { Input } from "@/components/new/input";
 import { Select } from "@/components/new/select";
+import { readResource } from "@/lib/api";
 import { useSession, useText } from "@/lib/state";
 import {
   api,
@@ -125,6 +126,7 @@ export default function Page() {
       pid={project.id}
       project={project.name}
       canNodes={can("nodes.view")}
+      canViewDelivery={can("subscription_page.view")}
     />
   );
 }
@@ -152,14 +154,98 @@ const glyphs = [
 ];
 const empty: Catalog = { Internal: [], External: [] };
 
+type DomainPool = {
+  project_id: string;
+  connection_id: string;
+  domains: {
+    domain: string;
+    state: string;
+    kind: string;
+    can_partner?: boolean;
+  }[];
+};
+
+function useDeliveryDomains(
+  pid: string,
+  connection: string,
+  current: string,
+  revision: string,
+) {
+  const [attempt, retry] = useState(0);
+  const [result, receive] = useState<{
+    key: string;
+    domains: string[];
+    status: "ready" | "failed" | "denied";
+  }>();
+  const [manual, setManual] = useState(false);
+  const key = JSON.stringify([pid, connection, current, revision, attempt]);
+  useEffect(() => {
+    setManual(false);
+    if (!connection) {
+      receive(undefined);
+      return;
+    }
+    const request = new AbortController();
+    const signal = AbortSignal.any([
+      request.signal,
+      AbortSignal.timeout(20000),
+    ]);
+    readResource<DomainPool>(
+      "subscription-page/server?view=pool&connection_id=" +
+        encodeURIComponent(connection),
+      { project: pid, signal },
+    )
+      .then((pool) => {
+        signal.throwIfAborted();
+        if (
+          pool?.project_id !== pid ||
+          pool.connection_id !== connection ||
+          !Array.isArray(pool.domains)
+        )
+          throw Error();
+        const domains = pool.domains
+          .filter(
+            (row) =>
+              typeof row?.domain === "string" &&
+              row.domain.length > 0 &&
+              row.state === "ready" &&
+              (row.can_partner === true ||
+                (row.domain === current &&
+                  ["partner", "draft"].includes(row.kind))),
+          )
+          .map((row) => row.domain);
+        receive({ key, domains: [...new Set(domains)], status: "ready" });
+      })
+      .catch((error) => {
+        if (!request.signal.aborted)
+          receive({
+            key,
+            domains: [],
+            status: [401, 403].includes(error?.status) ? "denied" : "failed",
+          });
+      });
+    return () => request.abort();
+  }, [pid, connection, current, key]);
+  const pool = result?.key === key ? result : undefined;
+  return {
+    domains: pool?.domains || [],
+    status: pool?.status,
+    manual,
+    setManual,
+    refresh: () => retry((n) => n + 1),
+  };
+}
+
 function Workspace({
   pid,
   project,
   canNodes,
+  canViewDelivery,
 }: {
   pid: string;
   project: string;
   canNodes: boolean;
+  canViewDelivery: boolean;
 }) {
   const t = useText(),
     tabs = sectionNames(t),
@@ -236,6 +322,26 @@ function Workspace({
     block(false);
   }, []);
   const version = stamp + "-" + (item?.Revision || 0);
+  const deliveryConnection =
+    canViewDelivery &&
+    editable &&
+    tab === 4 &&
+    !!selected &&
+    list?.connections?.some(({ id }) => id === config.Connection)
+      ? config.Connection
+      : "";
+  const pool = useDeliveryDomains(
+    pid,
+    deliveryConnection,
+    item?.Draft.PartnerDomain && item.Draft.Connection === deliveryConnection
+      ? item.Draft.Domain
+      : "",
+    selected + "-" + version,
+  );
+  const readyDomain =
+    !pool.manual &&
+    !!config.PartnerDomain &&
+    pool.domains.includes(config.Domain);
   const business = useReading(
     pid,
     "business?id=" + encodeURIComponent(id || ""),
@@ -1015,7 +1121,7 @@ function Workspace({
         data-franchise-section={sections[tab]}
         data-franchise-dirty={dirty || cashDraft}
       >
-        <link rel="stylesheet" href="/assets/franchise/typography.css" />
+        <link rel="stylesheet" href="/assets/franchise/typography.css?v=117" />
         <div className={s.editorBar}>
           <Button
             variant="ghost"
@@ -1587,29 +1693,116 @@ function Workspace({
                       </StatusLabel>
                     )}
                   </div>
-                  <label>
-                    {t("Свой домен", "Custom domain")}
-                    <Input
-                      value={config.Domain}
-                      placeholder="sub.example.org"
-                      onChange={(e) =>
-                        update({ Domain: e.target.value.toLowerCase().trim() })
-                      }
-                    />
-                  </label>
-                  {(list.edge?.IP || config.PartnerDomain) && (
+                  {deliveryConnection && pool.status !== "denied" && (
+                    <>
+                      {pool.domains.length ? (
+                        <label>
+                          {t("Домен из пула", "Domain from pool")}
+                          <Select
+                            ariaLabel={t("Домен из пула", "Domain from pool")}
+                            value={readyDomain ? config.Domain : ""}
+                            searchable={pool.domains.length > 6}
+                            options={[
+                              ...pool.domains.map((domain) => ({
+                                value: domain,
+                                label: domain,
+                              })),
+                              {
+                                value: "",
+                                label: t("Ввести вручную", "Enter manually"),
+                              },
+                            ]}
+                            onChange={(Domain) => {
+                              if (!Domain) return pool.setManual(true);
+                              if (!pool.domains.includes(Domain)) return;
+                              pool.setManual(false);
+                              update({ Domain, PartnerDomain: true });
+                            }}
+                          />
+                        </label>
+                      ) : (
+                        <small role="status">
+                          {!pool.status
+                            ? t("Загрузка доменов…", "Loading domains…")
+                            : pool.status === "failed"
+                              ? t(
+                                  "Не удалось загрузить домены. Можно ввести адрес вручную.",
+                                  "Could not load domains. Enter an address manually.",
+                                )
+                              : t(
+                                  "Нет свободных проверенных доменов.",
+                                  "No verified domains are available.",
+                                )}
+                        </small>
+                      )}
+                      <div className={s.spread}>
+                        <a
+                          className={s.highlight}
+                          href={
+                            "/new/subscription-page/?pane=agent&connection_id=" +
+                            encodeURIComponent(deliveryConnection)
+                          }
+                          target="_blank"
+                          rel="noopener"
+                        >
+                          {t("Агенты и домены", "Agents and domains")}
+                        </a>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          leftIcon={<RefreshCw size={14} />}
+                          disabled={!pool.status}
+                          onClick={pool.refresh}
+                        >
+                          {t("Обновить домены", "Refresh domains")}
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                  {!readyDomain && (
+                    <label>
+                      {t("Свой домен", "Custom domain")}
+                      <Input
+                        value={config.Domain}
+                        placeholder="sub.example.org"
+                        onChange={(e) => {
+                          pool.setManual(true);
+                          update({
+                            Domain: e.target.value.toLowerCase().trim(),
+                          });
+                        }}
+                      />
+                    </label>
+                  )}
+                  {!readyDomain && (list.edge?.IP || config.PartnerDomain) && (
                     <label className={s.check}>
                       <input
                         type="checkbox"
                         checked={!!config.PartnerDomain}
-                        onChange={(e) =>
-                          update({ PartnerDomain: e.target.checked })
-                        }
+                        onChange={(e) => {
+                          pool.setManual(true);
+                          update({ PartnerDomain: e.target.checked });
+                        }}
                       />{" "}
                       {t("Домен партнёра", "Partner domain")}
                     </label>
                   )}
-                  {config.PartnerDomain ? (
+                  {readyDomain ? (
+                    !(item?.Bound && item.Draft.Domain === config.Domain) && (
+                      <p>
+                        {dirty || !id
+                          ? t(
+                              "Домен проверен. Сохраните черновик, затем нажмите «Привязать и проверить HTTPS».",
+                              "The domain is verified. Save your draft, then select “Bind and verify HTTPS”.",
+                            )
+                          : t(
+                              "Домен проверен. Нажмите «Привязать и проверить HTTPS».",
+                              "The domain is verified. Select “Bind and verify HTTPS”.",
+                            )}
+                      </p>
+                    )
+                  ) : config.PartnerDomain ? (
                     !list.edge?.IP ? (
                       <p>
                         {t(

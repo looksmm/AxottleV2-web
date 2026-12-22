@@ -490,16 +490,159 @@ const forward = (w, text = 'Continue') => {
   w.button(text)();
   w.render();
 };
+function installView(file, h, imports, location, history) {
+  const code = ts.transpileModule(fs.readFileSync(require.resolve(file), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const jsx = (type, props) => ({ type, props });
+  const deps = {
+    react: { ...h.react, useMemo: (fn) => fn() },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    './provision.cjs': model,
+    './provision.module.css': { default: {} },
+    '@/components/new/operations/provision.cjs': model,
+    './detail.module.css': { default: {} },
+    '@/lib/i18n': { useI18n: () => ({ lang: 'ru' }) },
+    './host': { useProjectAPI: () => ({}) },
+    ...imports,
+  };
+  const view = {};
+  new Function('exports', 'require', 'location', 'history', code)(view, (k) => deps[k] || {}, location, history);
+  return view;
+}
+test('SUB • opening the link waits for wizard access and consumes the request only once', () => {
+  const h = hooks();
+  const location = new URL('https://panel.example.org/new/nodes/?install=subscription&connection_id=two&lang=ru#top');
+  const history = { replaceState: (_, __, next) => { location.href = next.href; } };
+  let allowed = false;
+  const session = {
+    project: { id: 'p' }, me: { is_bootstrap_superuser: true },
+    can: (key) => key !== 'nodes.create' || allowed,
+  };
+  const view = installView('../components/new/operations/install.jsx', h, {
+    '@/lib/state': {
+      useSession: () => session, useText: () => (ru) => ru, useResource: () => ({ data: { node_wizard: true } }),
+    },
+  }, location, history);
+  const render = () => h.render(() => {
+    const state = view.useInstallation('p');
+    view.Installation(state);
+    return state;
+  });
+  render();
+  assert.equal(render().draft, null);
+  allowed = true;
+  render();
+  const opened = render();
+  assert.deepEqual(opened.draft, { connection_id: 'two', remnawave_attach_mode: 'subscription' });
+  assert.equal(location.href, 'https://panel.example.org/new/nodes/?lang=ru#top');
+  opened.show(null);
+  render();
+  assert.equal(render().draft, null);
+});
+test('SUB • completed setup links to the pool only for an unassigned server in the current project', async () => {
+  const h = hooks();
+  const view = installView('../app/new/nodes/editor/tasks.jsx', h, {
+    '@/lib/state': {
+      useText: () => (ru) => ru,
+      useSession: () => ({ project: { id: 'p' }, can: () => true, me: { is_bootstrap_superuser: true } }),
+    },
+    '@/components/new/operations/poll.cjs': { pollVisible: (fn) => { void fn(); return () => {}; } },
+  });
+  const api = { get: async () => ({ recipe: { node_id: 'sub', status: 'success' } }) };
+  const card = (domain, project_id = 'p') => h.render(() => {
+    const subscription = { id: 'sub', connection_id: 'two', status: 'active', management_mode: 'axottle_managed', domain, project_id };
+    const entry = view.InstallStatus({ api, subscription, agent: {} });
+    return entry && entry.type(entry.props)?.props.children.at(-1).props.href;
+  });
+  assert.equal(card(''), null);
+  await turn();
+  assert.equal(card(''), '/new/subscription-page/?pane=agent&connection_id=two&pool_node=sub');
+  assert.equal(card('sub.example.org'), '/new/subscription-page/?pane=server&connection_id=two&node_id=sub');
+  assert.equal(card('', 'other'), undefined);
+  h.close();
+});
 test('SUB • only the owner with delivery permissions can prepare the server', async () => {
   const owner = { is_bootstrap_superuser: true };
   assert.equal(model.canManageSubscription({}, () => true), false);
   assert.equal(model.canManageSubscription(owner, (v) => v !== 'settings.manage'), false);
   assert.equal(model.canManageSubscription(owner, () => true), true);
   assert.equal(model.subscriptionURL('one', 'sub'), '/new/subscription-page/?pane=server&connection_id=one&node_id=sub');
+  assert.equal(model.subscriptionURL('one', 'sub', 'sub.example.org'), model.subscriptionURL('one', 'sub'));
+  assert.equal(model.subscriptionURL('one', 'sub', ''), '/new/subscription-page/?pane=agent&connection_id=one&pool_node=sub');
   assert.equal(model.subscriptionURL('one', 'sub&extra'), '');
+  assert.equal(model.subscriptionURL('one', 'sub&extra', ''), '');
   const w = await wizard({ defaults: subDraft });
   assert.equal(w.get('Button', 'Continue').disabled, true);
   assert.equal(w.reads.some((url) => url.includes('view=setup')), false);
+});
+test('SUB • launch only the requested connection from delivery and leave the domain unassigned', async () => {
+  const search = new URLSearchParams('install=subscription&connection_id=two&domain=ignored.example.org&ip=1.1.1.1');
+  const requested = model.subscriptionInstallDraft(search, true);
+  assert.deepEqual(requested, { connection_id: 'two', remnawave_attach_mode: 'subscription' });
+  assert.equal(model.subscriptionInstallDraft(search, false), null);
+  for (const q of ['install=subscription', 'install=other&connection_id=one', 'install=subscription&connection_id=../x',
+    'install=subscription&connection_id=one&connection_id=two', 'install=subscription&install=subscription&connection_id=two'])
+    assert.equal(model.subscriptionInstallDraft(new URLSearchParams(q), true), null);
+  const created = [];
+  const w = await wizard({
+    defaults: { ...requested, name: 'SUB-2', cert_mode: 'auto_issue', dns_mode: 'cloudflare_auto' },
+    subscription: true, setup: subSetup, started: (id) => created.push(id),
+  });
+  forward(w);
+  await turn();
+  w.render();
+  assert.equal(w.get('Select').value, 'two');
+  assert.equal(w.get('Domain').form.domain, '');
+  assert.deepEqual(w.reads, [
+    '/api/v1/remnawave/connections', '/api/v1/subscription-page/server?view=setup&connection_id=two',
+  ]);
+  for (const domain of ['.', 'sub.123', 'sub.x', 'sub.co2', 'sub.local', 'https://bad.org']) {
+    change(w, 'Domain', { domain });
+    assert.equal(w.get('Button', 'Continue').disabled, true, domain);
+  }
+  change(w, 'Domain', { domain: '  ' });
+  forward(w);
+  for (const ip of ['1.1.1.1', '8.8.8.8']) {
+    change(w, 'Access', { ip, ssh_password: 'sample' });
+    assert.equal(w.get('Button', 'Continue').disabled, true);
+  }
+  change(w, 'Access', { ip: '9.9.9.9' });
+  forward(w);
+  await w.button('Check SSH host key')();
+  w.render();
+  w.get('input').onChange({ target: { checked: true } });
+  w.render();
+  forward(w);
+  assert.deepEqual(w.get('Summary').rows.map((r) => r.value), [
+    'SUB-2', 'Second', 'Connect later', 'root@9.9.9.9 · 22', 'test-fingerprint',
+  ]);
+  await w.button('Prepare server')();
+  assert.deepEqual(created, ['sub']);
+  assert.deepEqual(w.calls.map((c) => c.path.split('/').at(-1)), ['standby', 'host-key', 'start?background=1']);
+  const request = w.calls.at(-1).body;
+  assert.equal(request.domain, '');
+  assert.equal(request.connection_id, 'two');
+  assert.equal(request.remnawave_attach_mode, 'subscription');
+  assert.equal(request.dns_mode, 'manual');
+  assert.equal(request.cert_mode, 'none');
+});
+test('SUB • an unavailable connection in a link cannot silently select the first project connection', async () => {
+  const w = await wizard({
+    defaults: { ...subDraft, connection_id: 'other' }, subscription: true, setup: subSetup,
+  });
+  forward(w);
+  await turn();
+  w.render();
+  assert.equal(w.get('Button', 'Continue').disabled, true);
+  assert.deepEqual(w.reads, ['/api/v1/remnawave/connections']);
+  w.get('Select').onChange('two');
+  w.render();
+  await turn();
+  w.render();
+  assert.equal(w.get('Button', 'Continue').disabled, false);
+  assert.equal(w.get('Select').value, 'two');
+  assert.equal(w.reads.at(-1), '/api/v1/subscription-page/server?view=setup&connection_id=two');
 });
 test('SUB • validate public IPv4 before reviewing the SSH key', () => {
   for (const ip of ['::1', '0.1.1.1', '10.0.0.1', '172.16.0.1', '127.0.0.1', '192.168.1.1',
@@ -581,6 +724,9 @@ test('SUB • switching connections ignores a late setup response and discards p
   old.resolve(subSetup('one'));
   await turn();
   w.render();
+  assert.equal(w.get('Domain').form.domain, '');
+  w.button('Использовать этот домен')();
+  w.render();
   assert.equal(w.get('Domain').form.domain, 'second.example.org');
   assert.equal(w.get('a').href, model.subscriptionURL('two'));
   forward(w, 'Продолжить');
@@ -604,12 +750,14 @@ test('SUB • a standby address only accepts its assigned domain', async () => {
   forward(w);
   await turn();
   w.render();
-  change(w, 'Domain', { domain: 'other.example.org' });
-  forward(w);
-  change(w, 'Access', { ip: '8.8.8.8', ssh_password: 'sample' });
-  assert.equal(w.get('Button', 'Continue').disabled, true);
-  w.button('Back')();
-  w.render();
+  for (const domain of ['', 'other.example.org']) {
+    change(w, 'Domain', { domain });
+    forward(w);
+    change(w, 'Access', { ip: '8.8.8.8', ssh_password: 'sample' });
+    assert.equal(w.get('Button', 'Continue').disabled, true);
+    w.button('Back')();
+    w.render();
+  }
   change(w, 'Domain', { domain: 'sub.example.org' });
   forward(w);
   assert.equal(w.get('Button', 'Continue').disabled, false);

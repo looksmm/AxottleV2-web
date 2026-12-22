@@ -308,7 +308,10 @@ test("requests enforce the selected project, abort, and do not echo private gate
 
 // Exercise the actual editor state machine with delayed replies. No external
 // services, persisted credentials, timers or browser globals are required.
-function screen(search = "?franchise=studio&section=overview") {
+function screen(
+  search = "?franchise=studio&section=overview",
+  canViewDelivery = false,
+) {
   const slots = [],
     calls = [],
     events = [],
@@ -366,6 +369,13 @@ function screen(search = "?franchise=studio&section=overview") {
   };
   const objects = {
     react: hook,
+    "@/lib/api": {
+      readResource(path, { project, signal }) {
+        const gate = Promise.withResolvers();
+        calls.push({ pid: project, path, signal, ...gate });
+        return gate.promise;
+      },
+    },
     "./commerce": commerce,
     "./model": {
       ...model,
@@ -421,7 +431,12 @@ function screen(search = "?franchise=studio&section=overview") {
   const { Workspace } = compile(pageText);
   function render() {
     i = 0;
-    view = Workspace({ pid: "p", project: "Demo", canNodes: true });
+    view = Workspace({
+      pid: "p",
+      project: "Demo",
+      canNodes: true,
+      canViewDelivery,
+    });
     pending.splice(0).forEach((f) => f());
     return view;
   }
@@ -484,6 +499,113 @@ function screen(search = "?franchise=studio&section=overview") {
     },
   };
 }
+const domainPage = "?franchise=studio&section=domain";
+const availablePool = {
+  project_id: "p",
+  connection_id: "server",
+  domains: [
+    { domain: "free.test", kind: "free", state: "ready", can_partner: true },
+    { domain: "other.test", kind: "partner", state: "ready" },
+    { domain: "main.test", kind: "main", state: "ready" },
+    {
+      domain: "offline.test",
+      kind: "free",
+      state: "offline",
+      can_partner: true,
+    },
+    { domain: "wrong.test", kind: "free", state: "ready", can_partner: "true" },
+  ],
+};
+const poolSelector = (ui) => ui.find((p) => p.ariaLabel === "Домен из пула");
+const manualDomain = (ui) =>
+  ui.find((p) => p.placeholder === "sub.example.org");
+const domainSettings = (ui) => ui.find((p) => p.href?.includes("pane=agent"));
+
+test("choosing a verified pool domain only edits the franchise draft until explicit save", async () => {
+  const ui = screen(domainPage, true);
+  await ui.reply(list());
+  assert.equal(ui.last().pid, "p");
+  assert.equal(
+    ui.last().path,
+    "subscription-page/server?view=pool&connection_id=server",
+  );
+  assert.equal(
+    domainSettings(ui).href,
+    "/new/subscription-page/?pane=agent&connection_id=server",
+  );
+  await ui.reply(availablePool);
+  assert.deepEqual(
+    poolSelector(ui).options.map((x) => x.value),
+    ["free.test", ""],
+  );
+  poolSelector(ui).onChange("main.test");
+  ui.render();
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+  poolSelector(ui).onChange("free.test");
+  ui.render();
+  assert.equal(poolSelector(ui).value, "free.test");
+  assert.equal(manualDomain(ui), undefined);
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+  assert.equal(ui.calls.length, 2);
+  ui.click("Сохранить черновик");
+  await tick();
+  assert.equal(ui.last().path, "save");
+  assert.equal(ui.last().body.Draft.Domain, "free.test");
+  assert.equal(ui.last().body.Draft.PartnerDomain, true);
+});
+test("a saved partner domain stays selectable without offering another franchise's domain", async () => {
+  const ui = screen(domainPage, true);
+  const saved = item();
+  saved.Draft.Domain = "bound.test";
+  saved.Draft.PartnerDomain = true;
+  await ui.reply(list([saved]));
+  await ui.reply({
+    ...availablePool,
+    domains: [
+      ...availablePool.domains,
+      { domain: "bound.test", kind: "partner", state: "ready" },
+    ],
+  });
+  assert.equal(poolSelector(ui).value, "bound.test");
+  assert.deepEqual(
+    poolSelector(ui).options.map((x) => x.value),
+    ["free.test", "bound.test", ""],
+  );
+  poolSelector(ui).onChange("");
+  ui.render();
+  assert.equal(manualDomain(ui).value, "bound.test");
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+});
+test("manual domain editing survives missing pool access, empty, stale and cross-scope responses", async () => {
+  const noAccess = screen(domainPage);
+  await noAccess.reply(list());
+  assert.equal(noAccess.calls.length, 1);
+  assert.equal(domainSettings(noAccess), undefined);
+  assert.ok(manualDomain(noAccess));
+  for (const result of [
+    { ...availablePool, domains: [] },
+    { ...availablePool, project_id: "other" },
+    { ...availablePool, connection_id: "elsewhere" },
+    new FranchiseError(403),
+  ]) {
+    const ui = screen(domainPage, true);
+    await ui.reply(list());
+    manualDomain(ui).onChange({ target: { value: "Sub.Manual.Test" } });
+    await ui.reply(result);
+    assert.equal(manualDomain(ui).value, "sub.manual.test");
+    assert.equal(poolSelector(ui), undefined);
+    if (result.status === 403) assert.equal(domainSettings(ui), undefined);
+  }
+  const ui = screen(domainPage, true);
+  await ui.reply(list());
+  const old = ui.last();
+  ui.click("Ноды");
+  assert.equal(old.signal.aborted, true);
+  ui.click("Домен и сайт");
+  await ui.reply({ ...availablePool, domains: [] });
+  await ui.reply(availablePool, old);
+  assert.equal(poolSelector(ui), undefined);
+});
 test("a read-only deep link skips private queries and stale ids return to the directory", async () => {
   const ui = screen("?franchise=studio&section=payouts");
   await ui.reply({ ...list(), canBill: false });

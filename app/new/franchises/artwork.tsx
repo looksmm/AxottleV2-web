@@ -5,6 +5,10 @@ import { Button } from "@/components/new/button";
 import { Input } from "@/components/new/input";
 import { Select } from "@/components/new/select";
 import {
+  type MarkFont,
+  markFonts,
+  isMarkFont,
+  loadMarkFonts,
   scenes,
   themes,
   renderAsset,
@@ -98,13 +102,14 @@ function style(c: Config) {
   return {
     theme,
     letter: c.Business.BrandMark || firstLetter(c.Name) || "A",
+    font: isMarkFont(c.Business.BrandFont) ? c.Business.BrandFont : "",
     color: c.Business.Accent || themes[theme].color,
     variation: c.Business.ArtVariation || 0,
   };
 }
 async function fonts() {
   const sheet = document.querySelector<HTMLLinkElement>(
-    'link[href="/assets/franchise/typography.css"]',
+    'link[href="/assets/franchise/typography.css?v=117"]',
   );
   if (sheet && !sheet.sheet)
     await new Promise<void>((resolve) => {
@@ -118,13 +123,13 @@ async function fonts() {
       sheet.addEventListener("load", finish);
       sheet.addEventListener("error", finish);
     });
-  const fonts = await Promise.all(
-    ["800 116px Manrope", "500 15px Onest"].map((f) =>
-      document.fonts.load(f, "H Я"),
-    ),
-  );
-  if (fonts.some((f) => !f.length))
+  const [available, text] = await Promise.all([
+    loadMarkFonts(),
+    document.fonts.load("500 15px Onest", "H Я"),
+  ]);
+  if (!text.length)
     throw Error("Шрифты оформления не загрузились. Повторите попытку.");
+  return available;
 }
 function surface(c: Config, d: ArtDraft, bg: HTMLCanvasElement, key: string) {
   const size =
@@ -161,9 +166,11 @@ export async function materializeArt(
     if (!d.selected[k] && Screens[k]?.ArtScene)
       Screens[k] = { ...Screens[k], ArtScene: undefined };
   }
-  await fonts();
-  const { theme, variation } = style(config),
-    bg = landscape(themes[theme], variation);
+  const { theme, font, variation } = style(config);
+  const available = await fonts();
+  if (!d.custom && !available.includes(font))
+    throw Error("Шрифт значка не загрузился. Повторите попытку.");
+  const bg = landscape(themes[theme], variation);
   const cache = new Map<string, string>();
   try {
     for (const [k, scene] of targets) {
@@ -213,7 +220,8 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
   }, []);
   const [unavailable, fail] = useState(false);
   const [attempt, retry] = useState(0);
-  const { theme, letter, color, variation } = style(config);
+  const [available, setAvailable] = useState<MarkFont[]>([]);
+  const { theme, letter, font, color, variation } = style(config);
   const { selected, custom, avatar } = draft;
   const [message, tell] = useState(""),
     [working, work] = useState(false),
@@ -250,9 +258,10 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
     let disposed = false;
     const frame = requestAnimationFrame(async () => {
       try {
-        await fonts();
+        const loadedFonts = await fonts();
         if (disposed) return;
         const bg = landscape(themes[theme], variation);
+        setAvailable(loadedFonts);
         art.current = bg;
         redraw((n) => n + 1);
       } catch {
@@ -270,12 +279,23 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
     const bg = art.current;
     if (!bg) return;
     root.current
+      ?.querySelectorAll<HTMLCanvasElement>("canvas[data-font]")
+      .forEach((el) => {
+        const id = el.dataset.font;
+        if (isMarkFont(id) && available.includes(id))
+          renderAsset(el, "logo", { letter, color, font: id }, bg);
+      });
+    const missing = !custom && !available.includes(font);
+    root.current
       ?.querySelectorAll<HTMLCanvasElement>("canvas[data-art]")
-      .forEach((el) =>
-        renderAsset(el, el.dataset.art!, { letter, color }, bg, custom),
-      );
-    drawn(true);
-  }, [loaded, custom, letter, color]);
+      .forEach((el) => {
+        if (missing) el.getContext("2d")?.clearRect(0, 0, el.width, el.height);
+        else
+          renderAsset(el, el.dataset.art!, { letter, color, font }, bg, custom);
+      });
+    fail(missing);
+    drawn(!missing);
+  }, [loaded, available, custom, letter, color, font]);
   useEffect(() => {
     const cards = Array.from(
       root.current?.querySelectorAll<HTMLCanvasElement>("canvas[data-theme]") ||
@@ -340,6 +360,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
           brand: config.Name.slice(0, 48),
           theme,
           letter,
+          font,
           color,
           variation,
           logo: custom?.toDataURL() || "",
@@ -382,6 +403,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
       typeof v.theme !== "string" ||
       !Object.hasOwn(themes, v.theme) ||
       typeof v.letter !== "string" ||
+      (v.font !== undefined && !isMarkFont(v.font)) ||
       !/^[\p{L}\p{N}]$/u.test(v.letter) ||
       typeof v.color !== "string" ||
       !/^#[0-9a-f]{6}$/i.test(v.color) ||
@@ -404,6 +426,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
         Accent: v.color,
         ArtVariation: v.variation,
         BrandMark: v.letter,
+        BrandFont: v.font ?? "",
       },
       { custom },
     );
@@ -583,6 +606,30 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               />
             </label>
           </div>
+          {!custom && (
+            <div className={a.fontChoice}>
+              <span>{tx("Шрифт значка", "Icon font")}</span>
+              <div
+                role="group"
+                aria-label={tx("Шрифт значка", "Icon font")}
+                className={a.fonts}
+              >
+                {markFonts.map(({ id, family }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    data-mark-font={id}
+                    aria-pressed={font === id}
+                    disabled={!available.includes(id)}
+                    onClick={() => patch({ BrandFont: id })}
+                  >
+                    <canvas data-font={id} width={96} height={96} aria-hidden />
+                    {id ? family : tx("Классика", "Classic")}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {custom ? (
             <Button
               variant="outline"
@@ -661,8 +708,8 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
                   "The site icon updates on publication. Customers see the banners the next time they open the menu.",
                 )
               : tx(
-                  "Сейчас можно сохранить только тему, цвет и букву. Для загрузки изображений подтвердите привязку домена.",
-                  "For now you can save the theme, color and initial. Verify the domain to upload images.",
+                  "Сейчас можно сохранить тему, цвет, букву и шрифт. Для загрузки изображений подтвердите привязку домена.",
+                  "For now you can save the theme, color, initial and font. Verify the domain to upload images.",
                 )}
           </small>
         </section>

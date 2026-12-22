@@ -1,3 +1,11 @@
+export type MarkFont = "" | "rubik" | "unbounded";
+export const markFonts: readonly {
+  id: MarkFont;
+  family: string;
+  weight: number;
+}[];
+export function isMarkFont(value: unknown): value is MarkFont;
+export function loadMarkFonts(): Promise<MarkFont[]>;
 export const themes: Record<string, { name: string; color: string }>;
 export const scenes: [string, string][];
 export function canvas(w: number, h: number): HTMLCanvasElement;
@@ -8,7 +16,7 @@ export function landscape(
 export function renderAsset(
   el: HTMLCanvasElement,
   key: string,
-  state: { color: string; letter: string },
+  state: { color: string; letter: string; font?: MarkFont },
   background: HTMLCanvasElement,
   custom?: HTMLCanvasElement | null,
 ): void;
