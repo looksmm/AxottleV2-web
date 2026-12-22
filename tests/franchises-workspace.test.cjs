@@ -311,6 +311,7 @@ test("requests enforce the selected project, abort, and do not echo private gate
 function screen(
   search = "?franchise=studio&section=overview",
   canViewDelivery = false,
+  canAddDomain = false,
 ) {
   const slots = [],
     calls = [],
@@ -436,6 +437,7 @@ function screen(
       project: "Demo",
       canNodes: true,
       canViewDelivery,
+      canAddDomain,
     });
     pending.splice(0).forEach((f) => f());
     return view;
@@ -516,11 +518,198 @@ const availablePool = {
     { domain: "wrong.test", kind: "free", state: "ready", can_partner: "true" },
   ],
 };
-const poolSelector = (ui) => ui.find((p) => p.ariaLabel === "Домен из пула");
+const poolSelector = (ui) => ui.find((p) => p.ariaLabel === "Готовый домен");
+const franchiseSelector = (ui) => ui.find((p) => p.ariaLabel === "Франшиза");
 const manualDomain = (ui) =>
   ui.find((p) => p.placeholder === "sub.example.org");
 const domainSettings = (ui) => ui.find((p) => p.href?.includes("pane=agent"));
 
+test("registry links require a franchise on the same connection and an eligible pool reply", async () => {
+  const ui = screen(
+    "?delivery_domain=FREE.test&connection_id=server&keep=ok",
+    true,
+    true,
+  );
+  const foreign = item({ ID: "foreign" });
+  foreign.Draft.Connection = "different";
+  await ui.reply(
+    list([foreign, item(), item({ ID: "removing", Deleting: true })]),
+  );
+  assert.deepEqual(
+    franchiseSelector(ui).options.map((x) => x.value),
+    ["studio"],
+  );
+  franchiseSelector(ui).onChange("foreign");
+  ui.render();
+  assert.equal(ui.calls.length, 1);
+  franchiseSelector(ui).onChange("studio");
+  ui.render();
+  assert.equal(ui.root()["data-franchise-section"], "domain");
+  assert.equal(poolSelector(ui), undefined);
+  assert.equal(ui.location.searchParams.get("keep"), "ok");
+  await ui.reply({
+    ...availablePool,
+    nodes: [{ id: "s2", name: "SUB-2" }],
+    domains: [
+      {
+        domain: "another.test",
+        kind: "free",
+        state: "ready",
+        can_partner: true,
+      },
+      { ...availablePool.domains[0], node_id: "s2" },
+    ],
+  });
+  assert.equal(poolSelector(ui).value, "free.test");
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+  assert.equal(ui.calls.length, 2);
+  assert.equal(
+    domainSettings(ui).href,
+    "/new/subscription-page/?pane=agent&connection_id=server&pool_add=1",
+  );
+  ui.click("Сохранить домен");
+  await tick();
+  assert.equal(ui.last().path, "save");
+  assert.equal(ui.last().body.Draft.Domain, "free.test");
+  assert.equal(ui.last().body.Draft.PartnerDomain, true);
+  assert.equal(ui.last().body.Revision, 2);
+});
+test("artwork navigation preserves the suggested address, a chosen domain and manual edits", async () => {
+  const ui = screen(
+    domainPage + "&delivery_domain=free.test&connection_id=server",
+    true,
+  );
+  const pool = {
+    ...availablePool,
+    domains: [
+      {
+        domain: "second.test",
+        kind: "free",
+        state: "ready",
+        can_partner: true,
+      },
+      ...availablePool.domains,
+    ],
+  };
+  await ui.reply(list());
+  await ui.reply(pool);
+  async function visitArtwork() {
+    ui.click("Генератор оформления");
+    assert.equal(ui.root()["data-franchise-section"], "design");
+    ui.click("Домен и сайт");
+    await ui.reply(pool);
+    assert.equal(
+      ui.calls.some((x) => x.body),
+      false,
+    );
+  }
+  await visitArtwork();
+  assert.equal(poolSelector(ui).value, "free.test");
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+  poolSelector(ui).onChange("second.test");
+  ui.render();
+  await visitArtwork();
+  assert.equal(poolSelector(ui).value, "second.test");
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+  poolSelector(ui).onChange("");
+  ui.render();
+  manualDomain(ui).onChange({ target: { value: "manual.neva.test" } });
+  ui.render();
+  await visitArtwork();
+  assert.equal(manualDomain(ui).value, "manual.neva.test");
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+});
+test("an expired registry suggestion is not silently replaced by the first domain", async () => {
+  const ui = screen(
+    domainPage + "&delivery_domain=other.test&connection_id=server",
+    true,
+  );
+  await ui.reply(list());
+  await ui.reply(availablePool);
+  assert.equal(poolSelector(ui).value, "");
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+  ui.click("Сохранить домен");
+  await tick();
+  assert.equal(ui.calls.length, 2);
+  assert.equal(
+    w.deliveryOffer(list(), "?connection_id=wrong&delivery_domain=free.test"),
+    undefined,
+  );
+  assert.equal(
+    w.deliveryOffer(
+      list(),
+      "?connection_id=server&delivery_domain=https://free.test/a",
+    ),
+    undefined,
+  );
+});
+test("switching a franchise never discards unsaved domain edits", async () => {
+  const ui = screen(domainPage, true);
+  await ui.reply(list([item(), item({ ID: "second" })]));
+  await ui.reply(availablePool);
+  franchiseSelector(ui).onChange("second");
+  ui.render();
+  assert.equal(franchiseSelector(ui).value, "second");
+  await ui.reply(availablePool);
+  poolSelector(ui).onChange("free.test");
+  ui.render();
+  assert.equal(franchiseSelector(ui).disabled, true);
+  franchiseSelector(ui).onChange("studio");
+  ui.render();
+  assert.equal(franchiseSelector(ui).value, "second");
+  assert.equal(ui.root()["data-franchise-dirty"], true);
+});
+test("replacing a bound address requires confirmation and only saves a draft", async () => {
+  const ui = screen(
+    domainPage + "&delivery_domain=free.test&connection_id=server",
+    true,
+    true,
+  );
+  const saved = item({ Bound: true });
+  saved.Draft.Domain = "bound.test";
+  saved.Draft.PartnerDomain = true;
+  await ui.reply(list([saved]));
+  await ui.reply(availablePool);
+  assert.equal(poolSelector(ui).value, "free.test");
+  ui.ask(false);
+  ui.click("Подтвердить замену");
+  await tick();
+  assert.match(ui.events[0], /bound\.test → free\.test/);
+  assert.equal(ui.calls.length, 2);
+  assert.equal(ui.root()["data-franchise-dirty"], false);
+  ui.ask(true);
+  ui.click("Подтвердить замену");
+  await tick();
+  assert.equal(ui.last().path, "save");
+  assert.equal(ui.last().body.Draft.Domain, "free.test");
+  assert.equal(ui.last().body.Draft.PartnerDomain, true);
+  assert.equal(ui.last().body.Revision, saved.Revision);
+});
+test("an existing offline address never displays a ready state", async () => {
+  const ui = screen(domainPage, true);
+  const saved = item({ Bound: true });
+  saved.Draft.PartnerDomain = true;
+  saved.Draft.Domain = "assigned.test";
+  await ui.reply(list([saved]));
+  await ui.reply({
+    ...availablePool,
+    domains: [
+      {
+        kind: "partner",
+        domain: "assigned.test",
+        state: "offline",
+        node_id: "node",
+      },
+    ],
+  });
+  assert.equal(poolSelector(ui).value, "assigned.test");
+  assert.ok(ui.find((p) => p["data-delivery-state"] === "offline"));
+  assert.equal(
+    ui.find((p) => p["data-delivery-state"] === "ready"),
+    undefined,
+  );
+  assert.ok(manualDomain(ui));
+});
 test("choosing a verified pool domain only edits the franchise draft until explicit save", async () => {
   const ui = screen(domainPage, true);
   await ui.reply(list());

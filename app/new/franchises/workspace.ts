@@ -49,12 +49,36 @@ export function selection(data: List, search: string) {
     tab: !x || i < 0 || (!data.canBill && [2, 3].includes(i)) ? 0 : i,
   };
 }
+export function deliveryOffer(data: List, search: string) {
+  const params = new URLSearchParams(search);
+  const domain = params.get("delivery_domain")?.trim().toLowerCase();
+  const connection = params.get("connection_id");
+  if (
+    !data.canBill ||
+    !domain ||
+    domain.length > 253 ||
+    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/.test(
+      domain,
+    ) ||
+    !connection ||
+    params.getAll("delivery_domain").length !== 1 ||
+    params.getAll("connection_id").length !== 1 ||
+    !data.connections.some((c) => c.id === connection)
+  )
+    return;
+  return { domain, connection };
+}
 export function workspaceURL(
   href: string,
   id: string | undefined,
   tab: number,
+  keepOffer = false,
 ) {
   const url = new URL(href);
+  if (!keepOffer && url.searchParams.has("delivery_domain")) {
+    url.searchParams.delete("delivery_domain");
+    url.searchParams.delete("connection_id");
+  }
   if (id) {
     url.searchParams.set("franchise", id);
     url.searchParams.set("section", sections[tab] || sections[0]);

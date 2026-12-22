@@ -1,0 +1,213 @@
+.assignment.assignment {
+  display: grid;
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+.assignment h2 {
+  font-size: 16px;
+  margin-bottom: 2px;
+}
+.form,
+.sample,
+.portrait {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 16px;
+}
+.assignment .form label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--axo-text);
+}
+.assignment .form label button {
+  min-height: 43px;
+  font-weight: 400;
+  font-size: 14px;
+}
+.assignment .form small,
+.status,
+.portrait {
+  font-size: 12px;
+  color: var(--axo-text-muted);
+  line-height: 1.5;
+}
+.status,
+.actions,
+.add,
+.address,
+.sample > div,
+.info,
+.active {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.status[data-delivery-state]:not([data-delivery-state="ready"]) {
+  color: var(--axo-status-warn);
+}
+.status svg,
+.info svg,
+.address svg,
+.add svg {
+  flex: none;
+}
+.actions,
+.sample > div {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.actions {
+  justify-content: flex-end;
+  padding-top: 16px;
+  border-top: 1px solid var(--axo-divider);
+}
+.actions > * {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 40px;
+  padding: 9px 14px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+}
+.add {
+  justify-content: center;
+  color: var(--axo-text-muted);
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-md);
+}
+.add:hover {
+  color: var(--axo-accent);
+}
+.info {
+  align-items: flex-start;
+  padding: 13px 15px;
+  gap: 10px;
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-md);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.info svg {
+  color: var(--axo-accent);
+  margin-top: 2px;
+}
+.portrait {
+  gap: 12px;
+  background: var(--axo-surface-2);
+  padding: 14px;
+  border: 1px solid var(--axo-border);
+  border-radius: 13px;
+}
+.address {
+  justify-content: center;
+  gap: 6px;
+}
+.screen {
+  border-radius: 11px;
+  overflow: hidden;
+  color: var(--axo-text);
+  background: var(--axo-surface);
+}
+.scenery {
+  display: grid;
+  position: relative;
+  isolation: isolate;
+  align-content: start;
+  gap: 8px;
+  min-height: 135px;
+  padding: 16px 18px;
+  background: linear-gradient(115deg, #112f3a, #106763);
+  color: #fff;
+}
+.scenery strong {
+  font-size: 21px;
+  line-height: 1.4;
+  letter-spacing: -0.45px;
+}
+.scenery svg,
+.scenery::after {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  z-index: -1;
+}
+.scenery::after {
+  content: "";
+  background: linear-gradient(
+    100deg,
+    #0f283e8a 15%,
+    #0f283e40 56%,
+    transparent 80%
+  );
+}
+.portrait[data-delivery-preview="horizon"] .scenery,
+.portrait[data-delivery-preview="default"] .scenery {
+  background: linear-gradient(115deg, #123650, #276aba);
+}
+.portrait[data-delivery-preview="horizon"] .scenery svg,
+.portrait[data-delivery-preview="default"] .scenery svg {
+  filter: hue-rotate(43deg);
+}
+.portrait[data-delivery-preview="orbit"] .scenery {
+  background: linear-gradient(115deg, #33214d, #6c47b3);
+}
+.portrait[data-delivery-preview="orbit"] .scenery svg {
+  filter: hue-rotate(111deg);
+}
+.portrait[data-delivery-preview="forma"] .scenery {
+  background: linear-gradient(115deg, #63230b, #bc6628);
+}
+.portrait[data-delivery-preview="forma"] .scenery svg {
+  filter: hue-rotate(-145deg);
+}
+.sample {
+  padding: 18px 20px;
+}
+.sample > div {
+  justify-content: space-between;
+}
+.sample b {
+  font-weight: 600;
+  font-size: 14px;
+}
+.sample > div:last-child span {
+  color: var(--axo-text-muted);
+}
+.active {
+  background: var(--axo-status-ok-soft);
+  color: var(--axo-status-ok);
+  border-radius: 7px;
+  padding: 4px 8px;
+  gap: 6px;
+  font-weight: 600;
+}
+.active::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@container (max-width: 720px) {
+  .assignment.assignment {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width: 440px) {
+  .actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sample {
+    padding: 16px 14px;
+  }
+  .assignment .form label button {
+    font-size: 16px;
+  }
+}

@@ -11,6 +11,8 @@ import {
   Globe,
   History,
   Plus,
+  Check,
+  Info,
   CircleCheck,
   CircleDashed,
   RefreshCw,
@@ -55,6 +57,8 @@ import {
   Tariff,
 } from "./business";
 import s from "./panel.module.css";
+import d from "./delivery.module.css";
+import { DeliveryPreview } from "./delivery-preview";
 import { Artwork, artDraft, materializeArt } from "./artwork";
 import { CabinetSettings, CatalogPreset, ArtTools } from "./cabinet";
 
@@ -68,6 +72,7 @@ import {
   validBotToken,
   type Verification,
   deletionPlan,
+  deliveryOffer,
   message,
   readCatalog,
   readList,
@@ -127,6 +132,7 @@ export default function Page() {
       project={project.name}
       canNodes={can("nodes.view")}
       canViewDelivery={can("subscription_page.view")}
+      canAddDomain={can("subscription_page.deploy")}
     />
   );
 }
@@ -157,12 +163,21 @@ const empty: Catalog = { Internal: [], External: [] };
 type DomainPool = {
   project_id: string;
   connection_id: string;
+  nodes?: { id: string; name: string }[];
   domains: {
     domain: string;
+    node_id?: string;
     state: string;
     kind: string;
     can_partner?: boolean;
   }[];
+};
+type DeliveryAddress = {
+  domain: string;
+  node: string;
+  gateway: boolean;
+  state: string;
+  available: boolean;
 };
 
 function useDeliveryDomains(
@@ -174,7 +189,7 @@ function useDeliveryDomains(
   const [attempt, retry] = useState(0);
   const [result, receive] = useState<{
     key: string;
-    domains: string[];
+    domains: DeliveryAddress[];
     status: "ready" | "failed" | "denied";
   }>();
   const [manual, setManual] = useState(false);
@@ -203,18 +218,27 @@ function useDeliveryDomains(
           !Array.isArray(pool.domains)
         )
           throw Error();
-        const domains = pool.domains
-          .filter(
-            (row) =>
-              typeof row?.domain === "string" &&
-              row.domain.length > 0 &&
-              row.state === "ready" &&
-              (row.can_partner === true ||
-                (row.domain === current &&
-                  ["partner", "draft"].includes(row.kind))),
-          )
-          .map((row) => row.domain);
-        receive({ key, domains: [...new Set(domains)], status: "ready" });
+        const nodes = new Map((pool.nodes || []).map((n) => [n.id, n.name]));
+        const domains = new Map<string, DeliveryAddress>();
+        for (const row of pool.domains) {
+          if (typeof row?.domain !== "string" || !row.domain) continue;
+          const own =
+            row.domain === current && ["partner", "draft"].includes(row.kind);
+          const available =
+            row.kind === "free" &&
+            row.can_partner === true &&
+            row.state === "ready";
+          if (!own && !available) continue;
+          const node = nodes.get(row.node_id || "");
+          domains.set(row.domain, {
+            domain: row.domain,
+            state: row.state,
+            node: typeof node === "string" ? node : "",
+            gateway: row.node_id === "gateway",
+            available,
+          });
+        }
+        receive({ key, domains: [...domains.values()], status: "ready" });
       })
       .catch((error) => {
         if (!request.signal.aborted)
@@ -241,11 +265,13 @@ function Workspace({
   project,
   canNodes,
   canViewDelivery,
+  canAddDomain,
 }: {
   pid: string;
   project: string;
   canNodes: boolean;
   canViewDelivery: boolean;
+  canAddDomain: boolean;
 }) {
   const t = useText(),
     tabs = sectionNames(t),
@@ -254,6 +280,7 @@ function Workspace({
     [status, updateStatus] = useState<ReturnType<typeof mergeStatus>>(),
     [stamp, bump] = useState(0),
     [selected, select] = useState(""),
+    [offer, suggest] = useState<ReturnType<typeof deliveryOffer>>(),
     [config, set] = useState<Config>(() => fresh()),
     [base, remember] = useState(""),
     [tab, setTab] = useState(0),
@@ -338,10 +365,27 @@ function Workspace({
       : "",
     selected + "-" + version,
   );
-  const readyDomain =
-    !pool.manual &&
-    !!config.PartnerDomain &&
-    pool.domains.includes(config.Domain);
+  const proposal = offer?.connection === deliveryConnection ? offer : undefined;
+  const suggested =
+    proposal &&
+    pool.domains.find((x) => x.available && x.domain === proposal.domain);
+  const savedAddress =
+    config.PartnerDomain &&
+    pool.domains.find((x) => x.domain === config.Domain);
+  const candidate = pool.manual
+    ? undefined
+    : suggested ||
+      savedAddress ||
+      (!proposal && !config.Domain && !dirty && id
+        ? pool.domains.find((x) => x.available)
+        : undefined);
+  const readyDomain = candidate?.state === "ready";
+  const changedAddress =
+    !!candidate?.available && candidate.domain !== item?.Draft.Domain;
+  const bound =
+    !!item?.Bound && item.Draft.Domain === (candidate?.domain || config.Domain);
+  const assignmentLocked =
+    !editable || waiting || cashDraft || !config.Name.trim();
   const business = useReading(
     pid,
     "business?id=" + encodeURIComponent(id || ""),
@@ -431,6 +475,8 @@ function Workspace({
   }
   function open(x?: Item, k = 0) {
     if (active.current || (dirty && !abandon())) return;
+    if (k !== 4 || x?.Draft.Connection !== offer?.connection)
+      suggest(undefined);
     bannerScope.current++;
     select(x?.ID ?? "new");
     loadDraft(x);
@@ -443,6 +489,7 @@ function Workspace({
   }
   function back() {
     if (waiting || ((dirty || cashDraft) && !abandon())) return;
+    suggest(undefined);
     bannerScope.current++;
     select("");
     loadDraft();
@@ -460,10 +507,27 @@ function Workspace({
   async function refresh(initial = false) {
     const data = await fetchList();
     const restored = selection(data, location.search);
+    const request =
+      initial && canViewDelivery
+        ? deliveryOffer(data, location.search)
+        : undefined;
+    if (initial) suggest(request);
     const current = data.items.find((x) => x.ID === id);
-    if (initial && restored.x) {
+    if (
+      initial &&
+      request &&
+      (restored.x?.Draft.Connection !== request.connection ||
+        restored.x.Deleting)
+    ) {
+      select("");
+      setTab(0);
+    } else if (initial && restored.x) {
       select(restored.x.ID);
-      setTab(restored.tab);
+      setTab(
+        request && !new URLSearchParams(location.search).has("section")
+          ? 4
+          : restored.tab,
+      );
       loadDraft(restored.x);
     } else if (!initial && selected) {
       if (
@@ -521,9 +585,9 @@ function Workspace({
   }, [pid]);
   useEffect(() => {
     if (!list) return;
-    const url = workspaceURL(location.href, id, tab);
+    const url = workspaceURL(location.href, id, tab, !!offer);
     if (url !== location.href) history.replaceState(history.state, "", url);
-  }, [id, tab, !!list]);
+  }, [id, tab, !!list, !!offer]);
   useEffect(() => {
     if (!source || blocked || waiting || !source.items.some((x) => x.Running))
       return;
@@ -595,7 +659,19 @@ function Workspace({
     select(x.ID);
     loadDraft(x);
   }
-  async function run(action: string, payload: Payload = {}): Promise<boolean> {
+  async function run(
+    action: string,
+    payload: Payload = {},
+    domain?: string,
+  ): Promise<boolean> {
+    if (
+      domain &&
+      (action !== "save" ||
+        assignmentLocked ||
+        !changedAddress ||
+        domain !== candidate?.domain)
+    )
+      return false;
     const write = action !== "refresh";
     const checking = action === "merchant-check" || action === "bot-check";
     const provider =
@@ -700,8 +776,14 @@ function Workspace({
       if (!write) return await refresh(!list);
       if (action === "save" || action === "publish") {
         let current = item;
-        if (dirty || !current) {
-          const Draft = await materializeArt(config, art, uploadBanner);
+        if (dirty || !current || domain) {
+          const Draft = await materializeArt(
+            domain
+              ? { ...config, Domain: domain, PartnerDomain: true }
+              : config,
+            art,
+            uploadBanner,
+          );
           const Token = botSecret.current.trim();
           secret("");
           const reply = await post("save", {
@@ -714,6 +796,7 @@ function Workspace({
           if (!current && list?.items.some((x) => x.ID === saved.ID))
             throw new FranchiseError(0);
           current = saved;
+          suggest(undefined);
           accept(saved);
           if (Token) setChecks({ telegram: { at: "" } });
           persisted = true;
@@ -955,6 +1038,19 @@ function Workspace({
         />
       </div>
     );
+  const targets = list.items.filter(
+    (x) => !x.Deleting && (!offer || x.Draft.Connection === offer.connection),
+  );
+  const chooseFranchise = (id: string) => {
+    if (waiting || cashDraft || dirty || !list.canBill) return;
+    const target = targets.find((x) => x.ID === id);
+    if (target && target.ID !== selected) open(target, 4);
+  };
+  const options = targets.map((x) => ({
+    value: x.ID,
+    label: (x.ID === selected ? config.Name : x.Draft.Name) || x.ID,
+    hint: x.Draft.Domain || undefined,
+  }));
   if (!selected)
     return (
       <Directory
@@ -963,6 +1059,43 @@ function Workspace({
         refresh={refreshDirectory}
       >
         {msg}
+        {offer && list.canBill && canViewDelivery && (
+          <div className={s.card} data-delivery-offer="">
+            <div className={s.spread}>
+              <h2>{t("Выдача франшизы", "Franchise delivery")}</h2>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => suggest(undefined)}
+              >
+                {t("Отмена", "Cancel")}
+              </Button>
+            </div>
+            <p>
+              {t("Запрошенный домен", "Requested domain")} · {offer.domain}
+            </p>
+            {targets.length ? (
+              <label>
+                {t("Франшиза", "Franchise")}
+                <Select
+                  ariaLabel={t("Франшиза", "Franchise")}
+                  placeholder={t("Выберите франшизу", "Choose a franchise")}
+                  options={options}
+                  searchable={options.length > 6}
+                  disabled={waiting}
+                  onChange={chooseFranchise}
+                />
+              </label>
+            ) : (
+              <p>
+                {t(
+                  "Для этого подключения ещё нет франшиз.",
+                  "There are no franchises for this connection yet.",
+                )}
+              </p>
+            )}
+          </div>
+        )}
         {latest?.changed && (
           <div role="status" className={s.note}>
             {t(
@@ -979,6 +1112,50 @@ function Workspace({
     ImageVersion: "",
     Buttons: [],
   };
+  const candidateHost = candidate?.domain || config.Domain;
+  const domainSettings =
+    "/new/subscription-page/?pane=agent&connection_id=" +
+    encodeURIComponent(deliveryConnection);
+  const canOpenRegistry = deliveryConnection && pool.status !== "denied";
+  const statusText =
+    candidate &&
+    (candidate.state === "ready"
+      ? bound
+        ? t("DNS и HTTPS подтверждены", "DNS and HTTPS verified")
+        : t(
+            "DNS подтверждён · HTTPS при привязке",
+            "DNS verified · HTTPS on binding",
+          )
+      : candidate.state === "offline"
+        ? t("Нода недоступна", "Node unavailable")
+        : candidate.state === "dns"
+          ? t("Проверьте DNS", "Check DNS")
+          : candidate.state === "https"
+            ? t("Проверьте HTTPS", "Check HTTPS")
+            : candidate.state === "gateway"
+              ? t("Проверьте сервер выдачи", "Check the delivery server")
+              : t("Нет свежей проверки", "No recent check"));
+  const replacing = changedAddress && item?.Draft.Domain;
+  function saveAddress() {
+    if (!candidate || !changedAddress || assignmentLocked) return;
+    if (
+      replacing &&
+      !confirm(
+        t(
+          "Заменить домен в черновике франшизы",
+          "Replace the domain in the franchise draft",
+        ) +
+          " «" +
+          config.Name +
+          "»?\n" +
+          replacing +
+          " → " +
+          candidate.domain,
+      )
+    )
+      return;
+    void run("save", {}, candidate.domain);
+  }
   const setScreen = (patch: Partial<typeof view>) =>
     update({ Screens: { ...config.Screens, [screen]: { ...view, ...patch } } });
   const days = report?.Days?.slice(-30) || [],
@@ -1674,79 +1851,207 @@ function Workspace({
               </p>
             ))}
           {tab === 4 && (
-            <div className={s.split}>
-              <div className={s.stack}>
-                <div className={s.card}>
-                  <div className={s.spread}>
-                    <h2>{t("Домен выдачи", "Subscription domain")}</h2>
-                    {config.Domain && (
-                      <StatusLabel
-                        tone={
-                          item?.Bound && item.Draft.Domain === config.Domain
-                            ? "ok"
-                            : "muted"
-                        }
-                      >
-                        {item?.Bound && item.Draft.Domain === config.Domain
-                          ? t("Привязан", "Bound")
-                          : t("Нужна привязка", "Binding needed")}
-                      </StatusLabel>
-                    )}
+            <div className={s.stack}>
+              <section
+                className={s.card + " " + d.assignment}
+                data-franchise-delivery=""
+              >
+                <div className={d.form}>
+                  <div>
+                    <h2>{t("Выдача франшизы", "Franchise delivery")}</h2>
+                    <small>
+                      {item?.Draft.Domain && !item.Bound
+                        ? t("В черновике", "In draft")
+                        : t("Сейчас", "Current")}{" "}
+                      ·{" "}
+                      {item?.Draft.Domain ||
+                        t("Домен не назначен", "No domain assigned")}
+                    </small>
                   </div>
-                  {deliveryConnection && pool.status !== "denied" && (
-                    <>
-                      {pool.domains.length ? (
-                        <label>
-                          {t("Домен из пула", "Domain from pool")}
-                          <Select
-                            ariaLabel={t("Домен из пула", "Domain from pool")}
-                            value={readyDomain ? config.Domain : ""}
-                            searchable={pool.domains.length > 6}
-                            options={[
-                              ...pool.domains.map((domain) => ({
-                                value: domain,
-                                label: domain,
-                              })),
+                  <label>
+                    {t("Франшиза", "Franchise")}
+                    <Select
+                      ariaLabel={t("Франшиза", "Franchise")}
+                      value={selected}
+                      disabled={
+                        !editable ||
+                        waiting ||
+                        dirty ||
+                        cashDraft ||
+                        !id ||
+                        options.length < 2
+                      }
+                      options={
+                        id
+                          ? options
+                          : [
                               {
-                                value: "",
-                                label: t("Ввести вручную", "Enter manually"),
+                                value: selected,
+                                label:
+                                  config.Name ||
+                                  t("Новая франшиза", "New franchise"),
                               },
-                            ]}
-                            onChange={(Domain) => {
-                              if (!Domain) return pool.setManual(true);
-                              if (!pool.domains.includes(Domain)) return;
-                              pool.setManual(false);
-                              update({ Domain, PartnerDomain: true });
-                            }}
-                          />
-                        </label>
-                      ) : (
-                        <small role="status">
-                          {!pool.status
-                            ? t("Загрузка доменов…", "Loading domains…")
-                            : pool.status === "failed"
-                              ? t(
-                                  "Не удалось загрузить домены. Можно ввести адрес вручную.",
-                                  "Could not load domains. Enter an address manually.",
-                                )
-                              : t(
-                                  "Нет свободных проверенных доменов.",
-                                  "No verified domains are available.",
-                                )}
-                        </small>
+                            ]
+                      }
+                      searchable={options.length > 6}
+                      onChange={chooseFranchise}
+                    />
+                  </label>
+                  {canOpenRegistry &&
+                    (pool.domains.length ? (
+                      <label>
+                        {t("Готовый домен", "Verified domain")}
+                        <Select
+                          ariaLabel={t("Готовый домен", "Verified domain")}
+                          value={candidate?.domain || ""}
+                          searchable={pool.domains.length > 6}
+                          options={[
+                            ...pool.domains.map(({ domain }) => ({
+                              value: domain,
+                              label: domain,
+                            })),
+                            {
+                              value: "",
+                              label: t("Ввести вручную", "Enter manually"),
+                            },
+                          ]}
+                          onChange={(Domain) => {
+                            if (!Domain) {
+                              suggest(undefined);
+                              pool.setManual(true);
+                              return;
+                            }
+                            if (!pool.domains.some((x) => x.domain === Domain))
+                              return;
+                            suggest(undefined);
+                            pool.setManual(false);
+                            update({ Domain, PartnerDomain: true });
+                          }}
+                        />
+                      </label>
+                    ) : (
+                      <small role="status">
+                        {!pool.status
+                          ? t("Загрузка доменов…", "Loading domains…")
+                          : pool.status === "failed"
+                            ? t(
+                                "Не удалось загрузить домены. Можно ввести адрес вручную.",
+                                "Could not load domains. Enter an address manually.",
+                              )
+                            : t(
+                                "Нет свободных проверенных доменов.",
+                                "No verified domains are available.",
+                              )}
+                      </small>
+                    ))}
+                  {proposal && !suggested && pool.status === "ready" && (
+                    <small role="status">
+                      {t(
+                        "Домен из ссылки недоступен для этой франшизы.",
+                        "The requested domain is unavailable for this franchise.",
                       )}
-                      <div className={s.spread}>
-                        <a
-                          className={s.highlight}
-                          href={
-                            "/new/subscription-page/?pane=agent&connection_id=" +
-                            encodeURIComponent(deliveryConnection)
+                    </small>
+                  )}
+                  {candidate ? (
+                    <div
+                      className={d.status}
+                      data-delivery-state={candidate.state}
+                    >
+                      <Server size={16} aria-hidden />
+                      <span>
+                        {candidate.node ||
+                          (candidate.gateway
+                            ? t("Шлюз", "Gateway")
+                            : t("Сервер выдачи", "Delivery server"))}{" "}
+                        · {statusText}
+                      </span>
+                    </div>
+                  ) : !canOpenRegistry || pool.manual ? (
+                    <small>
+                      {t(
+                        "Адрес можно ввести в разделе «Домен и DNS» ниже.",
+                        "Enter an address under Domain and DNS below.",
+                      )}
+                    </small>
+                  ) : null}
+                  {replacing && (
+                    <small>
+                      {t(
+                        "После сохранения адрес изменится в черновике.",
+                        "Saving changes the draft address.",
+                      )}
+                    </small>
+                  )}
+                  {canOpenRegistry && (
+                    <div className={d.actions}>
+                      <a
+                        className={d.add}
+                        href={
+                          domainSettings + (canAddDomain ? "&pool_add=1" : "")
+                        }
+                        target="_blank"
+                        rel="noopener"
+                      >
+                        {canAddDomain ? (
+                          <Plus size={16} aria-hidden />
+                        ) : (
+                          <Server size={16} aria-hidden />
+                        )}
+                        {canAddDomain
+                          ? t("Добавить домен", "Add domain")
+                          : t("Агенты и домены", "Agents and domains")}
+                      </a>
+                      {readyDomain && !changedAddress && !bound ? (
+                        <Button
+                          type="button"
+                          disabled={
+                            !editable ||
+                            !id ||
+                            dirty ||
+                            !config.External ||
+                            waiting
                           }
-                          target="_blank"
-                          rel="noopener"
+                          onClick={() => run("bind")}
                         >
-                          {t("Агенты и домены", "Agents and domains")}
-                        </a>
+                          {t(
+                            "Привязать и проверить HTTPS",
+                            "Bind and verify HTTPS",
+                          )}
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          leftIcon={<Check size={16} />}
+                          disabled={!changedAddress || assignmentLocked}
+                          onClick={saveAddress}
+                        >
+                          {replacing
+                            ? t("Подтвердить замену", "Confirm replacement")
+                            : t("Сохранить домен", "Save domain")}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <DeliveryPreview
+                  config={config}
+                  domain={candidateHost}
+                  verified={bound}
+                />
+              </section>
+              <div className={d.info}>
+                <Info size={16} aria-hidden />
+                {t(
+                  "Кабинет и вход через Telegram относятся к этой франшизе. Обновление подписки в приложении идёт по её ссылке.",
+                  "The client portal and Telegram sign-in belong to this franchise. Apps refresh subscriptions using its own link.",
+                )}
+              </div>
+              <div className={s.split}>
+                <div className={s.stack}>
+                  <div className={s.card}>
+                    <div className={s.spread}>
+                      <h2>{t("Домен и DNS", "Domain and DNS")}</h2>
+                      {canOpenRegistry && (
                         <Button
                           type="button"
                           size="sm"
@@ -1757,247 +2062,280 @@ function Workspace({
                         >
                           {t("Обновить домены", "Refresh domains")}
                         </Button>
-                      </div>
-                    </>
-                  )}
-                  {!readyDomain && (
-                    <label>
-                      {t("Свой домен", "Custom domain")}
-                      <Input
-                        value={config.Domain}
-                        placeholder="sub.example.org"
-                        onChange={(e) => {
-                          pool.setManual(true);
-                          update({
-                            Domain: e.target.value.toLowerCase().trim(),
-                          });
-                        }}
-                      />
-                    </label>
-                  )}
-                  {!readyDomain && (list.edge?.IP || config.PartnerDomain) && (
-                    <label className={s.check}>
-                      <input
-                        type="checkbox"
-                        checked={!!config.PartnerDomain}
-                        onChange={(e) => {
-                          pool.setManual(true);
-                          update({ PartnerDomain: e.target.checked });
-                        }}
-                      />{" "}
-                      {t("Домен партнёра", "Partner domain")}
-                    </label>
-                  )}
-                  {readyDomain ? (
-                    !(item?.Bound && item.Draft.Domain === config.Domain) && (
-                      <p>
-                        {dirty || !id
-                          ? t(
-                              "Домен проверен. Сохраните черновик, затем нажмите «Привязать и проверить HTTPS».",
-                              "The domain is verified. Save your draft, then select “Bind and verify HTTPS”.",
-                            )
-                          : t(
-                              "Домен проверен. Нажмите «Привязать и проверить HTTPS».",
-                              "The domain is verified. Select “Bind and verify HTTPS”.",
-                            )}
-                      </p>
-                    )
-                  ) : config.PartnerDomain ? (
-                    !list.edge?.IP ? (
-                      <p>
-                        {t(
-                          "Подключите сервер выдачи для доменов партнёров.",
-                          "Connect the delivery server to enable partner domains.",
-                        )}
-                      </p>
-                    ) : dirty || !id || !list.edge.TXT?.[id] ? (
-                      <p>
-                        {t(
-                          "Введите домен и сохраните черновик, чтобы получить две записи для DNS.",
-                          "Enter a domain and save your draft to get two DNS records.",
-                        )}
-                      </p>
-                    ) : (
-                      <>
-                        <p>
-                          {t(
-                            "Передайте владельцу домена обе записи. Укажите полные имена без проксирования. Удалите лишние A и AAAA. Сохраните TXT для повторных проверок.",
-                            "Send both records to the domain owner. Use full names without proxying. Remove other A and AAAA records and keep the TXT record for future checks.",
-                          )}
-                        </p>
-                        <label>
-                          A · {config.Domain}
-                          <Input
-                            readOnly
-                            value={list.edge.IP}
-                            onFocus={(e) => e.target.select()}
-                          />
-                        </label>
-                        <label>
-                          TXT · _axottle.{config.Domain}
-                          <Input
-                            readOnly
-                            value={list.edge.TXT[id]}
-                            onFocus={(e) => e.target.select()}
-                          />
-                        </label>
-                        <p>
-                          {t(
-                            "После обновления DNS запустите проверку HTTPS. Сертификат выпустится автоматически. Опубликуйте настройки, чтобы открыть кабинет.",
-                            "Once DNS updates, verify HTTPS. The certificate will be issued automatically. Publish to open the client portal.",
-                          )}
-                        </p>
-                      </>
-                    )
-                  ) : (
-                    <p>
-                      {t("Управляемые зоны ·", "Managed zones ·")}{" "}
-                      {list.zones?.[config.Connection]?.join(", ") ||
-                        t("нет", "none")}
-                      {t(
-                        ". Для поддомена запись создаётся при привязке.",
-                        ". The subdomain record is created on binding.",
                       )}
-                    </p>
-                  )}
-                  <Button
-                    variant="outline"
-                    disabled={
-                      !editable ||
-                      !id ||
-                      dirty ||
-                      !config.Domain ||
-                      !config.External
-                    }
-                    onClick={() => run("bind")}
-                  >
-                    {t("Привязать и проверить HTTPS", "Bind and verify HTTPS")}
-                  </Button>
-                </div>
-                <div className={s.card}>
-                  <h2>{t("Оформление", "Design")}</h2>
-                  <Button
-                    variant="outline"
-                    leftIcon={<Palette size={16} />}
-                    onClick={() => show(8)}
-                  >
-                    {t("Генератор оформления", "Artwork generator")}
-                  </Button>
-                  <label>
-                    {t("Страница", "Page")}
-                    <Select
-                      ariaLabel={t("Страница", "Page")}
-                      value={b.Theme}
-                      options={[
-                        {
-                          value: "",
-                          label: t(
-                            "Стандартная Remnawave",
-                            "Remnawave default",
-                          ),
-                        },
-                        { value: "horizon", label: t("Горизонт", "Horizon") },
-                        {
-                          value: "north",
-                          label: t("Горизонт · Север", "Horizon · North"),
-                        },
-                        {
-                          value: "orbit",
-                          label: t("Горизонт · Орбита", "Horizon · Orbit"),
-                        },
-                        {
-                          value: "forma",
-                          label: t("Горизонт · Янтарь", "Horizon · Amber"),
-                        },
-                      ]}
-                      onChange={(Theme) =>
-                        update({ Business: { ...b, Theme } })
-                      }
-                    />
-                  </label>
-                  {b.Theme && (
+                    </div>
+                    {config.Domain && (
+                      <div className={d.status}>
+                        <span>{config.Domain}</span>
+                        <StatusLabel
+                          tone={
+                            item?.Bound && item.Draft.Domain === config.Domain
+                              ? "ok"
+                              : "muted"
+                          }
+                        >
+                          {item?.Bound && item.Draft.Domain === config.Domain
+                            ? t("Привязан", "Bound")
+                            : t("Нужна привязка", "Binding needed")}
+                        </StatusLabel>
+                      </div>
+                    )}
+                    {!readyDomain && (
+                      <label>
+                        {t("Свой домен", "Custom domain")}
+                        <Input
+                          value={config.Domain}
+                          placeholder="sub.example.org"
+                          onChange={(e) => {
+                            suggest(undefined);
+                            pool.setManual(true);
+                            update({
+                              Domain: e.target.value.toLowerCase().trim(),
+                            });
+                          }}
+                        />
+                      </label>
+                    )}
+                    {!readyDomain &&
+                      (list.edge?.IP || config.PartnerDomain) && (
+                        <label className={s.check}>
+                          <input
+                            type="checkbox"
+                            checked={!!config.PartnerDomain}
+                            onChange={(e) => {
+                              suggest(undefined);
+                              pool.setManual(true);
+                              update({ PartnerDomain: e.target.checked });
+                            }}
+                          />{" "}
+                          {t("Домен партнёра", "Partner domain")}
+                        </label>
+                      )}
+                    {readyDomain ? (
+                      changedAddress ? (
+                        <p>
+                          {t(
+                            "Сохраните выбранный домен, чтобы перейти к привязке.",
+                            "Save the selected domain to continue to binding.",
+                          )}
+                        </p>
+                      ) : (
+                        !bound && (
+                          <p>
+                            {!config.External
+                              ? t(
+                                  "Сначала выберите внешний сквад в обзоре.",
+                                  "First choose an external squad in Overview.",
+                                )
+                              : t(
+                                  "Нажмите «Привязать и проверить HTTPS», затем опубликуйте настройки.",
+                                  "Bind and verify HTTPS, then publish the settings.",
+                                )}
+                          </p>
+                        )
+                      )
+                    ) : config.PartnerDomain ? (
+                      !list.edge?.IP ? (
+                        <p>
+                          {t(
+                            "Подключите сервер выдачи для доменов партнёров.",
+                            "Connect the delivery server to enable partner domains.",
+                          )}
+                        </p>
+                      ) : dirty || !id || !list.edge.TXT?.[id] ? (
+                        <p>
+                          {t(
+                            "Введите домен и сохраните черновик, чтобы получить две записи для DNS.",
+                            "Enter a domain and save your draft to get two DNS records.",
+                          )}
+                        </p>
+                      ) : (
+                        <>
+                          <p>
+                            {t(
+                              "Передайте владельцу домена обе записи. Укажите полные имена без проксирования. Удалите лишние A и AAAA. Сохраните TXT для повторных проверок.",
+                              "Send both records to the domain owner. Use full names without proxying. Remove other A and AAAA records and keep the TXT record for future checks.",
+                            )}
+                          </p>
+                          <label>
+                            A · {config.Domain}
+                            <Input
+                              readOnly
+                              value={list.edge.IP}
+                              onFocus={(e) => e.target.select()}
+                            />
+                          </label>
+                          <label>
+                            TXT · _axottle.{config.Domain}
+                            <Input
+                              readOnly
+                              value={list.edge.TXT[id]}
+                              onFocus={(e) => e.target.select()}
+                            />
+                          </label>
+                          <p>
+                            {t(
+                              "После обновления DNS запустите проверку HTTPS. Сертификат выпустится автоматически. Опубликуйте настройки, чтобы открыть кабинет.",
+                              "Once DNS updates, verify HTTPS. The certificate will be issued automatically. Publish to open the client portal.",
+                            )}
+                          </p>
+                        </>
+                      )
+                    ) : (
+                      <p>
+                        {t("Управляемые зоны ·", "Managed zones ·")}{" "}
+                        {list.zones?.[config.Connection]?.join(", ") ||
+                          t("нет", "none")}
+                        {t(
+                          ". Для поддомена запись создаётся при привязке.",
+                          ". The subdomain record is created on binding.",
+                        )}
+                      </p>
+                    )}
+                    {(!readyDomain || bound) && (
+                      <Button
+                        variant="outline"
+                        disabled={
+                          !editable ||
+                          !id ||
+                          dirty ||
+                          !config.Domain ||
+                          !config.External
+                        }
+                        onClick={() => run("bind")}
+                      >
+                        {t(
+                          "Привязать и проверить HTTPS",
+                          "Bind and verify HTTPS",
+                        )}
+                      </Button>
+                    )}
+                  </div>
+                  <div className={s.card}>
+                    <h2>{t("Оформление", "Design")}</h2>
+                    <Button
+                      variant="outline"
+                      leftIcon={<Palette size={16} />}
+                      onClick={() => show(8)}
+                    >
+                      {t("Генератор оформления", "Artwork generator")}
+                    </Button>
                     <label>
-                      {t("Заголовок страницы", "Page title")}
-                      <Input
-                        value={b.PageTitle || ""}
-                        maxLength={60}
-                        placeholder={t("Моя подписка", "My subscription")}
-                        onChange={(e) =>
-                          update({
-                            Business: { ...b, PageTitle: e.target.value },
-                          })
+                      {t("Страница", "Page")}
+                      <Select
+                        ariaLabel={t("Страница", "Page")}
+                        value={b.Theme}
+                        options={[
+                          {
+                            value: "",
+                            label: t(
+                              "Стандартная Remnawave",
+                              "Remnawave default",
+                            ),
+                          },
+                          { value: "horizon", label: t("Горизонт", "Horizon") },
+                          {
+                            value: "north",
+                            label: t("Горизонт · Север", "Horizon · North"),
+                          },
+                          {
+                            value: "orbit",
+                            label: t("Горизонт · Орбита", "Horizon · Orbit"),
+                          },
+                          {
+                            value: "forma",
+                            label: t("Горизонт · Янтарь", "Horizon · Amber"),
+                          },
+                        ]}
+                        onChange={(Theme) =>
+                          update({ Business: { ...b, Theme } })
                         }
                       />
                     </label>
-                  )}
-                  <label>
-                    {t("Адрес логотипа · HTTPS", "Logo URL · HTTPS")}
-                    <Input
-                      value={config.Logo}
-                      onChange={(e) => {
-                        update({
-                          Logo: e.target.value.trim(),
-                          BotAvatar: undefined,
-                        });
-                        setArt((old) => ({ ...old, avatar: false }));
-                      }}
-                    />
-                  </label>
-                  <label>
-                    {t("Цвет оформления", "Accent colour")}
-                    <Input
-                      value={b.Accent}
-                      maxLength={7}
-                      placeholder="#116456"
-                      onChange={(e) =>
-                        update({ Business: { ...b, Accent: e.target.value } })
+                    {b.Theme && (
+                      <label>
+                        {t("Заголовок страницы", "Page title")}
+                        <Input
+                          value={b.PageTitle || ""}
+                          maxLength={60}
+                          placeholder={t("Моя подписка", "My subscription")}
+                          onChange={(e) =>
+                            update({
+                              Business: { ...b, PageTitle: e.target.value },
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                    <label>
+                      {t("Адрес логотипа · HTTPS", "Logo URL · HTTPS")}
+                      <Input
+                        value={config.Logo}
+                        onChange={(e) => {
+                          update({
+                            Logo: e.target.value.trim(),
+                            BotAvatar: undefined,
+                          });
+                          setArt((old) => ({ ...old, avatar: false }));
+                        }}
+                      />
+                    </label>
+                    <label>
+                      {t("Цвет оформления", "Accent colour")}
+                      <Input
+                        value={b.Accent}
+                        maxLength={7}
+                        placeholder="#116456"
+                        onChange={(e) =>
+                          update({ Business: { ...b, Accent: e.target.value } })
+                        }
+                      />
+                    </label>
+                    <p>
+                      {t(
+                        "Название берётся из настроек сервиса. В «Горизонте» видны только ваша подписка, инструкции и поддержка.",
+                        "The service name comes from your settings. Horizon shows subscription details, instructions and support.",
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className={s.card}>
+                  <h2>{t("Предпросмотр", "Preview")}</h2>
+                  {b.Theme ? (
+                    <iframe
+                      key={JSON.stringify([
+                        config.Name,
+                        config.Logo,
+                        b.Theme,
+                        b.Accent,
+                        b.PageTitle,
+                      ])}
+                      title={t(
+                        "Предпросмотр страницы подписки",
+                        "Subscription page preview",
+                      )}
+                      sandbox="allow-scripts"
+                      className={s.horizon}
+                      src={
+                        "/axottle-assets/franchise-preview.html#" +
+                        new URLSearchParams({
+                          brand: config.Name,
+                          logo: config.Logo,
+                          theme: b.Theme,
+                          accent: b.Accent,
+                          title: b.PageTitle || "",
+                        }).toString()
                       }
                     />
-                  </label>
-                  <p>
-                    {t(
-                      "Название берётся из настроек сервиса. В «Горизонте» видны только ваша подписка, инструкции и поддержка.",
-                      "The service name comes from your settings. Horizon shows subscription details, instructions and support.",
-                    )}
-                  </p>
+                  ) : (
+                    <p>
+                      {t(
+                        "Используется страница, назначенная внешнему скваду в Remnawave.",
+                        "Uses the page assigned to the external squad in Remnawave.",
+                      )}
+                    </p>
+                  )}
                 </div>
-              </div>
-              <div className={s.card}>
-                <h2>{t("Предпросмотр", "Preview")}</h2>
-                {b.Theme ? (
-                  <iframe
-                    key={JSON.stringify([
-                      config.Name,
-                      config.Logo,
-                      b.Theme,
-                      b.Accent,
-                      b.PageTitle,
-                    ])}
-                    title={t(
-                      "Предпросмотр страницы подписки",
-                      "Subscription page preview",
-                    )}
-                    sandbox="allow-scripts"
-                    className={s.horizon}
-                    src={
-                      "/axottle-assets/franchise-preview.html#" +
-                      new URLSearchParams({
-                        brand: config.Name,
-                        logo: config.Logo,
-                        theme: b.Theme,
-                        accent: b.Accent,
-                        title: b.PageTitle || "",
-                      }).toString()
-                    }
-                  />
-                ) : (
-                  <p>
-                    {t(
-                      "Используется страница, назначенная внешнему скваду в Remnawave.",
-                      "Uses the page assigned to the external squad in Remnawave.",
-                    )}
-                  </p>
-                )}
               </div>
             </div>
           )}
