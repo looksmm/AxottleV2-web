@@ -16,7 +16,7 @@ export function sshEligibility(n, project, lock = false) {
   if (!sshManaged(n, project)) return 'excluded';
   if (!port(n.ssh_port) || !port(n.node_port) || n.ssh_port === n.node_port) return 'ports';
   if (n.agent_status !== 'online' || n.directory?.has_agent === false) return 'offline';
-  if (lock) return n.capabilities?.can_pause_ssh === true ? 'eligible' : 'noTimer';
+  if (lock) return n.capabilities?.can_pause_new_ssh === true ? 'eligible' : 'noTimer';
   if (n.capabilities?.can_guard_ssh !== true) return 'unsupported';
   return 'eligible';
 }

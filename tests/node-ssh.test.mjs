@@ -141,9 +141,10 @@ test('rollback, loss of confirmation or a previously pending change halt a batch
   }
 });
 
-const pausable = { ...host, capabilities: { can_pause_ssh: true } };
+const pausable = { ...host, capabilities: { can_pause_new_ssh: true } };
 test('Timed SSH requires independent support, an approved duration and the same plan', () => {
   assert.equal(sshEligibility(host, 'p', true), 'noTimer');
+  assert.equal(sshEligibility({ ...host, capabilities: { can_pause_ssh: true } }, 'p', true), 'noTimer');
   assert.equal(sshEligibility(pausable, 'p'), 'unsupported');
   assert.equal(sshEligibility(pausable, 'p', true), 'eligible');
   const plan = (seconds) => sshBody(pausable, 'p', null, 'lock_plan', { seconds });

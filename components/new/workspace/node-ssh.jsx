@@ -94,7 +94,7 @@ function SSHDialog({ project, nodes, single, close }) {
   const operation = target && queue.states[queue.index];
   const status = {
     unsupported: t('Агент не поддерживает локальный откат', 'Agent lacks local rollback'),
-    noTimer: t('Нужны агент 231 или новее и nftables', 'Requires agent 231 or later and nftables'),
+    noTimer: t('Нужны агент 232 или новее и nftables', 'Requires agent 232 or later and nftables'),
     offline: t('Нет связи с агентом', 'Agent offline'),
     ports: t('Проверьте порты SSH и API', 'Check SSH and API ports'),
     eligible: t('Можно проверить', 'Ready to check'),
