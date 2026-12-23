@@ -3,6 +3,7 @@ import { SectionIntro } from "@/components/new/section-intro";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  BellRing,
   ArrowUpRight,
   Palette,
   ChartColumn,
@@ -48,6 +49,7 @@ import {
   actions,
 } from "./model";
 import { Payouts } from "./payouts";
+import { Automations } from "./automations";
 import {
   CalculatorCard,
   ConnectionResult,
@@ -161,6 +163,7 @@ const glyphs = [
   Server,
   History,
   Palette,
+  BellRing,
 ];
 const empty: Catalog = { Internal: [], External: [] };
 
@@ -1006,9 +1009,20 @@ function Workspace({
         setChecks((previous) => ({ ...previous, [provider]: { at } }));
         return true;
       }
-      if (action === "delete" || action === "merchant") {
+      if (
+        action === "delete" ||
+        action === "merchant" ||
+        action === "device-webhook"
+      ) {
         const data = await fetchList();
         const latest = data.items.find((x) => x.ID === item.ID);
+        if (
+          action === "device-webhook" &&
+          (!latest ||
+            latest.Revision !== item.Revision + 1 ||
+            latest.DeviceHook !== payload.Enabled)
+        )
+          throw new FranchiseError(409);
         if (action === "merchant") {
           const saved = readSummary(
             await api<{ summary: Summary }>(
@@ -1524,7 +1538,8 @@ function Workspace({
           className={s.tabs}
           aria-label={t("Разделы франшизы", "Franchise sections")}
         >
-          {[0, 1, 2, 3, 4, 5, 8, 6, 7]
+          {[0, 1, 2, 3, 4, 5, 9, 8, 6, 7]
+            .filter((i) => i !== 9 || list.noticeTemplates)
             .filter((i) => list.canBill || ![2, 3].includes(i))
             .map((i) => {
               const Icon = glyphs[i];
@@ -2518,6 +2533,18 @@ function Workspace({
             </div>
           )}
 
+          {tab === 9 && (
+            <Automations
+              key={id || "new"}
+              config={config}
+              catalog={list.noticeTemplates}
+              item={item}
+              editable={editable && !waiting}
+              dirty={dirty}
+              update={update}
+              run={run}
+            />
+          )}
           {tab === 8 && (
             <Artwork
               key={id || "new"}

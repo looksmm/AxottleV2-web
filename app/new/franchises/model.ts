@@ -1,4 +1,5 @@
 import type { MarkFont } from "@/components/new/franchise-art/renderer";
+import type { NoticeCatalog, NoticeSettings } from "./notices";
 
 export type Plan = {
   Product?: string;
@@ -65,6 +66,7 @@ export type Defaults = {
   Agreement: string;
 };
 export type Config = {
+  Notifications?: NoticeSettings;
   Cabinet?: Cabinet;
   Privacy?: string;
   Agreement?: string;
@@ -85,6 +87,7 @@ export type Config = {
   Business: Business;
 };
 export type Item = {
+  DeviceHook?: boolean;
   Project?: string;
   ID: string;
   Draft: Config;
@@ -100,6 +103,7 @@ export type Item = {
   Fault: string;
 };
 export type List = {
+  noticeTemplates?: NoticeCatalog;
   now?: string;
   items: Item[];
   defaults: Defaults;

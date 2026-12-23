@@ -71,6 +71,7 @@ export const sections = [
   "nodes",
   "history",
   "design",
+  "notifications",
 ] as const;
 export const sectionNames = (t: Text) => [
   t("Обзор", "Overview"),
@@ -82,6 +83,7 @@ export const sectionNames = (t: Text) => [
   t("Ноды", "Nodes"),
   t("История", "History"),
   t("Оформление", "Design"),
+  t("Авторассылки", "Automations"),
 ];
 
 export function selection(data: List, search: string) {
