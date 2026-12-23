@@ -527,8 +527,9 @@ function Readiness({ React, api, project, manage, ui }) {
     const current = r => report.now && r?.at > report.now + 60 ? { ...r, stale: true } : r;
     const sources = n.state?.sources || {};
     const paths = { core: current(sources.core), xray: current(sources.xray) };
+    const optional = new Set(list(n.state?.signal?.statistics?.sources));
     const peers = relay || n.paused ? [] : Object.entries(sources)
-      .filter(([id]) => id !== n.id && id !== 'core' && id !== 'xray' && names.has(id))
+      .filter(([id]) => id !== n.id && id !== 'core' && id !== 'xray' && names.has(id) && !optional.has(id))
       .map(([id, r]) => [id, current(r)]);
     const recent = peers.filter(([, r]) => measured(r));
     const good = recent.filter(([, r]) => passed(r) && !(r.http >= 500)).length;
