@@ -601,7 +601,8 @@ function Transaction({
     : order
       ? order.Amount - order.Returned
       : 0;
-  const refOK = reference.test(ref.trim()) || (recheck && !ref.trim());
+  const missing = recheck && order?.CanDismiss === true;
+  const refOK = reference.test(ref.trim()) || (recheck && !missing && !ref.trim());
   const allowed =
     valid &&
     refOK &&
@@ -736,9 +737,28 @@ function Transaction({
           </div>
         </div>
       ) : (
-        <Button type="submit" variant="outline" disabled={!allowed}>
-          {label}
-        </Button>
+        <div className={s.actions}>
+          <Button type="submit" variant="outline" disabled={!allowed}>
+            {label}
+          </Button>
+          {missing && order && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || !!ref.trim()}
+              onClick={() => {
+                if (window.confirm(
+                  t(
+                    "Проверьте заказ " + order.ID + " в кассе. Подтверждаете, что счёт не создан и оплаты нет? Клиент сможет оформить новый заказ.",
+                    "Check order " + order.ID + " with the provider. Confirm no invoice or payment exists? The customer will be able to order again.",
+                  ),
+                )) void run("dismiss", { Payment: order.ID });
+              }}
+            >
+              {t("Закрыть без счёта", "Close without invoice")}
+            </Button>
+          )}
+        </div>
       )}
     </form>
   );

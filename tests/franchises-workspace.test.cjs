@@ -317,7 +317,8 @@ function screen(
     calls = [],
     events = [],
     hooks = [],
-    pending = [];
+    pending = [],
+    uploads = [];
   const noop = () => {};
   let i,
     view,
@@ -389,7 +390,10 @@ function screen(
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "./artwork": {
       artDraft: () => ({ changed: false, selected: {} }),
-      materializeArt: async (d) => d,
+      materializeArt: async (d, art) => {
+        if (art.changed) uploads.push([d.Domain, art.selected]);
+        return d;
+      },
     },
     "@/lib/state": { useText: () => ru },
   };
@@ -471,6 +475,7 @@ function screen(
     calls,
     location,
     events,
+    uploads,
     click,
     render,
     find,
@@ -1590,4 +1595,92 @@ test("the channel preview exposes just the two membership actions", () => {
       buttons[1]?.props.onClick();
     }
   }
+});
+
+test("pending images survive domain save and binding, then upload only to the new host", async () => {
+  for (const bound of [true, false]) {
+    const ui = screen(domainPage);
+    const old = partnerItem("old.test");
+    old.Bound = bound;
+    await ui.reply(withDNS(old, { studio: "192.0.2.4" }));
+    ui.click("Генератор оформления");
+    const art = ui.find((p) => p.draft && p.change);
+    const selected = { new: "start" };
+    art.change({}, { ...art.draft, changed: true, selected });
+    ui.render();
+    ui.click("Домен и сайт");
+    manualDomain(ui).onChange({ target: { value: "new.test" } });
+    ui.render();
+    ui.click("Сохранить черновик");
+    await tick();
+    assert.equal(ui.last().body.Draft.Domain, "new.test");
+    assert.deepEqual(ui.uploads, []);
+    const saved = partnerItem("new.test", 3);
+    await ui.reply({ item: saved });
+    await ui.reply(withDNS(saved, { studio: "192.0.2.5" }, "proof"));
+    assert.equal(ui.root()["data-franchise-dirty"], true);
+    ui.click("Привязать и проверить HTTPS");
+    await tick();
+    assert.equal(ui.last().path, "bind");
+    await ui.reply({ item: { ...saved, Bound: true } });
+    ui.click("Сохранить черновик");
+    await tick();
+    assert.deepEqual(ui.uploads, [["new.test", selected]]);
+    await ui.reply({ item: { ...saved, Bound: true, Revision: 4 } });
+    assert.equal(ui.root()["data-franchise-dirty"], false);
+  }
+});
+
+test("restoring absent help pages and selecting the account action keep a valid screen map", async () => {
+  const ui = screen("?franchise=studio&section=telegram");
+  const x = item();
+  delete x.Draft.Screens.about;
+  delete x.Draft.Screens.help;
+  await ui.reply(list([x]));
+  ui.click("Вернуть исходные тексты и ссылки");
+  ui.find((p) => p.ariaLabel === "Экран бота").onChange("new");
+  ui.render();
+  const action = ui.find((p) => p.ariaLabel === "Действие");
+  assert.equal(action.options.find((x) => x.value === "active").label, "Подписчик");
+  action.onChange("account");
+  ui.render();
+  ui.click("Сохранить черновик");
+  await tick();
+  const screens = ui.last().body.Draft.Screens;
+  assert.equal(screens.about.Image, "");
+  assert.equal(screens.help.ImageVersion, "");
+  assert.equal(screens.new.Buttons[0].Action, "account");
+  assert(!Object.hasOwn(screens, "account"));
+});
+
+test("only a missing invoice offers dismissal after confirmation", () => {
+  let yes = false;
+  const calls = [];
+  const out = {};
+  const deps = {
+    react: { useState: (x) => [x, () => {}], useRef: (current) => ({ current }) },
+    "react/jsx-runtime": require("react/jsx-runtime"),
+    "./commerce": commerce,
+    "./model": model,
+    "./commerce.module.css": { default: {} },
+    "@/components/new/button": { Button: "button" },
+    "@/components/new/input": { Input: "input" },
+    "@/lib/state": { useText: () => ru },
+  };
+  new Function("exports", "require", "window", source("business.tsx", "\nexport { Transaction };"))(
+    out, (k) => deps[k] || {}, { confirm: () => yes },
+  );
+  const children = (n) => [n, ...[n?.props?.children].flat(Infinity)
+    .filter((child) => child?.props).flatMap(children)];
+  const close = (CanDismiss) => children(out.Transaction({
+    recheck: true, order: { ID: "order1", CanDismiss },
+    run: (...args) => calls.push(args),
+  })).find((x) => x.props.children === "Закрыть без счёта");
+  assert(!close(false));
+  assert(!close(undefined));
+  close(true).props.onClick();
+  assert.equal(calls.length, 0);
+  yes = true;
+  close(true).props.onClick();
+  assert.deepEqual(calls, [["dismiss", { Payment: "order1" }]]);
 });

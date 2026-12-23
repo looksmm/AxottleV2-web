@@ -378,8 +378,8 @@ function Workspace({
   const item = list?.items.find((i) => i.ID === selected),
     id = item?.ID,
     b = config.Business;
-  const dirty =
-    !!selected && (hasInput || art.changed || JSON.stringify(config) !== base);
+  const draftDirty = !!selected && (hasInput || JSON.stringify(config) !== base);
+  const dirty = draftDirty || (!!selected && art.changed);
   const waiting = busy || generating;
   const editable = !!list?.canBill && !item?.Deleting && !blocked;
   const now = useClock(list?.now);
@@ -740,7 +740,7 @@ function Workspace({
     };
   }, [pid, source, id, !!item?.Last, blocked, waiting, onDenied]);
 
-  function accept(x: Item) {
+  function accept(x: Item, keepArtwork = false) {
     setList(
       (old) =>
         old && {
@@ -755,6 +755,7 @@ function Workspace({
     );
     select(x.ID);
     loadDraft(x);
+    if (keepArtwork) setArt(art);
   }
   async function syncDeliveryDNS(signal: AbortSignal) {
     if (!item) return false;
@@ -839,7 +840,8 @@ function Workspace({
           : !summary?.Merchants?.some((x) => x.Provider === provider)))
     )
       return false;
-    if (write && dirty && !["save", "publish"].includes(action)) {
+    const setup = action === "bind" || action === "provision";
+    if (write && (setup ? draftDirty : dirty) && !["save", "publish"].includes(action)) {
       fail(t("Сначала сохраните черновик.", "Save the draft first."));
       return false;
     }
@@ -921,14 +923,28 @@ function Workspace({
       if (!write) return await refresh(!list);
       if (action === "save" || action === "publish") {
         let current = item;
+        const target = domain
+          ? { ...config, Domain: domain, PartnerDomain: true }
+          : config;
+        const defer = art.changed && !canUploadArtwork(current, target);
+        if (defer && action === "publish") {
+          fail(pendingArtwork);
+          return false;
+        }
         if (dirty || !current || domain) {
-          const Draft = await materializeArt(
-            domain
-              ? { ...config, Domain: domain, PartnerDomain: true }
-              : config,
-            art,
-            uploadBanner,
-          );
+          let Draft = target;
+          if (art.changed && !defer) {
+            try {
+              Draft = await materializeArt(target, art, uploadBanner);
+            } catch (e) {
+              if (e instanceof FranchiseError || signal.aborted) throw e;
+              fail(e instanceof Error && !(e instanceof TypeError) && !(e instanceof DOMException)
+                ? e.message
+                : t("Не удалось загрузить оформление. Проверьте подключение и повторите сохранение.",
+                    "Artwork upload failed. Check your connection and save again."));
+              return false;
+            }
+          }
           const Token = botSecret.current.trim();
           secret("");
           const reply = await post("save", {
@@ -942,7 +958,7 @@ function Workspace({
             throw new FranchiseError(0);
           current = saved;
           suggest(undefined);
-          accept(saved);
+          accept(saved, defer);
           if (Token) setChecks({ telegram: { at: "" } });
           persisted = true;
         }
@@ -957,6 +973,8 @@ function Workspace({
             t("Бот опубликован. Версия ", "Bot published. Version ") +
               live.Published,
           );
+        } else if (defer) {
+          tell(t("Черновик сохранён. ", "Draft saved. ") + pendingArtwork);
         } else
           tell(
             t(
@@ -984,7 +1002,7 @@ function Workspace({
       }
       if (["pause", "provision", "bind", "restore"].includes(action)) {
         const saved = checkReply(action, res.item, pid, item);
-        accept(saved);
+        accept(saved, setup && art.changed);
         if (action === "restore") {
           suggest(undefined);
           await refreshDNS(saved);
@@ -998,7 +1016,10 @@ function Workspace({
                 "Созданы сквад и страница.",
                 "Squad and page created.",
               ),
-              bind: t("Домен привязан.", "Domain bound."),
+              bind: art.changed
+                ? t("Домен привязан. Сохраните или опубликуйте черновик, чтобы загрузить изображения.",
+                    "Domain bound. Save or publish the draft to upload images.")
+                : t("Домен привязан.", "Domain bound."),
               restore: t("Версия восстановлена в черновик.", "Draft restored."),
             } as Record<string, string>
           )[action],
@@ -1060,6 +1081,7 @@ function Workspace({
               "Сумма зарезервирована. Подтвердите выплату после перевода.",
               "Amount reserved. Confirm the payout after transferring funds.",
             ),
+            dismiss: t("Заказ закрыт. Клиент может оформить новую покупку.", "Order closed. The customer can order again."),
             settle: t("Выплата учтена.", "Payout recorded."),
             delete: t(
               "Запущено удаление. Обновите список для проверки.",
@@ -1303,6 +1325,10 @@ function Workspace({
     values = days.map((d) => (metric === "RUB" ? d.RUB : d.New) || 0),
     max = Math.max(1, ...values);
   const canUpload = !!id && editable && canUploadArtwork(item, config);
+  const pendingArtwork = t(
+    "Изображения пока только в этой вкладке. Привяжите домен и снова сохраните черновик для загрузки.",
+    "Images are only in this tab. Bind the domain and save the draft again to upload them.",
+  );
   const previewSrc = previewURL(config);
   async function uploadBanner(file: Blob) {
     if (!id || !item || !canUpload)
@@ -1481,7 +1507,9 @@ function Workspace({
                     : pendingAction === "publish"
                       ? t("Публикуем…", "Publishing…")
                       : dirty || cashDraft
-                        ? t("Есть несохранённые правки", "Unsaved edits")
+                        ? art.changed && !canUpload
+                          ? pendingArtwork
+                          : t("Есть несохранённые правки", "Unsaved edits")
                         : ""}
                 </b>
               )}
@@ -1514,6 +1542,7 @@ function Workspace({
                     disabled={
                       waiting ||
                       cashDraft ||
+                      (art.changed && !canUpload) ||
                       (!dirty && published) ||
                       !config.Name.trim()
                     }
@@ -1724,7 +1753,7 @@ function Workspace({
                   {!config.External && (
                     <Button
                       variant="outline"
-                      disabled={!editable || !id || dirty || !config.Connection}
+                      disabled={!editable || !id || draftDirty || !config.Connection}
                       onClick={() => run("provision")}
                     >
                       {t("Создать сквад и страницу", "Create squad and page")}
@@ -2170,7 +2199,7 @@ function Workspace({
                           disabled={
                             !editable ||
                             !id ||
-                            dirty ||
+                            draftDirty ||
                             !config.External ||
                             waiting
                           }
@@ -2386,7 +2415,7 @@ function Workspace({
                         disabled={
                           !editable ||
                           !id ||
-                          dirty ||
+                          draftDirty ||
                           updatingDNS ||
                           needsGateway ||
                           !config.Domain ||
@@ -2775,11 +2804,13 @@ function Workspace({
                           Screens: {
                             ...config.Screens,
                             about: {
+                              ...fresh().Screens.about,
                               ...config.Screens.about,
                               Text: list.defaults.About.Text,
                               Buttons: list.defaults.About.Buttons,
                             },
                             help: {
+                              ...fresh().Screens.help,
                               ...config.Screens.help,
                               Text: list.defaults.Help.Text,
                               Buttons: list.defaults.Help.Buttons,
@@ -2899,14 +2930,13 @@ function Workspace({
                               ]),
                             ].map((k) => ({
                               value: k,
-                              label: t(actions[k] || k, labels[k] || k),
+                              label: t(actions[k] || screenNames[k] || k, labels[k] || k),
                             }))}
                             onChange={(Action) => {
-                              change({ Action });
-                              if (
-                                !config.Screens[Action] &&
-                                screenNames[Action]
-                              )
+                              const target = fresh(list.defaults).Screens[Action];
+                              if (!target || config.Screens[Action]) {
+                                change({ Action });
+                              } else
                                 update({
                                   Screens: {
                                     ...config.Screens,
@@ -2916,9 +2946,7 @@ function Workspace({
                                         j === i ? { ...a, Action } : a,
                                       ),
                                     },
-                                    [Action]: fresh(list.defaults).Screens[
-                                      Action
-                                    ],
+                                    [Action]: target,
                                   },
                                 });
                             }}
@@ -3106,7 +3134,7 @@ function Workspace({
                             config.Cabinet?.ExtraName ||
                               t("Белые списки", "Allowlists"),
                           )}
-                    {!role && view.Image.startsWith("https://") && (
+                    {!role && view.Image?.startsWith("https://") && (
                       <img
                         src={view.Image}
                         alt={t("Баннер", "Banner")}

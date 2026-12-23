@@ -249,7 +249,7 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
         Business: { ...config.Business, ...b },
         ...(name !== undefined ? { Name: name } : {}),
       },
-      { ...draft, ...p, changed: ready },
+      { ...draft, ...p, changed: true },
     );
   }
   useEffect(() => {
