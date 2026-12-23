@@ -32,7 +32,7 @@ function valid(r: Report, project: string, id: string) {
   const p = r?.policy;
   return r?.project === project && r.node_id === id && Number.isSafeInteger(r.revision) && r.revision >= 0 &&
     typeof r.can_manage === 'boolean' && Array.isArray(r.peers) &&
-    r.peers.every(v => isPeer(v?.id) && v.id !== id && typeof v.name === 'string' && (!v.country || code(v.country))) &&
+    r.peers.every(v => isPeer(v?.id) && v.id !== id && typeof v.name === 'string' && (v.country === '' || code(v.country))) &&
     new Set(r.peers.map(v => v.id)).size === r.peers.length &&
     p && Array.isArray(p.countries) && p.countries.every(code) &&
     (p.mode === 'all' ? p.countries.length === 0 : p.mode === 'selected' && p.countries.length > 0) &&
@@ -167,7 +167,7 @@ export function AvailabilityScope({ project, id, api, manage, ru, refresh }: Pro
               <Select size="sm" disabled={!writable} ariaLabel={t('Правило для ', 'Rule for ') + v.name}
                 value={override(draft, v.id) ?? 'inherit'}
                 options={[
-                  { value: 'inherit', label: t('По стране · ', 'Country · ') + label(required(draft, v) ? 'required' : 'statistics') },
+                  { value: 'inherit', label: required(draft, v) ? t('Страна · Обязательно', 'Country · Required') : t('Страна · Статистика', 'Country · Statistics') },
                   { value: 'required', label: label('required') },
                   { value: 'statistics', label: label('statistics') },
                 ]}
