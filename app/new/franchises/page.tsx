@@ -3,7 +3,7 @@ import { SectionIntro } from "@/components/new/section-intro";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
-  BellRing,
+  UsersRound,
   ArrowUpRight,
   Palette,
   ChartColumn,
@@ -49,7 +49,7 @@ import {
   actions,
 } from "./model";
 import { Payouts } from "./payouts";
-import { Automations } from "./automations";
+import { Audience } from "./audience";
 import {
   CalculatorCard,
   ConnectionResult,
@@ -163,7 +163,7 @@ const glyphs = [
   Server,
   History,
   Palette,
-  BellRing,
+  UsersRound,
 ];
 const empty: Catalog = { Internal: [], External: [] };
 
@@ -1539,7 +1539,7 @@ function Workspace({
           aria-label={t("Разделы франшизы", "Franchise sections")}
         >
           {[0, 1, 2, 3, 4, 5, 9, 8, 6, 7]
-            .filter((i) => i !== 9 || list.noticeTemplates)
+            .filter((i) => i !== 9 || (list.canBill && list.noticeTemplates))
             .filter((i) => list.canBill || ![2, 3].includes(i))
             .map((i) => {
               const Icon = glyphs[i];
@@ -2533,8 +2533,10 @@ function Workspace({
             </div>
           )}
 
-          {tab === 9 && (
-            <Automations
+          {tab === 9 && list.canBill && (
+            <Audience
+              pid={pid}
+              onDenied={onDenied}
               key={id || "new"}
               config={config}
               catalog={list.noticeTemplates}

@@ -1506,3 +1506,27 @@ test("failed replacement clears the payment key and keeps retry disabled until r
   assert.equal(form.editing, "");
   assert.equal(fields.find((x) => x.type === "checkbox").checked, true);
 });
+
+test("audience is owner-only and keeps legacy automation bookmarks", () => {
+  for (const section of ["audience", "notifications"]) {
+    const query = "?franchise=studio&section=" + section;
+    assert.equal(w.selection(list(), query).tab, 9);
+    assert.equal(w.selection({ ...list(), canBill: false }, query).tab, 0);
+  }
+  assert.equal(w.sectionNames(ru)[9], "Аудитория");
+});
+
+test("customer links stay out of request URLs and cross-project responses are rejected", async () => {
+  const local = {};
+  new Function("exports", "fetch", modelText)(local, async (path, opts) => {
+    assert.equal(path, "/api/v1/franchises/audience");
+    assert.equal(opts.method, "POST");
+    assert.equal(opts.cache, "no-store");
+    assert.equal(JSON.parse(opts.body).Chat, 123);
+    return { ok: true, json: async () => ({ project: "other", audience: { url: "private" } }) };
+  });
+  await assert.rejects(
+    local.api("p", "audience", { Action: "link", Chat: 123, Slot: "wl" }),
+    (e) => e.status === 0 && !e.message.includes("private"),
+  );
+});

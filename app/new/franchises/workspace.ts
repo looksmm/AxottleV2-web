@@ -71,7 +71,7 @@ export const sections = [
   "nodes",
   "history",
   "design",
-  "notifications",
+  "audience",
 ] as const;
 export const sectionNames = (t: Text) => [
   t("Обзор", "Overview"),
@@ -83,16 +83,19 @@ export const sectionNames = (t: Text) => [
   t("Ноды", "Nodes"),
   t("История", "History"),
   t("Оформление", "Design"),
-  t("Авторассылки", "Automations"),
+  t("Аудитория", "Audience"),
 ];
 
 export function selection(data: List, search: string) {
   const params = new URLSearchParams(search);
   const x = data.items.find((x) => x.ID === params.get("franchise"));
-  const i = sections.findIndex((k) => k === params.get("section"));
+  const i =
+    params.get("section") === "notifications"
+      ? 9
+      : sections.findIndex((k) => k === params.get("section"));
   return {
     x,
-    tab: !x || i < 0 || (!data.canBill && [2, 3].includes(i)) ? 0 : i,
+    tab: !x || i < 0 || (!data.canBill && [2, 3, 9].includes(i)) ? 0 : i,
   };
 }
 export function deliveryOffer(data: List, search: string) {

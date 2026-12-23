@@ -390,6 +390,20 @@ export async function api<T>(
     // Older Core releases also return 422 on an unconfirmed database commit.
     if (r.status === 422 && msg === "Хранилище франшиз недоступно.")
       throw new FranchiseError(0);
+    if (path === "audience") {
+      const code = msg.startsWith("Проверьте канал")
+        ? "channel"
+        : msg.startsWith("Недостаточно средств")
+          ? "balance"
+          : msg.startsWith("Проверьте ID бота")
+            ? "import"
+            : msg.startsWith("Данные изменились")
+              ? "stale"
+              : msg.startsWith("Проверьте текст")
+                ? "mail"
+                : "";
+      throw new FranchiseError(r.status, code);
+    }
     if (path === "merchant-check" || path === "bot-check") {
       const known = [
         "bot_identity",
