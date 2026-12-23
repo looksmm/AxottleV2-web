@@ -390,13 +390,11 @@ export function Audience({ pid, onDenied, ...props }: Props) {
                               {u.username ? "@" + u.username + " · " : ""}
                               {u.chat}
                             </small>
-                            {(u.banned || u.blocked || u.muted) && (
+                            {(u.banned || u.blocked) && (
                               <small>
                                 {u.banned
                                   ? t("Запрет", "Banned")
-                                  : u.blocked
-                                    ? t("Бот заблокирован", "Bot blocked")
-                                    : t("Без рассылок", "Opted out")}
+                                  : t("Бот заблокирован", "Bot blocked")}
                               </small>
                             )}
                           </span>

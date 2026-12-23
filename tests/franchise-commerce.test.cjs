@@ -157,6 +157,7 @@ test('franchise • only a Telegram username yields a contact link', () => {
     undefined,
   ])
     assert.equal(contactLink(input), '');
+  assert.equal(contactLink('@abcd'), 'https://t.me/abcd');
   assert.equal(contactLink(row.Contact), 'https://t.me/example_user');
 });
 test('franchise • queue rejects a stale or malformed page before enabling actions', () => {

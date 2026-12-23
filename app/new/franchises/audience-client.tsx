@@ -32,7 +32,7 @@ type Profile = {
   info: {
     person: User;
     balance: number;
-    opening?: { cutoff: string; days: number; granted?: string };
+    opening?: { cutoff: string; days: number; granted?: string; review?: boolean };
     orders: {
       id: string;
       name: string;
@@ -52,6 +52,7 @@ type Profile = {
       credit: number;
       days: number;
       granted?: string;
+      review?: boolean;
       delivered: string;
     }[];
     adjustments: {
@@ -333,7 +334,10 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
                 <p>
                   {t("Входящий остаток", "Opening balance")} ·{" "}
                   {date(data.info.opening.cutoff)} · {data.info.opening.days}{" "}
-                  {t("дн.", "days")} · {date(data.info.opening.granted)}
+                  {t("дн.", "days")} ·{" "}
+                  {data.info.opening.review
+                    ? t("Нужна сверка с Remnawave", "Check against Remnawave")
+                    : date(data.info.opening.granted)}
                 </p>
               )}
               <details>
@@ -353,7 +357,9 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
                         ? date(c.granted)
                         : c.days
                           ? c.paid
-                            ? t("ожидают", "pending")
+                            ? c.review
+                              ? t("нужна сверка с Remnawave", "check against Remnawave")
+                              : t("ожидают", "pending")
                             : t("отменены", "cancelled")
                           : ""}
                     </small>
@@ -398,12 +404,7 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
                 ))}
               </details>
               <p>
-                {u.blocked
-                  ? t("Бот заблокирован", "Bot blocked")
-                  : u.muted
-                    ? t("Рассылки отключены", "Broadcasts muted")
-                    : t("Рассылки разрешены", "Broadcasts allowed")}{" "}
-                ·{" "}
+                {u.blocked && t("Бот заблокирован · ", "Bot blocked · ")}
                 {u.reminders_off
                   ? t("Напоминания отключены", "Reminders muted")
                   : t("Напоминания разрешены", "Reminders allowed")}

@@ -32,7 +32,6 @@ export type User = {
   rate?: number | null;
   blocked: boolean;
   banned: boolean;
-  muted: boolean;
   reminders_off: boolean;
   trial: boolean;
   first_paid?: string;
