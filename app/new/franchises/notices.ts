@@ -80,6 +80,21 @@ export function changeTemplate(
   return updated;
 }
 
+export function changeDelay(
+  settings: NoticeSettings,
+  defs: NoticeCatalog,
+  key: "trial" | "expiry",
+  amount: number,
+): NoticeSettings {
+  // A legacy zero interval also means paused. Preserve that state before
+  // replacing the interval so only the explicit toggle resumes delivery.
+  const current = templateFor(settings, defs, key);
+  const next = current.Paused
+    ? changeTemplate(settings, defs, key, { Paused: true })
+    : settings;
+  return { ...next, [key === "trial" ? "TrialHours" : "ExpiryDays"]: amount };
+}
+
 export function validTemplate(text: string, d: NoticeDefinition) {
   if (!text.trim() || Array.from(text).length > d.Limit || text.includes("\0"))
     return false;

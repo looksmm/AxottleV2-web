@@ -173,6 +173,7 @@ export type Report = {
     Chat: number;
     Amount: number;
     Returned: number;
+    CanDismiss?: boolean;
     Currency: string;
     Plan: string;
     Status: string;

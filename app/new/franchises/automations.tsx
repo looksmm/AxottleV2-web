@@ -23,6 +23,7 @@ import { useText } from "@/lib/state";
 import type { Config, Item, Payload } from "./model";
 import type { Text } from "./workspace";
 import {
+  changeDelay,
   changeTemplate,
   fillExample,
   schedule,
@@ -454,8 +455,11 @@ function Editor({
                     value={amount}
                     onChange={(e) => {
                       setAmount(e.target.value);
-                      if (inRange(e.target.value))
-                        setDraft({ ...draft, [field]: Number(e.target.value) });
+                      if (!inRange(e.target.value)) return;
+                      const value = Number(e.target.value);
+                      setDraft(timer
+                        ? changeDelay(draft, catalog, kind, value)
+                        : { ...draft, [field]: value });
                     }}
                   />
                 </label>

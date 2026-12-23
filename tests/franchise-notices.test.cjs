@@ -70,3 +70,16 @@ test("example times omit expiry itself and distinguish once from the default dai
   );
   assert.deepEqual(n.schedule({ ExpiryDays: 1 }, "expiry").hours, [0]);
 });
+
+test("editing a zero interval does not resume a legacy reminder", () => {
+  for (const [kind, field] of [["trial", "TrialHours"], ["expiry", "ExpiryDays"]]) {
+    const settings = { [field]: 0, Templates: { [kind]: { Text: "Custom" } } };
+    const next = n.changeDelay(settings, catalog, kind, 12);
+    assert.equal(next[field], 12);
+    assert.equal(next.Templates[kind].Text, "Custom");
+    assert.equal(n.templateFor(next, catalog, kind).Paused, true);
+    assert.equal(settings[field], 0);
+    const enabled = n.changeTemplate(next, catalog, kind, { Paused: false });
+    assert.equal(n.templateFor(n.changeDelay(enabled, catalog, kind, 7), catalog, kind).Paused, false);
+  }
+});
