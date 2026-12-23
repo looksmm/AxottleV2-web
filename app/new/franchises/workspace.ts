@@ -27,6 +27,30 @@ export function sameDomain(a: Config | undefined, b: Config) {
   );
 }
 
+export function canUploadArtwork(item: Item | undefined, config: Config) {
+  return !!(
+    item?.Bound &&
+    config.Domain &&
+    sameDomain(item.Draft, config) &&
+    item.Draft.External === config.External
+  );
+}
+
+export function previewURL(config: Config) {
+  const b = config.Business;
+  return (
+    "/axottle-assets/franchise-preview.html#" +
+    new URLSearchParams({
+      brand: config.Name,
+      logo: config.Logo,
+      theme: b.Theme,
+      accent: b.Accent,
+      title: b.PageTitle || "",
+      variation: String(b.ArtVariation ?? 0),
+    }).toString()
+  );
+}
+
 // Only an absent override inherits the project gateway. An explicit empty
 // target means this server still needs its own gateway.
 export function partnerDNS(edge: List["edge"], id?: string) {

@@ -417,8 +417,8 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
                     u.banned ||
                     confirm(
                       t(
-                        "Ограничить действия в боте, рассылки и начисление бонусов? Действующие ключи сохранятся.",
-                        "Restrict bot actions, broadcasts and rewards? Existing keys stay active.",
+                        "Закрыть доступ к кабинету и новым покупкам, остановить рассылки и бонусы? Сеансы завершатся. Действующие ключи сохранятся.",
+                        "Block account access and new purchases, broadcasts and rewards? Sessions will end. Existing keys stay active.",
                       ),
                     )
                   )
@@ -427,7 +427,7 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
               >
                 {u.banned
                   ? t("Снять ограничение", "Lift restriction")
-                  : t("Ограничить действия в боте", "Restrict bot access")}
+                  : t("Ограничить доступ", "Restrict access")}
               </Button>
             </section>
           </>

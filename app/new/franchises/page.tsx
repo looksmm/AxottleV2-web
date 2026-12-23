@@ -79,7 +79,9 @@ import {
   message,
   readCatalog,
   readList,
+  canUploadArtwork,
   partnerDNS,
+  previewURL,
   replaceDNS,
   sameDomain,
   readReport,
@@ -1300,13 +1302,8 @@ function Workspace({
   const days = report?.Days?.slice(-30) || [],
     values = days.map((d) => (metric === "RUB" ? d.RUB : d.New) || 0),
     max = Math.max(1, ...values);
-  const canUpload = !!(
-    id &&
-    (item?.Published || item?.Bound) &&
-    editable &&
-    config.Domain &&
-    item.Draft.Domain === config.Domain
-  );
+  const canUpload = !!id && editable && canUploadArtwork(item, config);
+  const previewSrc = previewURL(config);
   async function uploadBanner(file: Blob) {
     if (!id || !item || !canUpload)
       throw Error(
@@ -2496,29 +2493,14 @@ function Workspace({
                   <h2>{t("Предпросмотр", "Preview")}</h2>
                   {b.Theme ? (
                     <iframe
-                      key={JSON.stringify([
-                        config.Name,
-                        config.Logo,
-                        b.Theme,
-                        b.Accent,
-                        b.PageTitle,
-                      ])}
+                      key={previewSrc}
                       title={t(
                         "Предпросмотр страницы подписки",
                         "Subscription page preview",
                       )}
                       sandbox="allow-scripts"
                       className={s.horizon}
-                      src={
-                        "/axottle-assets/franchise-preview.html#" +
-                        new URLSearchParams({
-                          brand: config.Name,
-                          logo: config.Logo,
-                          theme: b.Theme,
-                          accent: b.Accent,
-                          title: b.PageTitle || "",
-                        }).toString()
-                      }
+                      src={previewSrc}
                     />
                   ) : (
                     <p>

@@ -1530,3 +1530,27 @@ test("customer links stay out of request URLs and cross-project responses are re
     (e) => e.status === 0 && !e.message.includes("private"),
   );
 });
+
+test("artwork upload follows the bound draft, including a new domain after publication", () => {
+  const saved = item({ Bound: true });
+  saved.Draft.Domain = "new.example.org";
+  const config = { ...saved.Draft };
+  assert.equal(w.canUploadArtwork(saved, config), true);
+  assert.equal(w.canUploadArtwork({ ...saved, Bound: false }, config), false);
+  assert.equal(w.canUploadArtwork({ ...saved, Published: 0 }, config), true);
+  for (const change of [{ Domain: "old.example.org" }, { External: "other" }, { Connection: "other" }]) {
+    assert.equal(w.canUploadArtwork(saved, { ...config, ...change }), false);
+  }
+});
+
+test("subscription preview keeps the chosen landscape variation and encoded brand", () => {
+  const config = item().Draft;
+  config.Name = "Север & #9";
+  const preview = (v) => {
+    config.Business.ArtVariation = v;
+    return new URLSearchParams(w.previewURL(config).split("#")[1]);
+  };
+  assert.equal(preview(undefined).get("variation"), "0");
+  assert.equal(preview(9999).get("variation"), "9999");
+  assert.equal(preview(37).get("brand"), config.Name);
+});
