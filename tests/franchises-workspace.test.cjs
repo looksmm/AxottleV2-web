@@ -1554,3 +1554,40 @@ test("subscription preview keeps the chosen landscape variation and encoded bran
   assert.equal(preview(9999).get("variation"), "9999");
   assert.equal(preview(37).get("brand"), config.Name);
 });
+
+test("the channel preview exposes just the two membership actions", () => {
+  const view = {};
+  const rule = { Mode: "entry", Handle: "@example", Prompt: "Join" };
+  let stage = 0;
+  new Function("exports", "require", source("audience-messages.tsx"))(view, (key) => {
+    switch (key) {
+      case "react/jsx-runtime":
+        return require(key);
+      case "react":
+        return { useState: (v) => v === 0 ? [stage, (n) => { stage = n; }] : [v] };
+      case "@/lib/state":
+        return { useText: () => ru };
+      case "./audience-data":
+        return { useAction: () => ({}), useData: () => ({ data: { rule } }) };
+      default:
+        return { default: {} };
+    }
+  });
+  const children = (node) => [node, ...[node?.props?.children].flat(Infinity)
+    .filter((child) => child?.props).flatMap(children)];
+  for (const mode of ["entry", "trial"]) {
+    rule.Mode = mode;
+    stage = 0;
+    for (const expected of ["Join", "Подписка на канал не найдена", "Подписка подтверждена"]) {
+      const tree = children(view.Channel({}));
+      const preview = children(tree.find((node) => node.type === "aside"));
+      const labels = preview.flatMap((node) => node.props.children).filter((v) => typeof v === "string");
+      assert.ok(labels.some((v) => v.startsWith(expected)));
+      assert.ok(!labels.some((v) => v.includes("Моя подписка") || v.includes("Поддержка")));
+      const buttons = preview.filter((node) => node.type === "button");
+      assert.deepEqual(buttons.map((b) => b.props.children),
+        stage === 2 ? [] : ["Открыть канал", "Проверить подписку"]);
+      buttons[1]?.props.onClick();
+    }
+  }
+});

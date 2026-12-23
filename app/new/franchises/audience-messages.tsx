@@ -317,8 +317,8 @@ export function Broadcast({ request, filter, running }: Props) {
           </Button>
           <small>
             {t(
-              "Тест использует пример данных. Перед отправкой Core ещё раз проверит фильтры и отказы.",
-              "Tests use sample data. Filters and opt-outs are checked again before sending.",
+              "В тесте используются примерные данные. Перед отправкой бот снова проверит фильтры и блокировки.",
+              "Tests use sample data. The bot checks filters and blocks again before sending.",
             )}
           </small>
           {(job.error || error) && (
@@ -610,8 +610,8 @@ export function Channel({ request }: { request: RequestData }) {
                   )
                 : stage === 1
                   ? t(
-                      "Заявка на вступление ещё не подтверждена.",
-                      "Join request is pending.",
+                      "Подписка на канал не найдена. Подпишитесь и повторите проверку.",
+                      "Membership not found. Join the channel and check again.",
                     )
                   : v.Prompt ||
                     t(
@@ -626,9 +626,6 @@ export function Channel({ request }: { request: RequestData }) {
                   <button type="button" onClick={() => step(stage ? 2 : 1)}>
                     {t("Проверить подписку", "Check membership")}
                   </button>
-                  <div>
-                    {t("Моя подписка · Поддержка", "My subscription · Support")}
-                  </div>
                 </>
               )}
             </div>
@@ -639,8 +636,8 @@ export function Channel({ request }: { request: RequestData }) {
         )}
         <small>
           {t(
-            "Пример не обращается в Telegram. Действующие ключи, поддержка и обработка платежей остаются доступны.",
-            "The demo is offline. Existing access, support and payment processing stay available.",
+            "Пример работает без Telegram. При проверке на входе команды бота и вход в кабинет доступны после подписки. Действующие ключи продолжают работать.",
+            "This demo runs offline. Entry checks require membership for bot commands and account sign-in. Existing keys keep working.",
           )}
         </small>
       </aside>

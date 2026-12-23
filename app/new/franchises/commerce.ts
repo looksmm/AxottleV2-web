@@ -16,7 +16,7 @@ export const partner = (v: string) =>
   /^[1-9]\d*$/.test(v) &&
   Number.isSafeInteger(Number(v));
 export const contactLink = (v?: string) =>
-  v && /^@[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(v)
+  v && /^@[a-zA-Z][a-zA-Z0-9_]{3,31}$/.test(v)
     ? "https://t.me/" + v.slice(1)
     : "";
 const amount = (n: number) => Number.isSafeInteger(n) && n >= 0;
