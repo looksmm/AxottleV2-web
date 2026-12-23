@@ -1,5 +1,6 @@
 import {
   availabilityReadingState,
+  statisticsOnly,
   orderedHistory,
   outcome,
   sourceLifetime,
@@ -262,7 +263,7 @@ export function checkRows(n, health, asOf, t = ru) {
     health.scheduler !== false
   ) {
     const peers = new Set([...(v.peer_ids || []), ...Object.keys(v.sources || {})]);
-    const states = [...peers].filter((key) => key && ![n.id, 'core', 'xray'].includes(key)).map(reading);
+    const states = [...peers].filter((key) => key && ![n.id, 'core', 'xray'].includes(key) && !statisticsOnly(v, key)).map(reading);
     if (states.length) {
       const state = ['incident', 'recovering', 'pending', 'partial', 'stale', 'unknown', 'missing', 'ok'].find((s) =>
         states.includes(s),

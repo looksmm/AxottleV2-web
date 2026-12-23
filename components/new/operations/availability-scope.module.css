@@ -1,0 +1,60 @@
+.card { background: linear-gradient(110deg, transparent 56%, color-mix(in srgb, var(--axo-accent) 6%, transparent)), var(--axo-surface); }
+.title, .icon, .saved, .modes, .countries, .summary, .countries button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.title { gap: 12px; }
+.title p { margin-top: 4px; }
+.icon {
+  justify-content: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: var(--axo-radius-md);
+  background: var(--axo-accent-soft);
+  color: var(--axo-accent);
+}
+.open { transform: rotate(180deg); }
+.saved, .summary strong { color: var(--axo-accent); }
+.editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: clamp(12px, 2cqw, 20px);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+  background: var(--axo-surface-2);
+}
+.countries, .summary, .modes { flex-wrap: wrap; }
+.countries button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--axo-border);
+  background: var(--axo-surface);
+  color: var(--axo-text-muted);
+  font: inherit;
+  border-radius: var(--axo-radius-md);
+}
+.countries button:enabled { cursor: pointer; }
+.countries button:focus-visible { outline: 2px solid var(--axo-accent); outline-offset: 3px; }
+.countries button[aria-pressed='true'], .modes button[aria-pressed='true'] {
+  border-color: var(--axo-accent);
+  color: var(--axo-accent);
+  background: var(--axo-accent-soft);
+}
+.summary { gap: 8px 22px; }
+.summary strong { margin-inline-start: 4px; font-variant-numeric: tabular-nums; }
+.rows { max-height: 400px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 6px 2px 2px; }
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(236px, 45%);
+  gap: 10px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--axo-border);
+}
+@container av-card (max-width: 520px) {
+  .row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .modes button { flex: 1 1 100%; }
+}

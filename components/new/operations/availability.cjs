@@ -62,6 +62,10 @@ function partialPeers(n, view) {
   return array(n.partial_sources).filter((k) => text(k) && k !== n.id && sourceGroup(k) === 'peers');
 }
 
+function statisticsOnly(n, key) {
+  return key !== 'core' && key !== 'xray' && array(n.signal?.statistics?.sources).includes(key);
+}
+
 function status(n, view) {
   if (independent(n)) {
     const states = ['core', 'xray'].map((key) => availabilityReadingState(n, key, view));
@@ -79,7 +83,7 @@ function status(n, view) {
       : 'incident';
   }
   const partial = partialPeers(n, view);
-  const keys = Object.keys(n.sources || {});
+  const keys = Object.keys(n.sources || {}).filter((key) => !statisticsOnly(n, key));
   if (partial.length && !keys.length) return 'partial';
   if (n.sources) {
     const states = keys.map((key) => availabilityReadingState(n, key, view));
@@ -109,7 +113,7 @@ function activeAlarms(n, view) {
   if (n.signal?.status !== 'incident' || n.stale || paused(n, view)) return [];
   const keys = Array.isArray(n.incident_sources) ? n.incident_sources : Object.keys(n.sources || {});
   return keys.filter((key) => {
-    if (!text(key) || key === n.id) return false;
+    if (!text(key) || key === n.id || statisticsOnly(n, key)) return false;
     if (key === 'core' && (!view.https || n.supported === false || (relay(n) && !port(n)))) return false;
     if (sourceGroup(key) === 'peers' && (!view.peers || independent(n) || relay(n))) return false;
     return !n.sources || ['incident', 'recovering'].includes(availabilityReadingState(n, key, view));
@@ -159,6 +163,7 @@ function availabilityReadingState(n, key, view, now = Date.parse(view.now)) {
   if (!seconds(v.at)) return 'unknown';
   const age = now - v.at * 1000;
   if (n.stale || v.stale || age < -60000 || age > sourceLifetime(n, key, view)) return 'stale';
+  if (statisticsOnly(n, key)) return 'statistics';
   if (!ratio(v) || !text(v.code) || ['unknown', 'unsupported'].includes(v.code)) return 'unknown';
   if (
     n.signal?.status === 'partial' &&
@@ -523,6 +528,7 @@ function Availability({
   lang,
   id = '',
   canViewHealth = true,
+  AvailabilityScope,
   NotificationMutes,
   canManageMutes = false,
 }) {
@@ -624,6 +630,7 @@ function Availability({
     ok: t('Доступна', 'Available'),
     incident: t('Сбой', 'Incident'),
     pending: t('Перепроверка', 'Rechecking'),
+    statistics: t('Только статистика', 'Statistics only'),
     partial: t('Часть маршрутов', 'Some routes'),
     stale: t('Нет свежих данных', 'No fresh data'),
     unknown: t('Недостаточно данных', 'Insufficient data'),
@@ -821,7 +828,9 @@ function Availability({
       if (!totals || n.stale || paused(n, view)) return null;
       const rows = [
         [label('core', n), view.https && n.supported && totals.core],
-        [t('HTTPS с нод', 'Peer HTTPS'), view.peers && !relay(n) && n.supported && totals.peers],
+        [n.signal?.statistics ? t('Обязательные', 'Required') : t('HTTPS с нод', 'Peer HTTPS'),
+          view.peers && !relay(n) && n.supported && totals.peers],
+        [t('Только статистика', 'Statistics only'), view.peers && !relay(n) && n.supported && n.signal?.statistics],
         ['Xray', totals.xray],
       ].filter(([, value]) => ratio(value));
       if (!rows.length) return null;
@@ -833,7 +842,7 @@ function Availability({
           'dl',
           null,
           rows.map(([title, value]) =>
-            metric(title, title, h('span', { 'data-partial': value.ok < value.total }, countText(value))),
+            metric(title, title, h('span', { 'data-partial': value !== n.signal?.statistics && value.ok < value.total }, countText(value))),
           ),
         ),
       );
@@ -1205,6 +1214,15 @@ function Availability({
   peerIDs.delete('core');
   peerIDs.delete('xray');
   peerIDs.delete(id);
+  const currentPeers = [...peerIDs].filter((key) => {
+    const v = sources[key];
+    return v && !v.stale && ratio(v) && !['stale', 'unknown', 'paused', 'off'].includes(availabilityReadingState(n, key, view)) &&
+      text(v.code) && !['unknown', 'unsupported'].includes(v.code);
+  });
+  const peerCount = (statistical) => {
+    const entries = currentPeers.filter((key) => statisticsOnly(n, key) === statistical);
+    return entries.filter((key) => outcome(sources[key]) === 'passed').length + ' / ' + entries.length;
+  };
   const peerPriority = {
     incident: 0,
     pending: 1,
@@ -1216,6 +1234,7 @@ function Availability({
     ok: 6,
     off: 7,
     paused: 8,
+    statistics: 9,
   };
   const peerList = [...peerIDs]
     .filter(
@@ -1244,6 +1263,10 @@ function Availability({
                 'Agents check HTTPS on port 443, including the hostname and certificate.',
               ),
       ),
+      view.peers && n.supported && !paused(n, view) && n.signal?.statistics &&
+        h('dl', { className: 'av-facts' },
+          metric('required', t('Обязательные', 'Required'), peerCount(false)),
+          metric('statistics', t('Только статистика', 'Statistics only'), peerCount(true))),
       view.peers &&
         n.supported &&
         !paused(n, view) &&
@@ -1383,6 +1406,11 @@ function Availability({
         h('p', { role: 'alert' }, t('Не удалось скачать отчёт.', 'Could not download the report.')),
       h('div', { className: 'av-sources' }, source('core'), source('xray')),
     ),
+    !saved && !relay(n) && AvailabilityScope &&
+      h(AvailabilityScope, {
+        key: JSON.stringify([project, id, canManageMutes]),
+        api, project, id, ru, manage: canManageMutes, refresh: reload,
+      }),
     NotificationMutes &&
       h(NotificationMutes, {
         key: JSON.stringify([project, id, canManageMutes]),
@@ -1520,6 +1548,7 @@ module.exports = {
   canReadAvailability,
   agentHint,
   availabilityReadingState,
+  statisticsOnly,
   sourceLifetime,
   orderedHistory,
   outcome,

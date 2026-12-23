@@ -1188,3 +1188,23 @@ test('the earliest sample expires path counts alone while the active incident st
   assert.match(text(area(current, 'origin-list')[0]), /Целей · 2/);
   assert.deepEqual(area(current, 'node').map(state), ['incident', 'stale', 'incident']);
 });
+
+test('statistics-only failures stay visible without downgrading the target or hiding Xray', async t => {
+  const ui = screen(t, detail({
+    signal: {status:'ok',statistics:{sources:['b'],ok:0,total:1}},
+    incident_sources: [],
+    sources: {core: sample, b: {...alarm,ok:0,total:1,code:'tcp'}},
+  }), { id:'a' });
+  const healthy = await ui.settle();
+  assert.equal(state(area(healthy,'target')[0]),'ok');
+  assert.equal(state(source(healthy,'b')),'statistics');
+  assert.match(text(source(healthy,'b')),/Только статистика/);
+  ui.loader.get = () => detail({
+    signal: {...incident,statistics:{sources:['b'],ok:0,total:1}},
+    sources: {core:sample,xray:alarm,b:{...alarm,ok:0,total:1,code:'tcp'}},
+  });
+  const failed = await ui.tick();
+  assert.equal(state(area(failed,'target')[0]),'incident');
+  assert.equal(state(source(failed,'xray')),'incident');
+  assert.equal(state(source(failed,'b')),'statistics');
+});
