@@ -472,7 +472,7 @@ export function Channel({ request }: { request: RequestData }) {
   };
   const modes = [
     { value: "off", label: t("Выключено", "Off") },
-    { value: "entry", label: t("При входе в бота", "Bot entry") },
+    { value: "entry", label: t("При входе в бота и кабинет", "Bot and account entry") },
     { value: "trial", label: t("Перед пробным периодом", "Before trial") },
   ];
   return (
