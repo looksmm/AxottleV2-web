@@ -1684,3 +1684,116 @@ test("only a missing invoice offers dismissal after confirmation", () => {
   close(true).props.onClick();
   assert.deepEqual(calls, [["dismiss", { Payment: "order1" }]]);
 });
+
+function reviewForm(file, name, props) {
+  const values = [], calls = [], out = {};
+  let i, yes = true, reloads = 0;
+  const react = {
+    useState(initial) {
+      const k = i++;
+      if (!(k in values)) values[k] = initial;
+      return [values[k], (v) => values[k] = v];
+    },
+    useRef(initial) {
+      return (values[i++] ??= { current: initial });
+    },
+  };
+  const deps = {
+    react,
+    "react/jsx-runtime": require("react/jsx-runtime"),
+    "./commerce": commerce,
+    "./model": model,
+    "./commerce.module.css": { default: {} },
+    "./panel.module.css": { default: {} },
+    "./audience-data": { date: String, explain: () => "error" },
+    "@/components/new/button": { Button: "button" },
+    "@/components/new/input": { Input: "input" },
+    "@/lib/state": { useText: () => ru },
+  };
+  new Function("exports", "require", "window",
+    source(file, name === "Transaction" ? "\nexport { Transaction };" : "")
+  )(out, (k) => deps[k] || {}, { confirm: () => yes });
+  const send = (action, input) => {
+    const gate = Promise.withResolvers();
+    calls.push({ action, input, ...gate });
+    return gate.promise;
+  };
+  function render() {
+    i = 0;
+    const elements = [];
+    function collect(node) {
+      if (Array.isArray(node)) node.forEach(collect);
+      if (!node?.props) return;
+      elements.push(node);
+      collect(node.props.children);
+    }
+    collect(out[name]({ ...props, request: send, run: send, refresh: () => reloads++ }));
+    return elements;
+  }
+  return {
+    calls, render, agree: (value) => yes = value, reloads: () => reloads,
+    input: () => render().find((el) => el.type === "input").props,
+    button: (label) => render().find((el) => el.props.children === label).props,
+  };
+}
+
+test("dismissal locks the invoice form through success or failure", async () => {
+  const form = reviewForm("business.tsx", "Transaction", {
+    recheck: true, order: { ID: "order1", CanDismiss: true },
+  });
+  const close = () => form.button("Закрыть без счёта");
+  for (const result of [false, true]) {
+    const click = close().onClick;
+    click();
+    click();
+    assert.equal(form.calls.length, 1);
+    assert.equal(close().loading, true);
+    assert.equal(form.input().disabled, true);
+    assert.equal(form.button("Сверить с кассой").disabled, true);
+    form.calls.shift().resolve(result);
+    await tick();
+    assert.equal(close().loading, false);
+    assert.equal(form.input().disabled, false);
+  }
+  form.input().onChange({ target: { value: "issued" } });
+  assert.equal(close().disabled, true);
+  assert.equal(form.button("Сверить с кассой").disabled, false);
+});
+
+test("review requires explicit notes and binds the authenticated request to one disputed revision", async () => {
+  for (const [action, label, id] of [
+    ["confirmDays", "Отметить выданными", "order"],
+    ["cancelDays", "Отменить дни", "opening-one"],
+    ["retryDays", "Повторить выдачу", "opening-two"],
+  ]) {
+    const grant = { id, days: 3, version: 7, review: false };
+    const f = reviewForm("day-review.tsx", "DayReview", { grant, chat: 12, source: id });
+    assert.equal(f.render().length, 0);
+    grant.review = true;
+    const submit = () => f.button(label);
+    assert.equal(submit().disabled, true);
+    f.input().onChange({ target: { value: " checked " } });
+    f.agree(false);
+    submit().onClick();
+    assert.equal(f.calls.length, 0);
+    f.agree(true);
+    const click = submit().onClick;
+    click();
+    click();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].action, action);
+    assert.deepEqual(f.calls[0].input, {
+      Reward: id, Chat: 12, ReviewVersion: 7, Reason: "checked",
+    });
+    assert(submit().loading && f.input().disabled);
+    f.calls[0].reject(new Error());
+    await tick();
+    assert.equal(submit().disabled, false);
+    assert.equal(f.reloads(), 0);
+    submit().onClick();
+    f.calls[1].resolve();
+    await tick();
+    assert.equal(f.reloads(), 1);
+    assert(submit().disabled);
+  }
+});

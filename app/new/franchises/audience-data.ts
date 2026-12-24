@@ -56,6 +56,7 @@ export const groups = (t: Text) =>
     ["online", t("VPN за 5 минут", "VPN in 5 min")],
     ["invited", t("Приглашённые", "Referred")],
     ["parents", t("Пригласили друзей", "Inviters")],
+    ["dayReview", t("Нужна сверка дней", "Bonus days to review")],
     ["paid", t("Покупали", "Paid")],
     ["banned", t("Блокировки", "Blocked")],
     ["new", t("Новые за период", "New in period")],
@@ -99,6 +100,11 @@ export const explain = (e: unknown, t: Text) => {
       return t(
         "Проверьте подстановки, кнопку и срок действия предпросмотра.",
         "Check placeholders, button and preview validity.",
+      );
+    case "retryDays":
+      return t(
+        "Повтор недоступен. Проверьте запуск франшизы, доступ клиента, ключи и незавершённые выдачи.",
+        "Retry unavailable. Check the service, client access, keys and pending deliveries.",
       );
     case "stale":
       return t(

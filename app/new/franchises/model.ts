@@ -398,11 +398,13 @@ export async function api<T>(
           ? "balance"
           : msg.startsWith("Проверьте ID бота")
             ? "import"
-            : msg.startsWith("Данные изменились")
-              ? "stale"
-              : msg.startsWith("Проверьте текст")
-                ? "mail"
-                : "";
+            : msg.startsWith("Повтор начисления")
+              ? "retryDays"
+              : msg.startsWith("Данные изменились")
+                ? "stale"
+                : msg.startsWith("Проверьте текст")
+                  ? "mail"
+                  : "";
       throw new FranchiseError(r.status, code);
     }
     if (path === "merchant-check" || path === "bot-check") {
