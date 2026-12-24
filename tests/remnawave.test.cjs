@@ -129,7 +129,7 @@ test('API errors carry only allowed fields for 502 on the matching sync POST', a
     const exports = {};
     const request = async () =>
       new Response(JSON.stringify({ ...body, error: 'private text', opaque: 'private text' }), { status });
-    new Function('exports', 'fetch', apiSource)(exports, request);
+    new Function('exports', 'fetch', 'require', apiSource)(exports, request, () => ({}));
     return exports.request(url, { method, project: 'p' }).catch((e) => e);
   }
   assert.deepEqual((await error()).sync, partial);

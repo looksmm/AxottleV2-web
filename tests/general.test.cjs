@@ -538,3 +538,28 @@ test('an incomplete save response cannot undo revocation through a legacy refres
   assert.deepEqual(ed.snapshot().form, defaults);
   assert.equal(ed.snapshot().notice, '');
 });
+
+test('language defaults stay ephemeral and a late presentation respects the user', () => {
+  for (const saved of [null, 'ru', 'en']) {
+    const writes = [], effects = [], exports = {};
+    let lang;
+    const mocks = {
+      react: { createContext: () => ({ Provider: 'context' }), useCallback: fn => fn,
+        useEffect: fn => { effects.push(fn); }, useRef: current => ({current}),
+        useState: initial => [lang = initial, next => {lang = next;}],
+      },
+      'react/jsx-runtime': { jsx, jsxs },
+    };
+    new Function('require','exports','localStorage','document',compile('../lib/i18n.tsx'))(
+      name => mocks[name] || {},exports,{getItem:()=>saved,setItem:(k,v)=>writes.push([k,v])},{documentElement:{}});
+    const {setLang} = exports.I18nProvider({}).props.value;
+    for(const run of effects) run();
+    setLang('en','panel');
+    assert.equal(lang,saved || 'en');
+    assert.deepEqual(writes,[]);
+    setLang('ru');
+    setLang('en','panel');
+    assert.equal(lang,'ru');
+    assert.deepEqual(writes,[['axottle-lang','ru']]);
+  }
+});

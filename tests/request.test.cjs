@@ -3,11 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const ts = createRequire(require.resolve('../package.json'))('typescript');
-function client(fetch) {
+function client(fetch, browser) {
   const src = fs.readFileSync(require.resolve('../lib/api.ts'), 'utf8');
   const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
   const api = {};
-  new Function('fetch', 'exports', js.outputText)(fetch, api);
+  const session = {};
+  const code = fs.readFileSync(require.resolve('../lib/session.ts'), 'utf8');
+  new Function('exports','localStorage','document',ts.transpileModule(code,{ compilerOptions:{module:ts.ModuleKind.CommonJS} }).outputText)(session,browser?.storage,browser?.document);
+  new Function('fetch', 'exports', 'require', 'window', js.outputText)(fetch, api, () => session, browser);
   return api;
 }
 
@@ -54,4 +57,16 @@ test('conflicts keep action and reason, never expose arbitrary metadata or inval
     await assert.rejects(request('action'), (e) => e.message === message && e.action === action &&
       e.node_id === 'node1' && e.step === 'cdn.site' && e.task_id === undefined && !JSON.stringify(e).includes('private'));
   }
+});
+
+test('expired panel session clears both flags before redirect', async () => {
+  const calls = [];
+  const browser = {
+    storage: { removeItem: key => calls.push(key) },
+    document: { set cookie(value) { calls.push(value); } },
+    location: { pathname: '/new/flows/', replace: path => calls.push(path) },
+  };
+  const api = client(async () => new Response('', { status: 401 }), browser);
+  await assert.rejects(api.request('flows'), e => e.status === 401);
+  assert.deepEqual(calls, ['axo_authed', 'token', 'axo_authed=; Path=/; Max-Age=0; SameSite=Lax', '/login/']);
 });

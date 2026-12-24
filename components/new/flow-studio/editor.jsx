@@ -10,6 +10,7 @@ import {
   applyEdgeChanges,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { withSites } from './entry-domain.mjs';
 import {
   Globe,
   Server,
@@ -264,7 +265,7 @@ function Workspace({ project, id, pool, can }) {
         return {};
       }
     }
-    const [unit, res, source, nodes, groups, ha, proxy] = await Promise.all([
+    const [unit, res, source, nodes, groups, ha, proxy, sites] = await Promise.all([
       api(),
       !pool || canEdit
         ? api('/' + path + '/resources')
@@ -274,6 +275,8 @@ function Workspace({ project, id, pool, can }) {
       pool ? {} : api('/node-groups'),
       canEdit ? catalog('l4_relay', '/connection-units/haproxy-park/resources') : {},
       canEdit ? catalog('external_proxy', '/connection-units/proxy-park/items') : {},
+      can('nodes.view') && (can('selfsteal.view') || can('selfsteal.manage'))
+        ? catalog('sites', '/decoy/deployments') : {},
     ]);
     if (signal?.aborted) return;
     if (!ownsDiagram(project, id, unit, res, source) || (!pool && !source))
@@ -291,7 +294,7 @@ function Workspace({ project, id, pool, can }) {
       original,
       inventory: {
         missing,
-        nodes: rows(nodes).filter((row) => row.node_type !== 'subscription'),
+        nodes: withSites(rows(nodes).filter((row) => row.node_type !== 'subscription'), sites.deployments || rows(sites)),
         pools: rows(groups),
         ha: ha.resources || [],
         proxy: proxy.items || [],

@@ -37,16 +37,6 @@ function PresentationProvider({ children }: { children: React.ReactNode }) {
     { setLang } = useI18n(),
     applied = useRef(false),
     pending = useRef<AbortController | null>(null);
-  const [saved] = useState(() => {
-    try {
-      return (
-        typeof window !== "undefined" &&
-        ["ru", "en"].includes(localStorage.getItem("axottle-lang") ?? "")
-      );
-    } catch {
-      return false;
-    }
-  });
   const refresh = useCallback(async () => {
     pending.current?.abort();
     const controller = new AbortController();
@@ -66,8 +56,8 @@ function PresentationProvider({ children }: { children: React.ReactNode }) {
         next.name === productName ? productName : `${next.name} · ${productName}`;
       if (!applied.current) {
         applied.current = true;
-        if (!saved && (next.language === "ru" || next.language === "en"))
-          setLang(next.language);
+        if (next.language === "ru" || next.language === "en")
+          setLang(next.language, "panel");
       }
     } catch (error) {
       if (pending.current !== controller) return;
@@ -78,7 +68,7 @@ function PresentationProvider({ children }: { children: React.ReactNode }) {
       clearTimeout(timer);
       if (pending.current === controller) pending.current = null;
     }
-  }, [saved, setLang]);
+  }, [setLang]);
   useEffect(() => {
     void refresh().catch(() => {});
     return () => {
