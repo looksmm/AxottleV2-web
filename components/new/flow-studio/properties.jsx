@@ -6,7 +6,7 @@ import { Select } from '../select';
 import { changeXHTTPField, checkedEntryExtra, localizedXHTTPFields, XMUXLimits } from './settings';
 import { Dialog } from '../dialog';
 import { entryCaption, blockTitle, label, cdnEntry, cascadeFamilies } from './graph.mjs';
-import { bindEntryDomain, entryDomain, manualReality } from './entry-domain.mjs';
+import { bindEntryDomain, entryDomain, manualReality, strings } from './entry-domain.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
 function Choice({ title, items, value, onChange, disabled }) {
   const t = useText();
@@ -95,7 +95,10 @@ function EntryExtra({ settings, onChange, locked, scope }) {
 export function Properties({ item, inventory, save, close, locked, pool, linked, xmuxScope }) {
   const t = useText();
   const type = item.data?.blockType;
-  const resolveEntry = (data) => (type === 'entry_node' ? bindEntryDomain(data, inventory.nodes) : data);
+  const transit = type === 'transit_node';
+  const nodeBlock = type === 'entry_node' || transit;
+  const resolveEntry = (data) =>
+    nodeBlock && !data.node_group_id ? bindEntryDomain(data, inventory.nodes) : data;
   const [payload, update] = useState(() => resolveEntry(item.data?.payload || item.data?.condition || {}));
   const [priority, rank] = useState(item.data?.priority ?? 100);
   const [raw, setRaw] = useState(null);
@@ -121,7 +124,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
     <Choice title={title} items={items} value={payload[key]} onChange={(v) => set({ [key]: v })} />
   );
   const ids = payload.assigned_node_ids || [];
-  const domain = type === 'entry_node' && entryDomain(payload, inventory.nodes);
+  const domain = nodeBlock && entryDomain(payload, inventory.nodes);
   const directTLS = type === 'entry_node' && payload.transport === 'xhttp' && payload.security === 'tls';
   const tlsDomain = ids.length === 1 && inventory.nodes.find((n) => n.id === ids[0])?.domain;
   const cdn = type === 'entry_node' && payload.cdn_provider === 'yandex';
@@ -136,7 +139,68 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
       let next = raw === null ? payload : JSON.parse(raw);
       if (!next || Array.isArray(next) || typeof next !== 'object')
         throw Error(t('Ожидается объект JSON.', 'Enter a JSON object.'));
-      if (type === 'entry_node' && !next.cdn_provider) {
+      if (type === 'external_ingress' || type === 'warp') {
+        const port = type === 'warp' ? next.psiphon_port : next.port;
+        if (
+          (type !== 'warp' ||
+            port !== undefined ||
+            next.backend === 'psiphon' ||
+            next.backend === 'hybrid' ||
+            next.with_psiphon) &&
+          (!Number.isInteger(port) || port < 1 || port > 65535)
+        )
+          throw Error(t('Укажите целый порт от 1 до 65535.', 'Enter a whole port number from 1 to 65535.'));
+        if (type === 'warp') {
+          const backend = next.backend || 'native_wireguard';
+          if (!['native_wireguard', 'psiphon', 'hybrid'].includes(backend))
+            throw Error(t('Выберите режим WARP.', 'Select a WARP mode.'));
+          next = {
+            ...next,
+            backend,
+            with_psiphon: backend !== 'native_wireguard' || next.with_psiphon === true,
+          };
+        }
+      }
+      if (
+        (!type || type === 'route_rule') &&
+        (next.route_mode === 'conditions' || next.condition_type === 'conditions')
+      ) {
+        const conditions = (next.conditions || []).map((r) => ({ ...r, values: strings(r.values) }));
+        if (!conditions.length || conditions.some((r) => !r.values.length))
+          throw Error(
+            t(
+              'Заполните значения каждого условия или удалите пустую строку.',
+              'Fill in each condition or remove empty rows.',
+            ),
+          );
+        next = { ...next, conditions };
+      }
+      if (
+        type === 'openflux' &&
+        (!next.instance_id?.trim() ||
+          !next.entry_node_id?.trim() ||
+          !strings(next.deployment_ids).length ||
+          !Number.isInteger(next.bridge_port) ||
+          next.bridge_port < 1 ||
+          next.bridge_port > 65535)
+      )
+        throw Error(
+          t('Проверьте параметры OpenFlux и порт моста.', 'Check OpenFlux settings and the bridge port.'),
+        );
+      if (type === 'openflux') next = { ...next, deployment_ids: strings(next.deployment_ids) };
+      if (nodeBlock && !next.cdn_provider && !next.node_group_id) {
+        if (
+          transit &&
+          ((next.protocol || 'vless') !== 'vless' ||
+            (next.security || 'reality') !== 'reality' ||
+            !['tcp', 'raw', 'grpc', 'xhttp', 'splithttp'].includes(next.transport || 'tcp'))
+        )
+          throw Error(
+            t(
+              'Для транзита выберите VLESS + REALITY и TCP, gRPC или XHTTP.',
+              'Use VLESS + REALITY over TCP, gRPC or XHTTP for transit.',
+            ),
+          );
         if (typeof next.advanced?.port === 'string' && /^\d+$/.test(next.advanced.port))
           next = { ...next, advanced: { ...next.advanced, port: Number(next.advanced.port) } };
         if (
@@ -144,9 +208,44 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
           (!Number.isInteger(next.advanced.port) || next.advanced.port < 1 || next.advanced.port > 65535)
         )
           throw Error(t('Порт входа должен быть от 1 до 65535.', 'Use an entry port from 1 to 65535.'));
-        next = resolveEntry(next);
-        if (next.protocol === 'hysteria2')
-          next = { ...next, node_domain: undefined, reality: undefined, manual_reality: undefined };
+        if (next.protocol === 'hysteria2' || next.security === 'tls' || next.transport === 'ws') {
+          next = {
+            ...next,
+            node_domain: undefined,
+            reality: undefined,
+            manual_reality: undefined,
+            protocol_template: next.protocol === 'hysteria2' ? 'hysteria2' : undefined,
+          };
+        } else {
+          const names = strings(next.reality?.serverNames);
+          const dest = next.reality?.dest?.trim();
+          const reality = {
+            ...next.reality,
+            dest: dest || undefined,
+            serverNames: names.length ? names : undefined,
+          };
+          if (
+            raw !== null &&
+            next.manual_reality === false &&
+            (dest !== payload.reality?.dest ||
+              names.join(',') !== (payload.reality?.serverNames || []).join(','))
+          )
+            next = { ...next, manual_reality: true };
+          // Reset when both fields are cleared, or just the generated target is left.
+          if (!names.length && (!dest || (domain && [domain + ':443', domain + ':8443'].includes(dest))))
+            next = { ...next, manual_reality: false };
+          next = resolveEntry({ ...next, reality, tls: undefined });
+        }
+        const rawTCP = ['tcp', 'raw'].includes(next.transport || 'tcp');
+        next = {
+          ...next,
+          flow:
+            rawTCP && next.protocol !== 'hysteria2' && next.flow !== 'none'
+              ? 'xtls-rprx-vision'
+              : rawTCP && next.flow === 'none'
+                ? 'none'
+                : '',
+        };
       }
       if (
         type === 'entry_node' &&
@@ -432,26 +531,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                 return;
                               }
                               const list = e.target.checked ? [...ids, n.id] : ids.filter((k) => k !== n.id);
-                              const next = { assigned_node_ids: list };
-                              if (
-                                type !== 'entry_node' &&
-                                !ws &&
-                                payload.security !== 'tls' &&
-                                e.target.checked &&
-                                list.length === 1 &&
-                                n.domain &&
-                                !payload.reality?.dest
-                              )
-                                Object.assign(next, {
-                                  node_domain: n.domain,
-                                  reality: {
-                                    ...payload.reality,
-                                    dest: n.domain + ':8443',
-                                    serverNames: [n.domain],
-                                    fingerprint: 'chrome',
-                                  },
-                                });
-                              set(next);
+                              set({ assigned_node_ids: list });
                             }}
                           />
                           {n.name}
@@ -505,11 +585,11 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                         <Choice
                           title={t('Протокол', 'Protocol')}
                           value={payload.protocol || 'vless'}
-                          items={['vless', 'hysteria2']}
+                          items={transit ? ['vless'] : ['vless', 'hysteria2']}
                           onChange={(v) =>
                             set({
                               protocol: v,
-                              transport: v === 'vless' ? 'xhttp' : 'udp',
+                              transport: v === 'vless' ? 'xhttp' : 'hysteria2',
                               security: v === 'vless' ? 'reality' : 'tls',
                               flow: '',
                               protocol_template: v === 'vless' ? 'vless_xhttp_reality' : 'hysteria2',
@@ -521,7 +601,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                             type="number"
                             min={1}
                             max={65535}
-                            value={payload.advanced?.port ?? 443}
+                            value={payload.advanced?.port ?? (transit ? 2053 : 443)}
                             onChange={(e) =>
                               set({
                                 advanced: {
@@ -536,7 +616,11 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                           <>
                             <Choice
                               title={t('Транспорт', 'Transport')}
-                              items={['tcp', 'xhttp', 'grpc', { value: 'ws', label: 'WebSocket' }]}
+                              items={
+                                transit
+                                  ? ['tcp', 'xhttp', 'grpc']
+                                  : ['tcp', 'xhttp', 'grpc', { value: 'ws', label: 'WebSocket' }]
+                              }
                               value={payload.transport}
                               onChange={(v) => {
                                 if (v === payload.transport) return;
@@ -673,8 +757,40 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                 )}
                               </>
                             ) : (
-                              choose('security', t('Защита', 'Security'), ['reality', 'tls'])
+                              choose(
+                                'security',
+                                t('Защита', 'Security'),
+                                transit ? ['reality'] : ['reality', 'tls'],
+                              )
                             )}
+                            {['tcp', 'raw'].includes(payload.transport || 'tcp') && (
+                              <Choice
+                                title="Flow"
+                                value={payload.flow || 'xtls-rprx-vision'}
+                                items={[
+                                  { value: 'xtls-rprx-vision', label: 'XTLS Vision' },
+                                  { value: 'none', label: t('Без Vision', 'No Vision') },
+                                ]}
+                                onChange={(flow) => set({ flow })}
+                              />
+                            )}
+                            {payload.transport === 'grpc' &&
+                              ['serviceName', 'authority'].map((key) => (
+                                <Field key={key} label={'gRPC · ' + key}>
+                                  <Input
+                                    value={payload.transport_settings?.[key] ?? ''}
+                                    placeholder={key === 'serviceName' ? 'grpc' : ''}
+                                    onChange={(e) =>
+                                      set({
+                                        transport_settings: {
+                                          ...payload.transport_settings,
+                                          [key]: e.target.value,
+                                        },
+                                      })
+                                    }
+                                  />
+                                </Field>
+                              ))}
                             {directTLS && !cdn && (
                               <>
                                 <Choice
@@ -750,7 +866,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                             )}
                             {!ws && (payload.security || 'reality') === 'reality' && (
                               <>
-                                {type === 'entry_node' && (
+                                {nodeBlock && (
                                   <div
                                     className="sm:col-span-2 grid gap-3 justify-items-start rounded-xl border border-[var(--axo-border)] p-3 text-sm [overflow-wrap:anywhere]"
                                     data-entry-domain={manualReality(payload) ? 'manual' : 'auto'}
@@ -783,8 +899,8 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                             )
                                           : ids.length > 1
                                             ? t(
-                                                'Для всего блока используется домен первой выбранной ноды.',
-                                                'This block uses the first selected node’s domain.',
+                                                'Показана первая нода. При сборке каждая нода получит собственный домен.',
+                                                'Showing the first node. Each node will use its own domain.',
                                               )
                                             : t(
                                                 'Цель и SNI обновятся при смене ноды.',
@@ -799,7 +915,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                     value={payload.reality?.dest || ''}
                                     onChange={(e) =>
                                       set({
-                                        ...(type === 'entry_node' && { manual_reality: true }),
+                                        manual_reality: true,
                                         reality: {
                                           ...payload.reality,
                                           dest: e.target.value,
@@ -813,7 +929,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
                                     value={payload.reality?.serverNames?.join(',') || ''}
                                     onChange={(e) =>
                                       set({
-                                        ...(type === 'entry_node' && { manual_reality: true }),
+                                        manual_reality: true,
                                         reality: {
                                           ...payload.reality,
                                           serverNames: e.target.value.split(',').map((s) => s.trim()),
@@ -1007,8 +1123,44 @@ export function Properties({ item, inventory, save, close, locked, pool, linked,
             )}
             {type === 'warp' && (
               <>
-                {choose('backend', t('Служба', 'Service'), ['native_wireguard', 'psiphon'])}
-                {text('psiphon_port', t('Порт Psiphon', 'Psiphon port'), 'number')}
+                <Choice
+                  title={t('Служба', 'Service')}
+                  value={
+                    payload.backend === 'psiphon'
+                      ? 'psiphon'
+                      : payload.with_psiphon
+                        ? 'hybrid'
+                        : payload.backend || 'native_wireguard'
+                  }
+                  items={[
+                    { value: 'native_wireguard', label: 'WARP · WireGuard' },
+                    { value: 'psiphon', label: 'Psiphon' },
+                    { value: 'hybrid', label: 'WARP + Psiphon · Google / Gemini' },
+                  ]}
+                  onChange={(backend) =>
+                    set({
+                      backend,
+                      with_psiphon: backend !== 'native_wireguard',
+                      psiphon_port:
+                        backend === 'native_wireguard' ? undefined : (payload.psiphon_port ?? 1080),
+                    })
+                  }
+                />
+                {(payload.backend === 'psiphon' || payload.backend === 'hybrid' || payload.with_psiphon) &&
+                  text('psiphon_port', t('Порт Psiphon', 'Psiphon port'), 'number')}
+              </>
+            )}
+            {type === 'openflux' && (
+              <>
+                {text('instance_id', t('ID экземпляра', 'Instance ID'))}
+                {text('entry_node_id', t('ID входной ноды', 'Entry node ID'))}
+                <Field label={t('ID развёртываний через запятую', 'Deployment IDs, comma-separated')}>
+                  <Input
+                    value={payload.deployment_ids?.join(',') || ''}
+                    onChange={(e) => set({ deployment_ids: e.target.value.split(',') })}
+                  />
+                </Field>
+                {text('bridge_port', t('Порт моста', 'Bridge port'), 'number')}
               </>
             )}
             {type === 'blackhole' && choose('response_type', t('Ответ', 'Response'), ['none', 'http'])}

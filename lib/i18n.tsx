@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { createContext, useContext, useState, useRef, useEffect, useCallback } from "react";
 import en from "@/i18n/en.json";
 import ru from "@/i18n/ru.json";
 
@@ -10,7 +10,7 @@ const translations: Record<Language, typeof en> = { en, ru };
 
 interface I18nContextValue {
   lang: Language;
-  setLang: (lang: Language) => void;
+  setLang: (lang: Language, source?: "panel") => void;
   /**
    * Look up a translation key. If the resolved string contains `{{name}}`
    * placeholders, supply a `vars` map to interpolate them.
@@ -47,22 +47,33 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   // с lang="ru" (на сервере localStorage нет), поэтому начальное состояние
   // обязано совпадать с ней — сохранённый выбор подхватывает эффект ниже.
   const [lang, setLangState] = useState<Language>("ru");
+  const chosen = useRef(false);
 
   useEffect(() => {
     try {
       const saved = localStorage.getItem("axottle-lang");
-      if (saved === "ru" || saved === "en") setLangState(saved);
+      if (saved === "ru" || saved === "en") {
+        chosen.current = true;
+        setLangState(saved);
+      }
     } catch { /* Browser storage is optional. */ }
   }, []);
 
   useEffect(() => {
-    try { localStorage.setItem("axottle-lang", lang); } catch { /* Keep the in-memory preference. */ }
     // Атрибут держим в актуальном состоянии: по нему работают проверка
     // орфографии в полях ввода, скринридеры и предложение перевести страницу.
     document.documentElement.lang = lang;
   }, [lang]);
 
-  const setLang = useCallback((l: Language) => setLangState(l), []);
+  const setLang = useCallback((l: Language, source?: "panel") => {
+    if (source === "panel") {
+      if (!chosen.current) setLangState(l);
+      return;
+    }
+    chosen.current = true;
+    setLangState(l);
+    try { localStorage.setItem("axottle-lang", l); } catch { /* Keep the in-memory preference. */ }
+  }, []);
 
   const t = useCallback(
     (key: string, varsOrDefault?: Record<string, unknown> | string, defaultValue?: string) => {

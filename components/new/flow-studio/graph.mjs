@@ -14,6 +14,7 @@ export const titles = {
   route_rule: 'Правило маршрута',
   internet: 'Интернет',
   warp: 'WARP-выход',
+  openflux: 'OpenFlux',
   geo_asset: 'Гео',
 };
 export const label = (type) => titles[type] || type;
@@ -33,6 +34,7 @@ const englishTitles = {
   route_rule: 'Route rule',
   internet: 'Internet',
   warp: 'WARP exit',
+  openflux: 'OpenFlux',
   geo_asset: 'Geo',
 };
 export const blockTitle = (type, t) => t(label(type), englishTitles[type] || type);

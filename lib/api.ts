@@ -1,3 +1,5 @@
+import { clearAuthed } from "./session";
+
 type SyncFailure = {
   ok: false;
   status: "partial" | "error";
@@ -147,8 +149,10 @@ export async function request<T>(
         res.status === 401 &&
         typeof window !== "undefined" &&
         window.location.pathname.startsWith("/new")
-      )
+      ) {
+        clearAuthed();
         window.location.replace("/login/");
+      }
       const id=(v:unknown)=>typeof v==="string" && /^[A-Za-z0-9._-]{1,128}$/.test(v) ? v : undefined;
       const reasons = data?.validation?.reasons;
       const safeReasons = Array.isArray(reasons) ? reasons.slice(0, 30).map((r) => ({

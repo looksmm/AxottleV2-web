@@ -11,7 +11,8 @@ type Controls = {
   Select: typeof import('./select').Select;
   useLocale: () => { lang: string };
 };
-type Target = { id: string; name: string; domain: string };
+type Target = { id: string; name: string; domain: string; port?: number };
+const targetKey = (id: string, port = 443) => port && port !== 443 ? id + ':' + port : id;
 type Site = { domain: string; template: string; unknown: string };
 type Status = {
   state: 'pending' | 'verified' | 'disabled' | 'removing';
@@ -22,6 +23,7 @@ type Status = {
   limit: number;
   listen_ip: string;
   target_ip: string;
+  target_port?: number;
   server_name: string;
   client_address?: string;
   domains?: string[];
@@ -117,7 +119,7 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
       : d.observation !== 'fresh' ? t('Ожидаем проверку Watch', 'Waiting for Watch') : '';
     const current = d.backend || 'systemd';
     const [backend, setBackend] = React.useState(current);
-    const [bridge, setBridge] = React.useState(d.target_id);
+    const [bridge, setBridge] = React.useState(targetKey(d.target_id, d.target_port));
     const [port, setPort] = React.useState(String(d.port));
     const [limit, setLimit] = React.useState(String(d.limit));
     const [domain, setDomain] = React.useState(d.site?.domain || d.domains?.[0] || '');
@@ -133,7 +135,7 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
     }[d.state];
     const validPort = /^[1-9]\d*$/.test(port) && (+port === 443 || (+port >= 1024 && +port <= 65535));
     const validLimit = /^[1-9]\d*$/.test(limit) && +limit >= 16 && +limit <= 4096;
-    const available = targets.some((n) => n.id === bridge);
+    const available = targets.find((n) => targetKey(n.id, n.port) === bridge);
     const siteChanged =
       !d.site || d.site.domain !== domain || d.site.template !== template || d.site.unknown !== unknown;
     function site(enable: boolean) {
@@ -207,7 +209,7 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
                 )}
                 {detail(t('Мост · REALITY SNI', 'Bridge · REALITY SNI'), d.server_name)}
                 {detail(t('Адрес ноды', 'Listener'), d.listen_ip + ':' + d.port)}
-                {detail(t('Адрес моста', 'Upstream'), d.target_ip + ':443')}
+                {detail(t('Адрес моста', 'Upstream'), (d.target_ip.includes(':') ? '[' + d.target_ip + ']' : d.target_ip) + ':' + (d.target_port || 443))}
               </dl>
               <p className={muted}>
                 {t('Лимит соединений', 'Connection limit')} · {d.limit}
@@ -235,7 +237,7 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
                     t('Мост', 'Bridge'),
                     available ? bridge : '',
                     setBridge,
-                    targets.map((n) => ({ value: n.id, label: n.name + ' · ' + n.domain })),
+                    targets.map((n) => ({ value: targetKey(n.id, n.port), label: n.name + ' · ' + n.domain + ':' + (n.port || 443) })),
                   )}
                   <div className={grid}>
                     <Field
@@ -274,8 +276,8 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
                           ' · TCP/' +
                           port +
                           ' → ' +
-                          targets.find((n) => n.id === bridge)?.name,
-                        payload: { backend, port: +port, limit: +limit, target_id: bridge },
+                          available?.name + ':' + (available?.port || 443),
+                        payload: { backend, port: +port, limit: +limit, target_id: available?.id, ...(available?.port && available.port !== 443 ? { target_port: available.port } : {}) },
                       })
                     }
                   >
@@ -285,8 +287,8 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
               ) : (
                 <p className={muted}>
                   {t(
-                    'Нет доступных мостов с VLESS XHTTP и REALITY на 443.',
-                    'No eligible bridges on TCP/443.',
+                    'Нет доступных мостов с VLESS XHTTP и REALITY.',
+                    'No eligible bridges.',
                   )}
                 </p>
               )}

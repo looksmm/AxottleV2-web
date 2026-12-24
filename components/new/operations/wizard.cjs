@@ -38,6 +38,7 @@ function installation(form, domain, fingerprint, active) {
         ? {
             relay_backend: form.relay_backend || 'nginx',
             relay_target_id: form.relay_target_id,
+            ...(form.relay_target_port && form.relay_target_port !== 443 ? { relay_target_port: form.relay_target_port } : {}),
             relay_limit: Number(form.relay_limit),
             node_port: Number(form.relay_port),
           }
@@ -210,7 +211,7 @@ function Wizard({ onClose, onCreated, ui }) {
   }, [cdn, siteAttempt, api]);
   const selectedSite = sites?.find((s) => s.value === form.cdn_site);
   const edge = (form.cdn_domain || '').trim().toLowerCase();
-  const target = rows?.targets?.find((n) => n.id === form.relay_target_id);
+  const target = rows?.targets?.find((n) => n.id === form.relay_target_id && (n.port || 443) === (form.relay_target_port || 443));
   const relayReady =
     target &&
     ip !== target.ip &&
@@ -1106,8 +1107,8 @@ function Wizard({ onClose, onCreated, ui }) {
             stack(
               note(
                 t(
-                  'Нет действующих мостов VLESS XHTTP + REALITY на 443.',
-                  'No active VLESS XHTTP + REALITY bridges on 443.',
+                  'Нет действующих мостов VLESS XHTTP + REALITY.',
+                  'No active VLESS XHTTP + REALITY bridges.',
                 ),
                 'alert',
               ),
@@ -1115,11 +1116,11 @@ function Wizard({ onClose, onCreated, ui }) {
             ),
           ...(rows?.targets || []).map((n) =>
             h(Choice, {
-              key: n.id,
+              key: n.id + ':' + (n.port || 443),
               title: n.name,
-              selected: target?.id === n.id,
-              hint: n.domain + ' · ' + n.ip + ':443',
-              onSelect: () => setForm({ ...form, relay_target_id: n.id }),
+              selected: target === n,
+              hint: n.domain + ' · ' + (n.ip.includes(':') ? '[' + n.ip + ']' : n.ip) + ':' + (n.port || 443),
+              onSelect: () => setForm({ ...form, relay_target_id: n.id, relay_target_port: n.port || 443 }),
             }),
           ),
           ...[

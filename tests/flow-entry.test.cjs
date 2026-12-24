@@ -41,7 +41,7 @@ function component(name, imports) {
   return mod;
 }
 
-function edit(payload) {
+function edit(payload, blockType = 'entry_node', pool = false) {
   let at = 0,
     saved;
   const hooks = [],
@@ -98,7 +98,8 @@ function edit(payload) {
     return renderToStaticMarkup(
       React.createElement(Properties, {
         inventory: { nodes, ha: [] },
-        item: { id: 'e', data: { blockType: 'entry_node', payload } },
+        item: { id: 'e', data: { blockType, payload } },
+        pool,
         save: (item) => {
           saved = item.data.payload;
         },
@@ -208,4 +209,76 @@ test('plan and receipt show separate client and Xray ports, target, SNI and tran
       assert.ok(html.includes(token));
     if (lang === 'en') assert.doesNotMatch(html, /[а-яА-Я]/);
   }
+});
+
+test('pool and flow transit follow old targets and keep explicitly assigned ones', () => {
+  for (const pool of [true, false]) {
+    for (const domain of ['www.microsoft.com', 'a.example']) {
+      const form = edit(
+        { ...original, node_domain: undefined, reality: { dest: domain + ':443', serverNames: [domain] } },
+        'transit_node',
+        pool,
+      );
+      form.change('a', false);
+      form.change('b', true);
+      assert.equal(form.save().reality.dest, 'b.example:8443');
+      form.act('SNI', { target: { value: ' first.example, , second.example, ' } });
+      assert.deepEqual(form.save().reality.serverNames, ['first.example', 'second.example']);
+      form.act('Взять из ноды');
+      assert.deepEqual(form.save().reality.serverNames, ['b.example']);
+    }
+  }
+  const manual = { ...original, manual_reality: true };
+  assert.equal(bindEntryDomain(manual, nodes), manual);
+});
+
+test('inventory uses only a single confirmed fallback site and respects primary domains', () => {
+  const { withSites, entryDomain } = require('../components/new/flow-studio/entry-domain.mjs');
+  const site = {
+    node_id: 'empty',
+    enabled: true,
+    domain: 'SITE.example.',
+    deploy_status: 'verified',
+    last_deployed_at: '2026',
+  };
+  const get = (...sites) => entryDomain({ assigned_node_ids: ['empty'] }, withSites(nodes, sites));
+  assert.equal(get(site), 'site.example');
+  assert.equal(get(site, { ...site, domain: 'other.example' }), '');
+  assert.equal(get({ ...site, deploy_status: 'failed' }), '');
+  assert.equal(get({ ...site, enabled: false }), '');
+  assert.equal(entryDomain(original, withSites(nodes, [{ ...site, node_id: 'a' }])), 'a.example');
+});
+
+test('clearing SNI restores automatic mode and TLS discards REALITY fields', () => {
+  const form = edit(original);
+  form.act('SNI', { target: { value: ' , ' } });
+  assert.deepEqual(form.save().reality.serverNames, ['a.example']);
+  for (const transport of ['tcp', 'grpc']) {
+    const tls = edit({ ...original, transport, security: 'tls' }).save();
+    assert.equal(tls.reality, undefined);
+    assert.equal(tls.node_domain, undefined);
+    assert.equal(tls.flow, transport === 'tcp' ? 'xtls-rprx-vision' : '');
+  }
+  assert.equal(edit({ ...original, security: 'tls' }, 'transit_node').save(), undefined);
+  assert.equal(edit({ ...original, transport: 'ws' }, 'transit_node').save(), undefined);
+});
+
+test('explicit WARP modes, invalid ports and empty route conditions', () => {
+  const warp = edit({ backend: 'native_wireguard', with_psiphon: true, psiphon_port: 1080 }, 'warp');
+  warp.act('Служба', 'native_wireguard');
+  assert.equal(warp.save().with_psiphon, false);
+  warp.act('Служба', 'psiphon');
+  assert.equal(warp.save().psiphon_port, 1080);
+  for (const port of [0, -1, 65536, 1.5]) {
+    assert.equal(edit({ backend: 'psiphon', psiphon_port: port }, 'warp').save(), undefined);
+    assert.equal(edit({ port }, 'external_ingress').save(), undefined);
+  }
+  assert.equal(
+    edit(
+      { condition_type: 'conditions', conditions: [{ type: 'domain', values: [' '] }] },
+      'route_rule',
+    ).save(),
+    undefined,
+  );
+  assert.ok(graph.titles.openflux);
 });
