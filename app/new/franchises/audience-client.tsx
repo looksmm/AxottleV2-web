@@ -4,6 +4,7 @@ import { Button } from "@/components/new/button";
 import { Input } from "@/components/new/input";
 import { Dialog } from "@/components/new/dialog";
 import { useText } from "@/lib/state";
+import { DayReview, DayStatus, type DayGrant } from "./day-review";
 import {
   date,
   label,
@@ -32,7 +33,7 @@ type Profile = {
   info: {
     person: User;
     balance: number;
-    opening?: { cutoff: string; days: number; granted?: string; review?: boolean };
+    opening?: DayGrant & { cutoff: string };
     orders: {
       id: string;
       name: string;
@@ -43,18 +44,14 @@ type Profile = {
       created_at: string;
       refunded: number;
     }[];
-    credits: {
-      id: string;
+    credits: (DayGrant & {
       payer: number;
       percent: number;
       paid: number;
       amount: number;
       credit: number;
-      days: number;
-      granted?: string;
-      review?: boolean;
       delivered: string;
-    }[];
+    })[];
     adjustments: {
       amount: number;
       at: string;
@@ -103,6 +100,17 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
       t("Сохранено", "Saved"),
     );
   const value = Math.round(Number(amount.replace(",", ".")) * 100);
+  const review = (grant: DayGrant, source: string) => (
+    <DayReview
+      key={grant.id + "/" + grant.version}
+      {...{ grant, source, chat, request }}
+      refresh={() => {
+        reload();
+        refresh();
+      }}
+    />
+  );
+  const disputed = data?.info.credits.filter((c) => c.review) ?? [];
   return (
     <Dialog
       open
@@ -221,7 +229,26 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
               <div className={s.spread}>
                 <h3>{t("Реферальный баланс", "Referral balance")}</h3>
                 <strong className={a.accent}>{money(data.info.balance)}</strong>
+                <Button type="button" size="sm" variant="ghost" onClick={reload}>
+                  {t("Обновить карточку", "Refresh profile")}
+                </Button>
               </div>
+              {(data.info.opening?.review || disputed.length > 0) && (
+                <div className={s.stack}>
+                  <h3>{t("Нужна сверка с Remnawave", "Check against Remnawave")}</h3>
+                  <p>
+                    {t(
+                      "Сравните исходный и ожидаемый срок каждого ключа с историей продлений в Remnawave. Укажите результат перед подтверждением.",
+                      "Compare each original and expected expiry with the renewal history in Remnawave. Record the outcome before confirming.",
+                    )}
+                  </p>
+                  {data.info.opening?.review &&
+                    review(data.info.opening, t("Входящий остаток", "Opening balance"))}
+                  {disputed.map((c) =>
+                    review(c, t("Заказ ", "Order ") + c.id + " · " + c.payer),
+                  )}
+                </div>
+              )}
               <div className={s.row}>
                 {u.ref && (
                   <Button
@@ -333,11 +360,8 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
               {data.info.opening && (
                 <p>
                   {t("Входящий остаток", "Opening balance")} ·{" "}
-                  {date(data.info.opening.cutoff)} · {data.info.opening.days}{" "}
-                  {t("дн.", "days")} ·{" "}
-                  {data.info.opening.review
-                    ? t("Нужна сверка с Remnawave", "Check against Remnawave")
-                    : date(data.info.opening.granted)}
+                  {date(data.info.opening.cutoff)}
+                  <DayStatus grant={data.info.opening} />
                 </p>
               )}
               <details>
@@ -351,18 +375,9 @@ export function Client({ request, chat, open, go, write, refresh }: Props) {
                       {date(c.delivered)} · {c.payer}
                     </b>
                     <small>
-                      {money(c.paid)} × {c.percent}% · {money(c.credit)} ·{" "}
-                      {c.days} {t("дн.", "days")}{" "}
-                      {c.granted
-                        ? date(c.granted)
-                        : c.days
-                          ? c.paid
-                            ? c.review
-                              ? t("нужна сверка с Remnawave", "check against Remnawave")
-                              : t("ожидают", "pending")
-                            : t("отменены", "cancelled")
-                          : ""}
+                      {money(c.paid)} × {c.percent}% · {money(c.credit)}
                     </small>
+                    <DayStatus grant={c} refunded={!c.paid} />
                     {c.paid < c.amount && (
                       <p>
                         {t("Возврат", "Refund")} · {money(c.amount - c.paid)}

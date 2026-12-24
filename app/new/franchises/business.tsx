@@ -612,11 +612,16 @@ function Transaction({
     : recheck
       ? t("Сверить с кассой", "Check invoice")
       : t("Учесть возврат", "Record refund");
-  async function submit() {
-    if (!allowed || active.current) return;
+  async function submit(dismiss = false) {
+    if (active.current || (dismiss ? !missing || !order || !!ref.trim() : !allowed))
+      return;
     active.current = true;
     wait(true);
     try {
+      if (dismiss && order) {
+        await run("dismiss", { Payment: order.ID });
+        return;
+      }
       const Reference = ref.trim();
       const done = balance
         ? await run("reserve", {
@@ -658,7 +663,7 @@ function Transaction({
         void submit();
       }}
     >
-      <div className={s.grid} inert={confirm || undefined}>
+      <div className={s.grid} inert={confirm || busy || undefined}>
         {!recheck && (
           <Field
             value={amount}
@@ -684,6 +689,7 @@ function Transaction({
               : t("Номер возврата", "Refund reference")}
           <Input
             value={ref}
+            disabled={busy}
             maxLength={128}
             onChange={(e) => identify(e.target.value)}
             invalid={!!ref.trim() && !refOK}
@@ -738,7 +744,7 @@ function Transaction({
         </div>
       ) : (
         <div className={s.actions}>
-          <Button type="submit" variant="outline" disabled={!allowed}>
+          <Button type="submit" variant="outline" disabled={busy || !allowed}>
             {label}
           </Button>
           {missing && order && (
@@ -746,13 +752,14 @@ function Transaction({
               type="button"
               variant="outline"
               disabled={busy || !!ref.trim()}
+              loading={busy}
               onClick={() => {
                 if (window.confirm(
                   t(
                     "Проверьте заказ " + order.ID + " в кассе. Подтверждаете, что счёт не создан и оплаты нет? Клиент сможет оформить новый заказ.",
                     "Check order " + order.ID + " with the provider. Confirm no invoice or payment exists? The customer will be able to order again.",
                   ),
-                )) void run("dismiss", { Payment: order.ID });
+                )) void submit(true);
               }}
             >
               {t("Закрыть без счёта", "Close without invoice")}
