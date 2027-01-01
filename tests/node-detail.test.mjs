@@ -300,3 +300,29 @@ test('independent source confirmation is reflected in the node diagnosis and lin
   assert.equal(rows()[0].tone, 'good');
   assert.equal(result().title, 'Без агента');
 });
+
+test('SelfSteal owner, page identity, external site and fresh Xray paths stay independent', async () => {
+  const { siteSignals } = await import('../app/new/nodes/editor/site-diagnostics.mjs');
+  const now = Date.parse('2026-01-02T03:04:05Z');
+  const sample = { at: new Date(now - 1000), expires: new Date(now + 60000), status: 'ok' };
+  const report = {
+    watch_until: new Date(now + 30000),
+    listeners: sample,
+    local: { ...sample, status: 'index' },
+    public: { ...sample, status: 'failed' },
+    routes: { ...sample, ok: 2, total: 2, failed: 0, retried: 1 },
+  };
+  const en = (_, v) => v;
+  const rows = siteSignals(report, now, en);
+  assert.deepEqual(rows.map(x => x.tone), ['good','warn','bad','good']);
+  assert.equal(rows[1].result, 'Different page');
+  assert.match(rows[3].source, /2\/2.*retry 1/);
+  assert.deepEqual(siteSignals(report, now + 31000, en).map(x => x.status), ['stale','stale','stale','ok']);
+  assert.ok(siteSignals(report, now + 61000, en).every(r => r.status === 'stale'));
+  assert.ok(siteSignals(report, 0, en).every(r => r.tone !== 'good'));
+  report.routes.ok = 0;
+  report.local.status = 'private-output';
+  assert.ok(!JSON.stringify(siteSignals(report, now, en)).includes('private-output'));
+  assert.equal(siteSignals(report, now, en)[3].tone,'muted');
+  assert.deepEqual(siteSignals(null, now, en), []);
+});

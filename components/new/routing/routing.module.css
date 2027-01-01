@@ -347,3 +347,21 @@
   .tags {gap:6px}
   .files>div {padding:10px}
 }
+
+.probePicker, .mux dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+}
+.probePicker > * { min-width: 0 }
+.probeStats { display: flex; flex-wrap: wrap; gap: 0 14px; font-variant-numeric: tabular-nums }
+.probeStats > span { min-width: 0 }
+.routeCheck + .routeCheck {
+  border-top: 1px solid var(--axo-divider);
+  padding-top: 15px;
+}
+.mux { margin-top: 9px }
+.mux dl { margin-top: 8px; gap: 7px 16px; font-size: 13px }
+.mux dl div { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between }
+.mux dt { color: var(--axo-text-muted) }
+.mux dd { margin: 0; font-variant-numeric: tabular-nums }

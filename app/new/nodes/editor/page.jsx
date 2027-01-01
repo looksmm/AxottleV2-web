@@ -21,6 +21,7 @@ import { nodeRow, percent } from '@/components/new/workspace/node-model.mjs';
 import { NodeSSHAccess } from '@/components/new/workspace/node-ssh.jsx';
 import { NodeHeader, Host, sections, Pair } from './node-header';
 import { Tasks, TaskLink, InstallStatus } from './tasks';
+import { SiteDiagnostics } from './site-diagnostics.jsx';
 import { CDNCheck } from './cdn-check';
 import { Overview, Panel } from './overview';
 import { tabName, showInstallStatus, siteDelay, siteWait, siteReasons } from './detail-model.mjs';
@@ -172,11 +173,14 @@ function NodePage({ project, id, can }) {
           r.templates = (catalog.templates || []).filter((t) => ['active', 'available'].includes(t.status));
         }
         if (readSection === 'site') {
-          if (!r.validation) throw Error();
+          if (!r.validation || (r.validation.node_id && r.validation.node_id !== id) ||
+              (r.deployment?.node_id && r.deployment.node_id !== id)) throw Error();
           observe(at || Date.now());
           failures = 0;
           if (!agentless && r.deployment?.deploy_status === 'installing') {
             timer = setTimeout(read, siteDelay(r.deployment, at));
+          } else if (!agentless && r.diagnostics && (can('health.view') || can('health.manage'))) {
+            timer = setTimeout(read, 60000);
           }
         }
         if (!live || !hasAccess()) return;
@@ -486,6 +490,9 @@ function NodePage({ project, id, can }) {
                     </Pair>
                   </div>
                 </div>
+                {!current.agentless && (can('health.view') || can('health.manage')) && (
+                  <SiteDiagnostics data={data.diagnostics} now={now} />
+                )}
                 {data.validation?.yandex_cdn && (
                   <p>
                     {t('Публичный домен CDN · ', 'Public CDN domain · ')}

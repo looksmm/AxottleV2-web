@@ -7,6 +7,8 @@ const compile = file => ts.transpileModule(fs.readFileSync(require.resolve('../c
 }).outputText;
 const model = {};
 new Function('exports', compile('model.ts'))(model);
+const probe = {};
+new Function('exports', compile('probe.ts'))(probe);
 const hook = compile('use-editor.ts');
 const ru = (ru, en) => ru;
 const tick = () => new Promise(setImmediate);
@@ -48,7 +50,7 @@ async function screen(first = snapshot()) {
     calls.push({path, ...options, ...gate});
     return gate.promise;
   };
-  const lib = {}, modules = {'./model': model, react, '@/lib/api': {request}, '@/lib/state':{useText:()=>ru}};
+  const lib = {}, modules = {'./model': model, './probe': probe, react, '@/lib/api': {request}, '@/lib/state':{useText:()=>ru}};
   new Function('require','exports','window',hook)(k=>modules[k], lib, {scrollTo(){}});
   function state(){ i=0; return lib.useEditor('p') }
   state();
@@ -298,4 +300,129 @@ test('a changed standalone Happ rule cannot be silently rolled back',async()=>{
   await ui.answer({project_id:'p',routing:{link:'different'},revision:'r'});
   assert.equal(ui.calls.length,2);
   assert.equal(ui.state().blocked,true);
+});
+
+function verified() {
+  const xmux = {source:'extra', defaults:false, values:{ hKeepAlivePeriod:30, hMaxReusableSecs:'180-300' }};
+  const one = {index:1,network:'xhttp',security:'reality',mode:'auto',effective:'stream-one',xmux};
+  const profile = {index:1,expected:2,routes:[one,{...one,index:3}]};
+  return {project_id:'p',version:3,probe:{http:200,matched:true,delivery:{
+    checked:2,matched:2,legacy:0,profiles:[profile],
+  }}};
+}
+
+test('published Xray verification locks the editor, is read only and never sends a URL or device ID', async()=>{
+  const ui=await screen(snapshot({clients}));
+  const q={username:'test_user',app:'happ',os:'android'};
+  const run=ui.state().verify(q);
+  const c=ui.last();
+  assert.equal(c.path,'geo-assets/direct/clients');
+  assert.equal(c.method,'POST');
+  assert.equal(c.project,'p');
+  assert.deepEqual(c.body,{...q,action:'verify',version:3,link:clients.link});
+  assert.equal(ui.state().disabled,true);
+  assert.equal(ui.state().writing,false);
+  ui.state().act('sync');
+  ui.state().verify(q);
+  assert.equal(ui.last(),c);
+  await ui.answer(verified());await run;
+  assert.equal(ui.state().probe.matched,true);
+  assert.equal(ui.state().disabled,false);
+  ui.edit();
+  assert.equal(ui.state().probe,undefined);
+  ui.state().verify(q);
+  assert.equal(ui.last(),c);
+});
+
+test('rejects stale, foreign and inconsistent verification responses, no success on older Core', async()=>{
+  const wrong=verified();wrong.probe.delivery.matched=0;
+  const old=verified();delete old.probe.delivery;
+  for(const reply of [old,wrong, {...verified(),version:4},{...verified(),project_id:'other'},fail(409)]){
+    const ui=await screen(snapshot({clients}));
+    ui.state().verify({username:'test',app:'xray',os:'android'});
+    await ui.answer(reply);
+    assert.ok(ui.state().error);
+    assert.equal(ui.state().probe,undefined);
+    assert.ok(!ui.state().error.includes('private'));
+  }
+  const ui=await screen(snapshot({clients}));
+  ui.state().verify({username:'test',app:'xray',os:'android'});
+  ui.cleanup();
+  await ui.answer(verified());
+  assert.equal(ui.state().probe,undefined);
+});
+
+test('only eligible published clients and test logins can be checked',()=>{
+  const s=snapshot({clients});
+  const q={username:'test_user',app:'happ',os:'android'};
+  for(const username of ['https://test.invalid/token','.', '..', 'a'.repeat(65)]){
+    assert.equal(probe.validQuery(s,{...q,username}),false);
+  }
+  assert.equal(probe.validQuery(s,{...q,os:'__proto__'}),false);
+  assert.equal(probe.validQuery(s,{...q,app:'xray',os:'ios'}),false);
+  assert.deepEqual(probe.verifyApps(s),['happ','xray']);
+  for(const options of [{current:false},{pending:true},{options:{...delivery,detect:false}}]){
+    assert.deepEqual(probe.verifyApps({...s,clients:{...clients,...options}}),[]);
+  }
+  assert.deepEqual(probe.verifyApps({...s,clients:{...clients,tag:'202612010100'}}),['xray']);
+});
+
+test('the compatibility check needs a complete matched response with legacy destinations',()=>{
+  const {probe:v}=verified();
+  v.delivery.flat_copy=true;
+  assert.equal(probe.validProbe(v),false);
+  v.delivery.legacy=1;
+  v.delivery.profiles[0].routes[0].legacy=true;
+  assert.ok(probe.validProbe(v));
+  v.delivery.flat_copy=false;
+  assert.ok(probe.validProbe(v));
+  v.delivery.flat_copy='untrusted';
+  assert.equal(probe.validProbe(v),false);
+  v.delivery.flat_copy=true;
+  v.delivery.profiles[0].issues=['routing'];
+  v.matched=false;
+  assert.equal(probe.validProbe(v),false);
+});
+
+test('groups equal XMUX paths but preserves differences, source and shadowed settings',()=>{
+  const {probe:v}=verified();
+  const routes=v.delivery.profiles[0].routes;
+  assert.ok(probe.validProbe(v));
+  assert.deepEqual(probe.pathGroups(routes).map(g=>g.positions),[[1,3]]);
+  routes[1].xmux={source:'extra',defaults:true,values:{},shadowed:true};
+  routes[1].differences=['xmux'];
+  v.matched=false;
+  v.delivery.matched=1;
+  assert.ok(probe.validProbe(v));
+  assert.deepEqual(probe.pathGroups(routes).map(g=>g.positions),[[1],[3]]);
+  routes[1].xmux.values.hMaxReusableSecs='private-value';
+  assert.equal(probe.validProbe(v),false);
+  routes[1].xmux.values.hMaxReusableSecs='200-300';
+  routes[1].index=1;
+  assert.equal(probe.validProbe(v),false);
+  assert.ok(probe.validProbe({http:200,matched:false,delivery:{checked:0,matched:0,legacy:0,profiles:null,issue:'account'}}));
+});
+
+test('delivery formatting keeps nonadjacent positions separate and never invents HTTP status',()=>{
+  assert.equal(probe.positionRanges([1,2,3,7,9,10,14]),'1–3, 7, 9–10, 14');
+  assert.equal(probe.positionRanges(Array.from({length:24},(_,i)=>i+1)),'1–24');
+  const inactive={http:0,matched:false,delivery:{checked:0,matched:0,legacy:0,profiles:null,issue:'account'}};
+  assert.ok(probe.validProbe(inactive));
+  assert.equal(probe.validProbe({...inactive,matched:true}),false);
+  assert.equal(probe.validProbe({...inactive,http:99}),false);
+  assert.equal(probe.validProbe({...inactive,delivery:{...inactive.delivery,issue:'format'}}),false);
+});
+
+test('shared dependencies refer only to other profiles in the same response',()=>{
+  const {probe:v}=verified(), d=v.delivery, row=d.profiles[0];
+  row.shared_target=true;
+  row.shared_with=[2];
+  assert.equal(probe.validProbe(v),false);
+  d.profiles.push({...row,index:2,shared_with:[1]});
+  d.checked=d.matched=4;
+  assert.ok(probe.validProbe(v));
+  for (const value of [[1], [2,2], [-3], ['external.example'], null, 2]) {
+    row.shared_with=value;
+    assert.equal(probe.validProbe(v),false);
+  }
 });

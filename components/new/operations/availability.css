@@ -219,6 +219,10 @@
   gap: 6px;
   color: var(--axo-text);
 }
+/* WebKit can retain the single-line row height after a grid narrows. */
+.av-root .av-stats button {
+  height: max-content;
+}
 .av-stats button span {
   color: var(--axo-text-muted);
   font-size: 13px;

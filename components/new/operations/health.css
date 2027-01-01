@@ -325,6 +325,10 @@
   border: 1px solid var(--axo-border);
   cursor: pointer;
 }
+/* WebKit can retain the single-line row height after a grid narrows. */
+.hp-form .hp-changes-list button {
+  height: max-content;
+}
 .hp-changes-list button:hover {
   border-color: var(--axo-accent);
 }
