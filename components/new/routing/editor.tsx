@@ -10,6 +10,7 @@ import { Dialog } from '../dialog';
 import { keys, list, type Tab } from './model';
 import { Routes, Result } from './routes';
 import { Assets } from './assets';
+import { DeliveryCheck } from './delivery-check';
 import { Subscriptions } from './subscriptions';
 import { useEditor } from './use-editor';
 import s from './routing.module.css';
@@ -17,7 +18,7 @@ import s from './routing.module.css';
 export function RoutingEditor({ project, name }: { project: string; name: string }) {
   const t = useText();
   const [tab, setTab] = useState<Tab>('manual');
-  const { data: saved, draft: d, dirty, writing, disabled, editable, job, error, denied, notice, review,
+  const { probe, verify, clearProbe, data: saved, draft: d, dirty, writing, disabled, editable, job, error, denied, notice, review,
     question: op, invalid, blocked, newer, close, ask, edit, load, check, preview, confirm, act } = useEditor(project);
   const title = t('Маршрутизация', 'Routing');
   const busy = !!job;
@@ -45,6 +46,7 @@ export function RoutingEditor({ project, name }: { project: string; name: string
     preview: t('Проверяем шаблоны Xray…','Checking Xray templates…'),
     check: t('Проверяем файлы…','Checking files…'),
     save: t('Сохраняем настройки…','Saving settings…'),
+    verify: t('Сверяем выдачу с Remnawave…', 'Comparing the subscription with Remnawave…'),
     clients: t('Проверяем состояние выдачи…','Checking delivery…')
   };
   const prompts = {
@@ -118,7 +120,11 @@ export function RoutingEditor({ project, name }: { project: string; name: string
         <div className={s.stack}>
           <div className={s.stack} hidden={tab !== 'manual'}><Routes {...props} ask={ask} /></div>
           <div className={s.stack} hidden={tab !== 'geo'}><Assets {...props} check={check} busy={job === 'check'} /></div>
-          <div className={s.stack} hidden={tab !== 'subscriptions'}><Subscriptions {...props} dirty={dirty} act={act} invalid={!!invalid}/></div>
+          <div className={s.stack} hidden={tab !== 'subscriptions'}>
+            <Subscriptions {...props} dirty={dirty} act={act} invalid={!!invalid}/>
+            {editable && <DeliveryCheck key={saved.project_id + '/' + saved.version} data={saved}
+              {...{ probe, verify, clearProbe }} disabled={disabled || dirty} busy={job === 'verify'} />}
+          </div>
         </div>
         <Result draft={d} zones={saved.russian_zones} dirty={dirty} />
       </div>

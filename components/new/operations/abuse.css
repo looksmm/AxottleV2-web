@@ -249,6 +249,10 @@
 .aa-more {
   justify-self: center;
 }
+/* WebKit can retain the single-line row height after a grid narrows. */
+.aa-form .aa-filter button {
+  height: max-content;
+}
 .aa-filter button:hover,
 .aa-more:hover {
   border-color: var(--axo-accent);

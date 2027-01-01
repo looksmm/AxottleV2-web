@@ -10,8 +10,8 @@ export function localizedXHTTPFields(t = russian) {
     ],
     ['cMaxReuseTimes', t('Повторных использований', 'Connection reuses'), '300-600'],
     ['hMaxRequestTimes', t('Запросов', 'Requests'), '1000-2000'],
-    ['hMaxReusableSecs', t('Время использования, с', 'Reuse duration, seconds'), '1200-2400'],
-    ['hKeepAlivePeriod', t('Keepalive, с', 'Keepalive, seconds'), '600'],
+    ['hMaxReusableSecs', t('Время использования, с', 'Reuse duration, seconds'), '180-300'],
+    ['hKeepAlivePeriod', t('Keepalive, с', 'Keepalive, seconds'), '30'],
   ];
 }
 export const xhttpFields = localizedXHTTPFields();
@@ -428,12 +428,12 @@ export function createFlowPanels({
                 maxConnections: '2-6',
                 cMaxReuseTimes: '300-600',
                 hMaxRequestTimes: '1000-2000',
-                hMaxReusableSecs: '1200-2400',
-                hKeepAlivePeriod: 600,
+                hMaxReusableSecs: '180-300',
+                hKeepAlivePeriod: 30,
               });
             }}
           >
-            {t('Пример · 2–6 соединений', 'Example · 2–6 connections')}
+            {t('Мобильная сеть · 2–6 соединений', 'Mobile · 2–6 connections')}
           </Button>
           <Button
             variant="outline"

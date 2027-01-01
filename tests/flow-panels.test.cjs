@@ -226,3 +226,11 @@ test('switching languages keeps a selected preset and closing its dialog cancels
     { preset: { action: 'update', name: 'Личный шаблон' }, expected_flow_updated_at: 'r1' },
   ]);
 });
+
+test('mobile example uses 30 seconds and 180-300 without changing previously saved custom settings', () => {
+  const fields = Object.fromEntries(settings.xhttpFields.map(([key, , hint]) => [key, hint]));
+  assert.equal(fields.hKeepAlivePeriod, '30');
+  assert.equal(fields.hMaxReusableSecs, '180-300');
+  const custom = { hMaxReusableSecs: '1200-2400', hKeepAlivePeriod: 600 };
+  assert.deepEqual(settings.changeXHTTPField(custom, 'maxConnections', '2'), {...custom, maxConnections: '2'});
+});

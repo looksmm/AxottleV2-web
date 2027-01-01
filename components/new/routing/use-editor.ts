@@ -3,10 +3,11 @@ import { request } from '@/lib/api';
 import { useText } from '@/lib/state';
 import { canEdit, changed, draftFrom, fields, hasConnection, missing, payload, problem, validRelease,
   validSnapshot, type Draft, type Release, type Snapshot } from './model';
+import { validProbe, validQuery, type Probe, type Query } from './probe';
 import type { Operation } from './subscriptions';
 
 type Review = { snapshot: Snapshot; body: ReturnType<typeof payload> };
-type Job = 'load' | 'check' | 'preview' | 'save' | 'clients';
+type Job = 'load' | 'check' | 'preview' | 'save' | 'clients' | 'verify';
 type Question = Exclude<Operation, 'publish'> | 'discard' | 'clear' | 'recommended';
 type Get = <T>(path?: string, body?: unknown, method?: string) => Promise<T>;
 
@@ -17,6 +18,7 @@ export function useEditor(project: string) {
   const [newer, setNewer] = useState<Snapshot>();
   const [blocked, setBlocked] = useState(false);
   const [denied, setDenied] = useState(false);
+  const [probe, setProbe] = useState<Probe>();
   const [job, setJob] = useState<Job>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -42,6 +44,7 @@ export function useEditor(project: string) {
   }
   function edit(value: Partial<Draft>) {
     if (disabled || task.current) return;
+    setProbe(undefined);
     setDraft((prev) => prev && { ...prev, ...value });
     setNotice('');
     setError('');
@@ -51,6 +54,7 @@ export function useEditor(project: string) {
     if (task.current) return;
     const c = new AbortController();
     task.current = c;
+    setProbe(undefined);
     setJob(kind);
     setError('');
     setNotice('');
@@ -77,6 +81,9 @@ export function useEditor(project: string) {
         setNewer(undefined);
         setDenied(true);
         setBlocked(false);
+      } else if (kind === 'verify') {
+        setError(t('Проверка выдачи не завершена. Сверьте логин тестового пользователя, права и состояние публикации.',
+          'Could not verify delivery. Check the test username, permissions and publication status.'));
       } else if (status === 409 || kind === 'clients' ||
           (kind === 'save' && (saved || !status || status < 400 || status === 408 || status >= 500))) {
         setBlocked(true);
@@ -124,6 +131,18 @@ export function useEditor(project: string) {
     };
   }, [project]);
 
+  function verify(query: Query) {
+    if (disabled || dirty || !data?.clients || data.project_id !== project || !validQuery(data, query)) return;
+    const { username, app, os } = query;
+    const { version, clients: { link } } = data;
+    return run('verify', async (get) => {
+      const reply = await get<{ project_id: string; version: number; probe: Probe }>('/clients', {
+        action: 'verify', version, link, username, app, os,
+      });
+      if (reply?.project_id !== project || reply.version !== version || !validProbe(reply.probe)) throw Error();
+      setProbe(reply.probe);
+    });
+  }
   function check(tag: string) {
     if (disabled || !draft || (tag && !/^\d{12}$/.test(tag))) return;
     return run('check', async (get) => {
@@ -208,6 +227,6 @@ export function useEditor(project: string) {
       window.scrollTo(0, 0);
     });
   }
-  return { data, draft, dirty, writing, disabled, editable, job, error, denied, notice, review, question, invalid,
+  return { probe, verify, clearProbe: () => setProbe(undefined), data, draft, dirty, writing, disabled, editable, job, error, denied, notice, review, question, invalid,
     blocked, newer, close, ask, edit, load, check, preview, confirm, act };
 }

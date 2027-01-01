@@ -199,6 +199,9 @@
   text-align: left;
   gap: 12px;
 }
+.title button > span[title] {
+  line-height: 1.4;
+}
 .title button > span[title],
 .sub > * > span {
   min-width: 0;
@@ -1019,3 +1022,23 @@ button.event:hover {
   overflow-wrap: anywhere;
   font-size: 12px;
 }
+
+.siteSignals { display: grid; gap: 12px; min-width: 0 }
+.siteSignals h3 { margin: 0; font-size: 15px; font-weight: 600 }
+.siteSignals dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  gap: 10px;
+  margin: 0;
+}
+.siteSignals dl > div {
+  padding: 14px;
+  background: var(--axo-surface-2);
+  border: 1px solid var(--axo-divider);
+  border-radius: var(--axo-radius-md);
+  display: grid;
+  align-content: start;
+  gap: 5px;
+}
+.siteSignals dt { font-weight: 540 }
+.siteSignals dd { margin: 0; min-width: 0; overflow-wrap: anywhere }
